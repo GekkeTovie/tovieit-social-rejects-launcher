@@ -1,5 +1,6 @@
-//! Embeds the launcher's Windows icon, version metadata, and PerMonitorV2 DPI manifest directly
-//! into the PE resource table with zero external build dependencies.
+//! Embeds the multi-resolution Windows application icon (`assets/launcher.ico`: 16, 32, 48, 64,
+//! 256px), PE version metadata, and PerMonitorV2 DPI manifest directly into the executable
+//! resource table with zero external build dependencies.
 
 use std::path::PathBuf;
 
@@ -15,7 +16,7 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 </assembly>"#;
 
 fn main() {
-    println!("cargo:rerun-if-changed=assets/stillbell-emblem.png");
+    println!("cargo:rerun-if-changed=assets/launcher.ico");
     println!("cargo:rerun-if-changed=Cargo.toml");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
@@ -24,23 +25,43 @@ fn main() {
         return;
     }
 
-    let png = std::fs::read("assets/stillbell-emblem.png").expect("assets/stillbell-emblem.png");
+    let ico = std::fs::read("assets/launcher.ico").expect("assets/launcher.ico");
+    let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+    let mut entries = Vec::with_capacity(count);
+    for i in 0..count {
+        let e = &ico[6 + 16 * i..6 + 16 * (i + 1)];
+        let size = u32::from_le_bytes([e[8], e[9], e[10], e[11]]) as usize;
+        let offset = u32::from_le_bytes([e[12], e[13], e[14], e[15]]) as usize;
+        entries.push((
+            e[0],
+            e[1],
+            e[2],
+            u16::from_le_bytes([e[4], e[5]]),
+            u16::from_le_bytes([e[6], e[7]]),
+            &ico[offset..offset + size],
+        ));
+    }
+
     let version = env!("CARGO_PKG_VERSION");
 
-    // Windows Vista+ natively supports 256x256 PNG payloads inside RT_ICON / RT_GROUP_ICON.
+    // Build .res with RT_ICON (3) per frame + RT_GROUP_ICON (14) + RT_VERSION (16) + RT_MANIFEST (24)
     let mut res = Vec::new();
     res_entry(&mut res, 0, 0, 0, &[]);
-    res_entry(&mut res, 3, 1, 0x1010, &png);
+    for (i, e) in entries.iter().enumerate() {
+        res_entry(&mut res, 3, i as u16 + 1, 0x1010, e.5);
+    }
 
     let mut group = Vec::new();
     group.extend_from_slice(&0u16.to_le_bytes()); // reserved
     group.extend_from_slice(&1u16.to_le_bytes()); // icon type
-    group.extend_from_slice(&1u16.to_le_bytes()); // count = 1
-    group.extend_from_slice(&[0, 0, 0, 0]); // 0x0 = 256x256
-    group.extend_from_slice(&1u16.to_le_bytes()); // planes
-    group.extend_from_slice(&32u16.to_le_bytes()); // bpp
-    group.extend_from_slice(&(png.len() as u32).to_le_bytes());
-    group.extend_from_slice(&1u16.to_le_bytes()); // icon resource id = 1
+    group.extend_from_slice(&(count as u16).to_le_bytes());
+    for (i, e) in entries.iter().enumerate() {
+        group.extend_from_slice(&[e.0, e.1, e.2, 0]);
+        group.extend_from_slice(&e.3.to_le_bytes());
+        group.extend_from_slice(&e.4.to_le_bytes());
+        group.extend_from_slice(&(e.5.len() as u32).to_le_bytes());
+        group.extend_from_slice(&(i as u16 + 1).to_le_bytes());
+    }
     res_entry(&mut res, 14, 1, 0x1030, &group);
 
     res_entry(

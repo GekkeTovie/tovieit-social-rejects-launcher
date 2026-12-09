@@ -277,6 +277,11 @@ fn window_conf() -> Conf {
         window_resizable: true,
         high_dpi: false,
         sample_count: 4,
+        icon: Some(miniquad::conf::Icon {
+            small: *include_bytes!("../assets/launcher-icon-16.rgba"),
+            medium: *include_bytes!("../assets/launcher-icon-32.rgba"),
+            big: *include_bytes!("../assets/launcher-icon-64.rgba"),
+        }),
         ..Default::default()
     }
 }
