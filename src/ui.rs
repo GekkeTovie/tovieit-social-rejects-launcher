@@ -17,10 +17,12 @@ use crate::model::{
     LauncherConfig, LibraryEntry, SavedState,
 };
 use crate::pack_updater::{
-    check_needs_pack_update, detect_tonebox_install, spawn_pack_install_or_update,
-    spawn_pack_manifest_check, spawn_tonebox_check, spawn_tonebox_installer_job, PackCheckResult,
-    PackManifest, PackSyncProgress, ToneboxCheckResult, ToneboxInstallJobState,
-    TONEBOX_GITHUB_REPO,
+    check_needs_pack_update, collect_sanitized_log_tail, detect_tonebox_install,
+    ensure_minecraft_server_entry, spawn_pack_install_or_update, spawn_pack_manifest_check,
+    spawn_submit_stillbell_feedback, spawn_tonebox_check, spawn_tonebox_installer_job,
+    spawn_verify_stillbell_code, DevCodeVerifyResult, FeedbackRequest, FeedbackSubmitResult,
+    PackCheckResult, PackManifest, PackSyncProgress, ToneboxCheckResult, ToneboxInstallJobState,
+    STILLBELL_TEST_SERVER_ADDR, STILLBELL_TEST_SERVER_NAME, TONEBOX_GITHUB_REPO,
 };
 use crate::theme::{
     draw_horizontal_gradient, draw_rounded_rect, draw_rounded_rect_gradient,
@@ -172,6 +174,93 @@ impl UpdatePromptModal {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct DevCodeModal {
+    pub code_input: String,
+    pub status_message: Option<String>,
+    pub status_is_error: bool,
+    pub verifying: bool,
+}
+
+impl DevCodeModal {
+    pub fn new(existing_code: Option<&str>, note: Option<&str>) -> Self {
+        Self {
+            code_input: existing_code.unwrap_or("").to_string(),
+            status_message: note.map(str::to_string),
+            status_is_error: false,
+            verifying: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedbackCategory {
+    Combat,
+    Professions,
+    Bug,
+    Visual,
+    Balance,
+}
+
+impl FeedbackCategory {
+    pub const ALL: [FeedbackCategory; 5] = [
+        FeedbackCategory::Combat,
+        FeedbackCategory::Professions,
+        FeedbackCategory::Bug,
+        FeedbackCategory::Visual,
+        FeedbackCategory::Balance,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FeedbackCategory::Combat => "Combat",
+            FeedbackCategory::Professions => "Professions",
+            FeedbackCategory::Bug => "Bug / Crash",
+            FeedbackCategory::Visual => "Visual",
+            FeedbackCategory::Balance => "Balance",
+        }
+    }
+
+    pub fn api_slug(self) -> &'static str {
+        match self {
+            FeedbackCategory::Combat => "combat",
+            FeedbackCategory::Professions => "professions",
+            FeedbackCategory::Bug => "bug",
+            FeedbackCategory::Visual => "visual",
+            FeedbackCategory::Balance => "balance",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct FeedbackModal {
+    pub category: FeedbackCategory,
+    pub title: String,
+    pub description: String,
+    pub tester_name: String,
+    pub attach_logs: bool,
+    pub active_field: usize, // 0 = title, 1 = description, 2 = tester_name
+    pub submitting: bool,
+    pub status_message: Option<String>,
+    pub status_is_error: bool,
+}
+
+impl FeedbackModal {
+    pub fn new(default_tester: String) -> Self {
+        Self {
+            category: FeedbackCategory::Combat,
+            title: String::new(),
+            description: String::new(),
+            tester_name: default_tester,
+            attach_logs: true,
+            active_field: 0,
+            submitting: false,
+            status_message: None,
+            status_is_error: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct FrameInput {
     pub move_left: bool,
@@ -204,6 +293,8 @@ pub struct LauncherApp {
     pub profile_modal: Option<ProfileModal>,
     pub account_modal: Option<AccountModal>,
     pub update_modal: Option<UpdatePromptModal>,
+    pub dev_code_modal: Option<DevCodeModal>,
+    pub feedback_modal: Option<FeedbackModal>,
     pub toast: Option<Toast>,
     pub time: f32,
     pub stillbell_scene: usize,
@@ -251,6 +342,11 @@ pub struct LauncherApp {
     pub pending_tonebox_check: Option<Arc<Mutex<Option<ToneboxCheckResult>>>>,
     pub tonebox_release: Option<(ReleaseInfo, Option<String>)>,
     pub active_tonebox_job: Option<Arc<Mutex<ToneboxInstallJobState>>>,
+
+    // StillBell Dev Code Verification & GitHub Feedback Submission
+    pub pending_dev_verify: Option<Arc<Mutex<Option<DevCodeVerifyResult>>>>,
+    pub pending_feedback_submit: Option<Arc<Mutex<Option<FeedbackSubmitResult>>>>,
+    pub stillbell_needs_code: bool,
 }
 
 impl LauncherApp {
@@ -342,10 +438,16 @@ impl LauncherApp {
                 if let Some(url) = &e.pack_manifest_url {
                     if !url.trim().is_empty() {
                         let gdir = e.minecraft.as_ref().map(|m| std::path::PathBuf::from(&m.game_dir));
+                        let dev_code = if e.is_stillbell() {
+                            state.config.stillbell_dev_code.clone()
+                        } else {
+                            None
+                        };
                         pending_pack_checks.push(spawn_pack_manifest_check(
                             e.id.clone(),
                             url.clone(),
                             gdir,
+                            dev_code,
                         ));
                     }
                 }
@@ -358,6 +460,13 @@ impl LauncherApp {
                 }
             }
         }
+
+        let stillbell_needs_code = state
+            .config
+            .stillbell_dev_code
+            .as_deref()
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(true);
 
         Self {
             entries: state.entries,
@@ -375,6 +484,8 @@ impl LauncherApp {
             profile_modal: None,
             account_modal: None,
             update_modal: None,
+            dev_code_modal: None,
+            feedback_modal: None,
             toast: None,
             time: 0.0,
             stillbell_scene: 0,
@@ -416,6 +527,9 @@ impl LauncherApp {
             pending_tonebox_check,
             tonebox_release: None,
             active_tonebox_job: None,
+            pending_dev_verify: None,
+            pending_feedback_submit: None,
+            stillbell_needs_code,
         }
     }
 
@@ -424,7 +538,149 @@ impl LauncherApp {
             || self.profile_modal.is_some()
             || self.account_modal.is_some()
             || self.update_modal.is_some()
+            || self.dev_code_modal.is_some()
+            || self.feedback_modal.is_some()
             || self.show_console
+    }
+
+    pub fn stillbell_has_dev_code(&self) -> bool {
+        self.config
+            .stillbell_dev_code
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+    }
+
+    pub fn open_dev_code_modal(&mut self, note: Option<&str>) {
+        self.dev_code_modal = Some(DevCodeModal::new(
+            self.config.stillbell_dev_code.as_deref(),
+            note,
+        ));
+    }
+
+    pub fn open_feedback_modal(&mut self) {
+        let default_name = if !self.account.username.trim().is_empty()
+            && self.account.username != "Player"
+        {
+            self.account.username.clone()
+        } else {
+            self.config
+                .stillbell_tester_label
+                .clone()
+                .unwrap_or_else(|| self.account.username.clone())
+        };
+        self.feedback_modal = Some(FeedbackModal::new(default_name));
+    }
+
+    fn submit_dev_code_modal(&mut self) {
+        let code = match &self.dev_code_modal {
+            Some(m) if !m.verifying => m.code_input.trim().to_string(),
+            _ => return,
+        };
+        if code.len() < 6 {
+            if let Some(m) = &mut self.dev_code_modal {
+                m.status_message = Some("Enter your full StillBell Dev Code (e.g. STILLBELL-XXXX-XXXX).".into());
+                m.status_is_error = true;
+            }
+            return;
+        }
+        if !self.persist_changes {
+            if let Some(m) = &mut self.dev_code_modal {
+                m.status_message = Some("Preview mode: Dev Code verified!".into());
+                m.status_is_error = false;
+            }
+            return;
+        }
+        if let Some(m) = &mut self.dev_code_modal {
+            m.verifying = true;
+            m.status_message = Some("Verifying Dev Code & auto-whitelisting on VPS test server...".into());
+            m.status_is_error = false;
+        }
+        let mc_name = if self.account.mode == AuthMode::Microsoft
+            && !self.account.username.trim().is_empty()
+            && self.account.username != "Player"
+        {
+            Some(self.account.username.clone())
+        } else if !self.account.username.trim().is_empty() && self.account.username != "Player" {
+            Some(self.account.username.clone())
+        } else {
+            None
+        };
+        self.pending_dev_verify = Some(spawn_verify_stillbell_code(code, mc_name));
+    }
+
+    fn submit_feedback_modal(&mut self) {
+        let Some(fm) = self.feedback_modal.clone() else {
+            return;
+        };
+        if fm.submitting {
+            return;
+        }
+        let dev_code = self
+            .config
+            .stillbell_dev_code
+            .clone()
+            .unwrap_or_default();
+        if dev_code.trim().is_empty() && self.persist_changes {
+            if let Some(m) = &mut self.feedback_modal {
+                m.status_message = Some("Redeem a StillBell Dev Code first to submit GitHub feedback.".into());
+                m.status_is_error = true;
+            }
+            return;
+        }
+        if fm.title.trim().len() < 4 {
+            if let Some(m) = &mut self.feedback_modal {
+                m.status_message = Some("Add a short title (at least 4 characters).".into());
+                m.status_is_error = true;
+            }
+            return;
+        }
+        if fm.description.trim().len() < 10 {
+            if let Some(m) = &mut self.feedback_modal {
+                m.status_message = Some("Describe what happened (at least 10 characters).".into());
+                m.status_is_error = true;
+            }
+            return;
+        }
+        if !self.persist_changes {
+            self.feedback_modal = None;
+            self.push_toast("Preview mode: Feedback would open an Issue on GekkeTovie/stillbell", palette::ONLINE);
+            return;
+        }
+        let sb = self.entries.iter().find(|e| e.is_stillbell());
+        let pack_version = sb.map(|e| e.version.clone()).unwrap_or_else(|| "unknown".into());
+        let server_address = sb
+            .and_then(|e| e.server_address.clone())
+            .unwrap_or_else(|| STILLBELL_TEST_SERVER_ADDR.to_string());
+        let log_snippet = if fm.attach_logs {
+            let live = self
+                .runner
+                .snapshot()
+                .map(|s| s.logs)
+                .unwrap_or_default();
+            let gdir = sb
+                .and_then(|e| e.minecraft.as_ref())
+                .map(|m| std::path::PathBuf::from(&m.game_dir));
+            collect_sanitized_log_tail(gdir.as_deref(), &live)
+        } else {
+            String::new()
+        };
+        if let Some(m) = &mut self.feedback_modal {
+            m.submitting = true;
+            m.status_message = Some("Creating GitHub Issue on GekkeTovie/stillbell...".into());
+            m.status_is_error = false;
+        }
+        self.pending_feedback_submit = Some(spawn_submit_stillbell_feedback(FeedbackRequest {
+            dev_code,
+            category: fm.category.api_slug().to_string(),
+            title: fm.title.trim().to_string(),
+            description: fm.description.trim().to_string(),
+            tester_name: fm.tester_name.trim().to_string(),
+            pack_version,
+            launcher_version: CURRENT_VERSION.to_string(),
+            server_address,
+            log_snippet,
+        }));
     }
 
     pub fn open_preview_update_modal(&mut self) {
@@ -755,6 +1011,12 @@ impl LauncherApp {
                 self.push_toast("Another pack install/update is already in progress...", palette::ACCENT3);
                 return;
             }
+            if entry_snapshot.is_stillbell() && !self.stillbell_has_dev_code() {
+                self.open_dev_code_modal(Some(
+                    "StillBell Dev Builds require a Discord Playtester Code. Enter your code below to unlock downloads & auto-whitelist on the test server.",
+                ));
+                return;
+            }
             if let Some(manifest) = self.remote_manifests.get(&entry_snapshot.id).cloned() {
                 let folder_name = if entry_snapshot.id == "stillbell" {
                     "StillBell".to_string()
@@ -772,11 +1034,17 @@ impl LauncherApp {
                     entry.update_progress = 0.02;
                     entry.update_phase = format!("Preparing {} v{}...", entry.name, manifest.version);
                 }
+                let dev_code = if entry_snapshot.is_stillbell() {
+                    self.config.stillbell_dev_code.clone()
+                } else {
+                    None
+                };
                 let handle = spawn_pack_install_or_update(
                     entry_snapshot.id.clone(),
                     folder_name,
                     manifest.clone(),
                     entry_snapshot.minecraft.clone(),
+                    dev_code,
                 );
                 self.active_pack_sync = Some(handle);
                 self.push_toast(
@@ -791,10 +1059,16 @@ impl LauncherApp {
                     .minecraft
                     .as_ref()
                     .map(|m| std::path::PathBuf::from(&m.game_dir));
+                let dev_code = if entry_snapshot.is_stillbell() {
+                    self.config.stillbell_dev_code.clone()
+                } else {
+                    None
+                };
                 self.pending_pack_checks.push(spawn_pack_manifest_check(
                     entry_snapshot.id.clone(),
                     url,
                     gdir,
+                    dev_code,
                 ));
                 self.push_toast(
                     format!("Checking {} manifest on tovie.it.com...", entry_snapshot.name),
@@ -917,6 +1191,18 @@ impl LauncherApp {
         entry: &LibraryEntry,
         profile: &MinecraftProfile,
     ) {
+        if entry.is_stillbell() {
+            let addr = entry
+                .server_address
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(STILLBELL_TEST_SERVER_ADDR);
+            let _ = ensure_minecraft_server_entry(
+                Path::new(&profile.game_dir),
+                STILLBELL_TEST_SERVER_NAME,
+                addr,
+            );
+        }
         let launch_acc = self.account.to_launch_account();
         match self
             .runner
@@ -1086,10 +1372,16 @@ impl LauncherApp {
                 if let Some(url) = &e.pack_manifest_url {
                     if !url.trim().is_empty() {
                         let gdir = e.minecraft.as_ref().map(|m| std::path::PathBuf::from(&m.game_dir));
+                        let dev_code = if e.is_stillbell() {
+                            self.config.stillbell_dev_code.clone()
+                        } else {
+                            None
+                        };
                         self.pending_pack_checks.push(spawn_pack_manifest_check(
                             e.id.clone(),
                             url.clone(),
                             gdir,
+                            dev_code,
                         ));
                     }
                 }
@@ -1413,13 +1705,22 @@ impl LauncherApp {
             true
         });
         for res in completed_pack_checks {
+            if res.requires_dev_code && res.entry_id == "stillbell" {
+                self.stillbell_needs_code = true;
+            }
             if let Some(manifest) = res.manifest {
+                if res.entry_id == "stillbell" {
+                    self.stillbell_needs_code = false;
+                }
                 self.remote_manifests
                     .insert(res.entry_id.clone(), manifest.clone());
                 if let Some(entry) = self.entries.iter_mut().find(|e| e.id == res.entry_id) {
                     entry.latest_version = manifest.version.clone();
                     if !manifest.changelog.trim().is_empty() {
                         entry.changelog = manifest.changelog.clone();
+                    }
+                    if let Some(srv) = manifest.server_address.as_ref().filter(|s| !s.trim().is_empty()) {
+                        entry.server_address = Some(srv.clone());
                     }
                     if let Some(local_v) = res.local_version {
                         entry.version = local_v;
@@ -1429,6 +1730,98 @@ impl LauncherApp {
                     }
                 }
                 self.save();
+            }
+        }
+
+        // 8b. StillBell Dev Code Verification & Auto-Whitelist Result
+        let dev_verify = self
+            .pending_dev_verify
+            .as_ref()
+            .and_then(|s| s.lock().ok().and_then(|mut g| g.take()));
+        if let Some(res) = dev_verify {
+            self.pending_dev_verify = None;
+            if res.ok {
+                self.config.stillbell_dev_code = Some(res.code.clone());
+                self.config.stillbell_tester_label = Some(res.tester.clone());
+                self.stillbell_needs_code = false;
+                if let Some(sb) = self.entries.iter_mut().find(|e| e.is_stillbell()) {
+                    sb.server_address = Some(res.server_address.clone());
+                    if let Some(mc) = &sb.minecraft {
+                        let _ = ensure_minecraft_server_entry(
+                            Path::new(&mc.game_dir),
+                            &res.server_name,
+                            &res.server_address,
+                        );
+                    }
+                    if let Some(url) = sb.pack_manifest_url.clone() {
+                        let gdir = sb.minecraft.as_ref().map(|m| std::path::PathBuf::from(&m.game_dir));
+                        self.pending_pack_checks.push(spawn_pack_manifest_check(
+                            sb.id.clone(),
+                            url,
+                            gdir,
+                            Some(res.code.clone()),
+                        ));
+                    }
+                }
+                self.pending_pings.push((
+                    "stillbell".to_string(),
+                    spawn_server_ping(res.server_address.clone()),
+                ));
+                self.dev_code_modal = None;
+                self.save();
+                let wl_msg = if res.whitelisted {
+                    format!(
+                        "StillBell Dev unlocked ({}) • Whitelisted on {}!",
+                        res.tester, res.server_address
+                    )
+                } else if !res.whitelist_note.trim().is_empty() {
+                    format!(
+                        "StillBell Dev unlocked ({}) • {}",
+                        res.tester, res.whitelist_note
+                    )
+                } else {
+                    format!(
+                        "StillBell Dev unlocked ({}) • Test server ready at {}",
+                        res.tester, res.server_address
+                    )
+                };
+                self.push_toast(wl_msg, palette::ONLINE);
+            } else if let Some(m) = &mut self.dev_code_modal {
+                m.verifying = false;
+                m.status_message = Some(
+                    res.error
+                        .unwrap_or_else(|| "Invalid or revoked Dev Code.".to_string()),
+                );
+                m.status_is_error = true;
+            }
+        }
+
+        // 8c. StillBell Feedback -> GitHub Issues Submission Result
+        let fb_res = self
+            .pending_feedback_submit
+            .as_ref()
+            .and_then(|s| s.lock().ok().and_then(|mut g| g.take()));
+        if let Some(res) = fb_res {
+            self.pending_feedback_submit = None;
+            if res.ok {
+                self.feedback_modal = None;
+                if let Some(url) = res.html_url.as_deref() {
+                    if self.persist_changes {
+                        copy_to_clipboard(url);
+                    }
+                }
+                let msg = match res.issue_number {
+                    Some(n) => format!("Feedback submitted! Created StillBell Issue #{} (link copied)", n),
+                    None => "Feedback submitted to StillBell GitHub repo!".to_string(),
+                };
+                self.push_toast(msg, palette::ONLINE);
+            } else if let Some(m) = &mut self.feedback_modal {
+                m.submitting = false;
+                m.status_message = Some(
+                    res.error
+                        .unwrap_or_else(|| "Could not submit feedback right now.".to_string()),
+                );
+                m.status_is_error = true;
             }
         }
 
@@ -1650,6 +2043,130 @@ impl LauncherApp {
                 self.show_console = false;
             }
             while get_char_pressed().is_some() {}
+            return inp;
+        }
+
+        // StillBell Dev Code modal keyboard handling
+        if self.dev_code_modal.is_some() {
+            if is_key_pressed(KeyCode::Escape) {
+                self.dev_code_modal = None;
+                return inp;
+            }
+            if is_key_pressed(KeyCode::Enter) {
+                self.submit_dev_code_modal();
+                return inp;
+            }
+            if is_key_pressed(KeyCode::Backspace) {
+                if let Some(m) = &mut self.dev_code_modal {
+                    if !m.verifying {
+                        m.code_input.pop();
+                    }
+                }
+            }
+            if is_ctrl_v_pressed() {
+                if let Some(clip) = read_clipboard_text() {
+                    if let Some(m) = &mut self.dev_code_modal {
+                        if !m.verifying {
+                            let clean: String = clip
+                                .chars()
+                                .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+                                .take(40)
+                                .collect();
+                            m.code_input = clean.to_ascii_uppercase();
+                        }
+                    }
+                }
+            }
+            while let Some(ch) = get_char_pressed() {
+                if !ch.is_control() {
+                    if let Some(m) = &mut self.dev_code_modal {
+                        if !m.verifying && m.code_input.len() < 40 {
+                            m.code_input.push(ch.to_ascii_uppercase());
+                        }
+                    }
+                }
+            }
+            return inp;
+        }
+
+        // StillBell Feedback modal keyboard handling
+        if self.feedback_modal.is_some() {
+            if is_key_pressed(KeyCode::Escape) {
+                self.feedback_modal = None;
+                return inp;
+            }
+            if is_key_pressed(KeyCode::Tab) {
+                if let Some(m) = &mut self.feedback_modal {
+                    m.active_field = (m.active_field + 1) % 3;
+                }
+            }
+            if is_key_pressed(KeyCode::Backspace) {
+                if let Some(m) = &mut self.feedback_modal {
+                    if !m.submitting {
+                        match m.active_field {
+                            0 => { m.title.pop(); }
+                            1 => { m.description.pop(); }
+                            _ => { m.tester_name.pop(); }
+                        }
+                    }
+                }
+            }
+            if is_key_pressed(KeyCode::Enter) {
+                let active = self.feedback_modal.as_ref().map(|m| m.active_field).unwrap_or(0);
+                if active == 1 {
+                    if let Some(m) = &mut self.feedback_modal {
+                        if !m.submitting && m.description.len() < 2000 {
+                            m.description.push('\n');
+                        }
+                    }
+                } else {
+                    if let Some(m) = &mut self.feedback_modal {
+                        m.active_field = (m.active_field + 1) % 3;
+                    }
+                }
+            }
+            if is_ctrl_v_pressed() {
+                if let Some(clip) = read_clipboard_text() {
+                    if let Some(m) = &mut self.feedback_modal {
+                        if !m.submitting {
+                            match m.active_field {
+                                0 => {
+                                    let clean: String = clip.chars().filter(|c| !c.is_control()).collect();
+                                    let rem = 100usize.saturating_sub(m.title.len());
+                                    m.title.push_str(&clean.chars().take(rem).collect::<String>());
+                                }
+                                1 => {
+                                    let clean: String = clip
+                                        .chars()
+                                        .filter(|c| !c.is_control() || *c == '\n')
+                                        .collect();
+                                    let rem = 2000usize.saturating_sub(m.description.len());
+                                    m.description.push_str(&clean.chars().take(rem).collect::<String>());
+                                }
+                                _ => {
+                                    let clean: String = clip.chars().filter(|c| !c.is_control()).collect();
+                                    let rem = 48usize.saturating_sub(m.tester_name.len());
+                                    m.tester_name.push_str(&clean.chars().take(rem).collect::<String>());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            while let Some(ch) = get_char_pressed() {
+                if !ch.is_control() {
+                    if let Some(m) = &mut self.feedback_modal {
+                        if !m.submitting {
+                            match m.active_field {
+                                0 if m.title.len() < 100 => m.title.push(ch),
+                                1 if m.description.len() < 2000 => m.description.push(ch),
+                                2 if m.tester_name.len() < 48 => m.tester_name.push(ch),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
             return inp;
         }
 
@@ -2041,6 +2558,10 @@ impl LauncherApp {
         // 7. Modals & Console Overlay
         if self.show_console {
             self.draw_console_overlay(fonts, sw, sh, mx, my, overlay_clicked);
+        } else if self.feedback_modal.is_some() {
+            self.draw_feedback_modal(fonts, sw, sh, mx, my, overlay_clicked);
+        } else if self.dev_code_modal.is_some() {
+            self.draw_dev_code_modal(fonts, sw, sh, mx, my, overlay_clicked);
         } else if self.update_modal.is_some() {
             self.draw_update_modal(fonts, sw, sh, mx, my, overlay_clicked);
         } else if self.profile_modal.is_some() {
@@ -2779,6 +3300,12 @@ impl LauncherApp {
 
             let (pill_txt, pill_col, pill_bg) = if is_running {
                 ("RUNNING LIVE", palette::ONLINE, palette::ONLINE_BG)
+            } else if entry.is_stillbell() {
+                if self.stillbell_has_dev_code() {
+                    ("DEV BUILD UNLOCKED", palette::ONLINE, palette::ONLINE_BG)
+                } else {
+                    ("DEV CODE REQUIRED", palette::ACCENT3, palette::UPDATE_BG)
+                }
             } else if mc.standalone_migrated && mc.auto_sync_prism {
                 ("STANDALONE • PRISM SYNC", palette::ONLINE, palette::ONLINE_BG)
             } else if mc.standalone_migrated {
@@ -2793,6 +3320,18 @@ impl LauncherApp {
             draw_rounded_rect_lines(sx, top_y, pw, 22.0, 11.0, 1.0, with_alpha(pill_col, 0.45));
             draw_circle(sx + 10.0, top_y + 11.0, 3.3, pill_col);
             fonts.draw(pill_txt, sx + 19.0, top_y + 15.0, 10.0, pill_col, true);
+            sx += pw + 8.0;
+
+            if let (Some(online), Some(max_p)) = (entry.players_online, entry.max_players) {
+                if max_p > 0 && sx + 150.0 < x + w - 170.0 {
+                    let s_txt = format!("TEST SERVER • {}/{}", online, max_p);
+                    let sw_p = fonts.measure(&s_txt, 10.0, true).width + 24.0;
+                    draw_rounded_rect(sx, top_y, sw_p, 22.0, 11.0, palette::ONLINE_BG);
+                    draw_rounded_rect_lines(sx, top_y, sw_p, 22.0, 11.0, 1.0, with_alpha(palette::ONLINE, 0.45));
+                    draw_circle(sx + 10.0, top_y + 11.0, 3.2, palette::ONLINE);
+                    fonts.draw(&s_txt, sx + 18.0, top_y + 15.0, 10.0, palette::ONLINE, true);
+                }
+            }
         } else if let (Some(online), Some(max_p)) = (entry.players_online, entry.max_players) {
             let s_txt = format!("ONLINE  •  {}/{} PLAYERS", online, max_p);
             let sw_p = fonts.measure(&s_txt, 10.5, true).width + 28.0;
@@ -2938,11 +3477,98 @@ impl LauncherApp {
         }
 
         // Secondary buttons
-        let mut sx_btn = left_x + primary_w + 10.0;
+        let mut sx_btn = left_x + primary_w + 8.0;
+
+        if entry.is_stillbell() {
+            // Dev Code button
+            let unlocked = self.stillbell_has_dev_code();
+            let code_w = 94.0;
+            let code_hov = point_in_rect(mx, my, sx_btn, btn_y, code_w, btn_h);
+            draw_rounded_rect(
+                sx_btn,
+                btn_y,
+                code_w,
+                btn_h,
+                10.0,
+                if unlocked {
+                    if code_hov { palette::SURFACE_ELEVATED } else { palette::ONLINE_BG }
+                } else if code_hov {
+                    with_alpha(palette::ACCENT, 0.22)
+                } else {
+                    palette::UPDATE_BG
+                },
+            );
+            draw_rounded_rect_lines(
+                sx_btn,
+                btn_y,
+                code_w,
+                btn_h,
+                10.0,
+                1.2,
+                if unlocked {
+                    palette::ONLINE
+                } else {
+                    palette::ACCENT3
+                },
+            );
+            let clbl = if unlocked { "Dev Active" } else { "Dev Code" };
+            let tw = fonts.measure(clbl, 12.5, true).width;
+            fonts.draw(
+                clbl,
+                sx_btn + (code_w - tw) * 0.5,
+                btn_y + 23.5,
+                12.5,
+                if unlocked { palette::ONLINE } else { palette::ACCENT3 },
+                true,
+            );
+            if clicked && code_hov {
+                self.open_dev_code_modal(None);
+            }
+            sx_btn += code_w + 8.0;
+
+            // Feedback -> GitHub Issues button
+            let fb_w = 92.0;
+            let fb_hov = point_in_rect(mx, my, sx_btn, btn_y, fb_w, btn_h);
+            draw_rounded_rect(
+                sx_btn,
+                btn_y,
+                fb_w,
+                btn_h,
+                10.0,
+                if fb_hov {
+                    with_alpha(palette::ACCENT, 0.24)
+                } else {
+                    palette::SURFACE2
+                },
+            );
+            draw_rounded_rect_lines(
+                sx_btn,
+                btn_y,
+                fb_w,
+                btn_h,
+                10.0,
+                1.2,
+                if fb_hov { palette::ACCENT3 } else { palette::ACCENT },
+            );
+            let flbl = "Feedback";
+            let tw = fonts.measure(flbl, 12.5, true).width;
+            fonts.draw(
+                flbl,
+                sx_btn + (fb_w - tw) * 0.5,
+                btn_y + 23.5,
+                12.5,
+                palette::ACCENT3,
+                true,
+            );
+            if clicked && fb_hov {
+                self.open_feedback_modal();
+            }
+            sx_btn += fb_w + 8.0;
+        }
 
         if entry.is_minecraft() {
             // Profile & Runtime button
-            let prof_w = 112.0;
+            let prof_w = if entry.is_stillbell() { 76.0 } else { 112.0 };
             let prof_hov = point_in_rect(mx, my, sx_btn, btn_y, prof_w, btn_h);
             draw_rounded_rect(
                 sx_btn,
@@ -2962,15 +3588,15 @@ impl LauncherApp {
                 if prof_hov { palette::ACCENT } else { palette::LINE2 },
             );
             let plbl = "Profile";
-            let tw = fonts.measure(plbl, 13.0, true).width;
-            fonts.draw(plbl, sx_btn + (prof_w - tw) * 0.5, btn_y + 24.0, 13.0, palette::TXT, true);
+            let tw = fonts.measure(plbl, 12.5, true).width;
+            fonts.draw(plbl, sx_btn + (prof_w - tw) * 0.5, btn_y + 23.5, 12.5, palette::TXT, true);
             if clicked && prof_hov {
                 self.open_profile_modal(idx);
             }
-            sx_btn += prof_w + 10.0;
+            sx_btn += prof_w + 8.0;
 
             // Logs / Console button
-            let log_w = 82.0;
+            let log_w = if entry.is_stillbell() { 60.0 } else { 82.0 };
             let log_hov = point_in_rect(mx, my, sx_btn, btn_y, log_w, btn_h);
             draw_rounded_rect(
                 sx_btn,
@@ -2990,17 +3616,17 @@ impl LauncherApp {
                 if log_hov { palette::ACCENT } else { palette::LINE2 },
             );
             let llbl = "Logs";
-            let tw = fonts.measure(llbl, 13.0, false).width;
-            fonts.draw(llbl, sx_btn + (log_w - tw) * 0.5, btn_y + 24.0, 13.0, palette::MUTED, false);
+            let tw = fonts.measure(llbl, 12.5, false).width;
+            fonts.draw(llbl, sx_btn + (log_w - tw) * 0.5, btn_y + 23.5, 12.5, palette::MUTED, false);
             if clicked && log_hov {
                 self.show_console = true;
             }
-            sx_btn += log_w + 10.0;
+            sx_btn += log_w + 8.0;
         }
 
-        // Copy IP for Servers
+        // Copy IP for Servers & StillBell Test Server
         if let Some(addr) = &entry.server_address {
-            let copy_w = 90.0;
+            let copy_w = if entry.is_stillbell() { 76.0 } else { 90.0 };
             let copy_hov = point_in_rect(mx, my, sx_btn, btn_y, copy_w, btn_h);
             draw_rounded_rect(
                 sx_btn,
@@ -3020,15 +3646,15 @@ impl LauncherApp {
                 if copy_hov { palette::ACCENT } else { palette::LINE2 },
             );
             let clbl = "Copy IP";
-            let tw = fonts.measure(clbl, 12.5, true).width;
-            fonts.draw(clbl, sx_btn + (copy_w - tw) * 0.5, btn_y + 24.0, 12.5, palette::TXT, true);
+            let tw = fonts.measure(clbl, 12.0, true).width;
+            fonts.draw(clbl, sx_btn + (copy_w - tw) * 0.5, btn_y + 23.5, 12.0, palette::TXT, true);
             if clicked && copy_hov {
                 if self.persist_changes {
                     copy_to_clipboard(addr);
                 }
                 self.push_toast(format!("Copied server IP: {}", addr), palette::ONLINE);
             }
-            sx_btn += copy_w + 10.0;
+            sx_btn += copy_w + 8.0;
         } else {
             // Changelog button (for non-server entries)
             let chg_w = 104.0;
@@ -3065,8 +3691,8 @@ impl LauncherApp {
             sx_btn += chg_w + 10.0;
         }
 
-        // Configure button (if room remains on hero row)
-        if !entry.is_minecraft() || w > 900.0 {
+        // Configure button (if room remains on hero row; StillBell keeps compact row so meta pill never overlaps)
+        if !entry.is_stillbell() && (!entry.is_minecraft() || w > 900.0) {
             let cfg_w = 96.0;
             let cfg_hov = point_in_rect(mx, my, sx_btn, btn_y, cfg_w, btn_h);
             draw_rounded_rect(
@@ -5555,6 +6181,507 @@ impl LauncherApp {
             } else {
                 self.push_toast("Keep at least one item in your library", palette::DESTRUCTIVE);
             }
+        }
+    }
+
+    // ========================================================================
+    // StillBell Dev Build Access Code Modal
+    // ========================================================================
+
+    fn draw_dev_code_modal(
+        &mut self,
+        fonts: &Fonts,
+        sw: f32,
+        sh: f32,
+        mx: f32,
+        my: f32,
+        clicked: bool,
+    ) {
+        draw_rectangle(0.0, 0.0, sw, sh, palette::SCRIM);
+
+        let mw = 540.0;
+        let mh = 354.0;
+        let mx0 = (sw - mw) * 0.5;
+        let my0 = (sh - mh) * 0.5;
+
+        draw_rounded_rect(mx0, my0, mw, mh, 18.0, palette::SURFACE);
+        draw_rounded_rect_lines(mx0, my0, mw, mh, 18.0, 1.3, palette::LINE2);
+        draw_rounded_rect_gradient(
+            mx0 + 24.0,
+            my0 + 1.0,
+            mw - 48.0,
+            3.0,
+            1.5,
+            palette::ACCENT3,
+            palette::ACCENT,
+            palette::ACCENT2,
+        );
+
+        fonts.draw(
+            "StillBell Dev Build Access",
+            mx0 + 24.0,
+            my0 + 38.0,
+            20.0,
+            palette::TXT,
+            true,
+        );
+
+        let unlocked = self.stillbell_has_dev_code();
+        let badge_txt = if unlocked {
+            format!(
+                "UNLOCKED • {}",
+                self.config
+                    .stillbell_tester_label
+                    .as_deref()
+                    .unwrap_or("Playtester")
+            )
+        } else {
+            "LOCKED • DEV CODE REQUIRED".to_string()
+        };
+        let bw = fonts.measure(&badge_txt, 10.5, true).width + 22.0;
+        let bx = mx0 + mw - 24.0 - bw;
+        draw_rounded_rect(
+            bx,
+            my0 + 20.0,
+            bw,
+            22.0,
+            11.0,
+            if unlocked { palette::ONLINE_BG } else { palette::UPDATE_BG },
+        );
+        draw_rounded_rect_lines(
+            bx,
+            my0 + 20.0,
+            bw,
+            22.0,
+            11.0,
+            1.0,
+            if unlocked { palette::ONLINE } else { palette::ACCENT3 },
+        );
+        fonts.draw(
+            &badge_txt,
+            bx + 11.0,
+            my0 + 34.5,
+            10.5,
+            if unlocked { palette::ONLINE } else { palette::ACCENT3 },
+            true,
+        );
+
+        fonts.draw(
+            "Redeem a Discord Playtester Code to unlock private StillBell Dev Builds,",
+            mx0 + 24.0,
+            my0 + 66.0,
+            12.5,
+            palette::MUTED,
+            false,
+        );
+        fonts.draw(
+            "auto-whitelist your Minecraft account on tovie.it.com:40025 (Combat & Professions),",
+            mx0 + 24.0,
+            my0 + 84.0,
+            12.5,
+            palette::MUTED,
+            false,
+        );
+        fonts.draw(
+            "and enable direct GitHub Feedback reporting.",
+            mx0 + 24.0,
+            my0 + 102.0,
+            12.5,
+            palette::MUTED,
+            false,
+        );
+
+        // Info strip showing MC account that will be auto-whitelisted
+        let info_y = my0 + 118.0;
+        draw_rounded_rect(mx0 + 24.0, info_y, mw - 48.0, 34.0, 9.0, palette::BG2);
+        draw_rounded_rect_lines(mx0 + 24.0, info_y, mw - 48.0, 34.0, 9.0, 1.0, palette::LINE);
+        let acct_line = format!(
+            "Auto-Whitelist Account: {}   •   VPS Server: {}",
+            self.account.username, STILLBELL_TEST_SERVER_ADDR
+        );
+        fonts.draw(&acct_line, mx0 + 36.0, info_y + 21.5, 11.5, palette::ACCENT3, false);
+
+        let mut do_verify = false;
+        let mut do_close = false;
+        let mut do_clear = false;
+
+        if let Some(m) = &mut self.dev_code_modal {
+            let fy = my0 + 170.0;
+            fonts.draw("Dev Build Code (Ctrl+V or Paste)", mx0 + 24.0, fy, 12.0, palette::MUTED, false);
+
+            let box_y = fy + 10.0;
+            let paste_w = 78.0;
+            let box_w = mw - 48.0 - paste_w - 8.0;
+            draw_rounded_rect(mx0 + 24.0, box_y, box_w, 38.0, 9.0, palette::BG2);
+            draw_rounded_rect_lines(mx0 + 24.0, box_y, box_w, 38.0, 9.0, 1.5, palette::ACCENT);
+
+            if m.code_input.is_empty() {
+                fonts.draw("STILLBELL-XXXX-XXXX", mx0 + 36.0, box_y + 24.0, 13.5, palette::FAINT, false);
+            } else {
+                let caret = if !m.verifying && ((self.time * 2.2) as i32 % 2 == 0) { "|" } else { "" };
+                fonts.draw_mono(
+                    &format!("{}{}", m.code_input, caret),
+                    mx0 + 36.0,
+                    box_y + 24.0,
+                    13.5,
+                    palette::TXT,
+                );
+            }
+
+            let px = mx0 + 24.0 + box_w + 8.0;
+            let p_hov = point_in_rect(mx, my, px, box_y, paste_w, 38.0);
+            draw_rounded_rect(
+                px,
+                box_y,
+                paste_w,
+                38.0,
+                9.0,
+                if p_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
+            );
+            draw_rounded_rect_lines(
+                px,
+                box_y,
+                paste_w,
+                38.0,
+                9.0,
+                1.0,
+                if p_hov { palette::ACCENT } else { palette::LINE2 },
+            );
+            let plbl = "Paste";
+            let tw = fonts.measure(plbl, 12.5, true).width;
+            fonts.draw(plbl, px + (paste_w - tw) * 0.5, box_y + 24.0, 12.5, palette::TXT, true);
+            if clicked && p_hov && !m.verifying {
+                if let Some(clip) = read_clipboard_text() {
+                    let clean: String = clip
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+                        .take(40)
+                        .collect();
+                    m.code_input = clean.to_ascii_uppercase();
+                }
+            }
+
+            if let Some(msg) = &m.status_message {
+                let lines = wrap_lines(fonts, msg, 11.5, mw - 48.0, 2);
+                let col = if m.status_is_error {
+                    palette::DESTRUCTIVE
+                } else {
+                    palette::ACCENT3
+                };
+                for (i, line) in lines.iter().enumerate() {
+                    fonts.draw(line, mx0 + 24.0, box_y + 58.0 + i as f32 * 16.0, 11.5, col, false);
+                }
+            }
+
+            // Bottom buttons
+            let by = my0 + mh - 56.0;
+            if unlocked {
+                let clr_hov = point_in_rect(mx, my, mx0 + 24.0, by, 112.0, 36.0);
+                draw_rounded_rect(mx0 + 24.0, by, 112.0, 36.0, 9.0, palette::SURFACE2);
+                draw_rounded_rect_lines(
+                    mx0 + 24.0,
+                    by,
+                    112.0,
+                    36.0,
+                    9.0,
+                    1.0,
+                    if clr_hov { palette::DESTRUCTIVE } else { palette::LINE2 },
+                );
+                let lbl = "Remove Code";
+                let tw = fonts.measure(lbl, 12.0, true).width;
+                fonts.draw(lbl, mx0 + 24.0 + (112.0 - tw) * 0.5, by + 23.0, 12.0, palette::DESTRUCTIVE, true);
+                if clicked && clr_hov && !m.verifying {
+                    do_clear = true;
+                }
+            }
+
+            let ok_w = 152.0;
+            let ok_x = mx0 + mw - 24.0 - ok_w;
+            let ok_hov = point_in_rect(mx, my, ok_x, by, ok_w, 36.0);
+            draw_rounded_rect_gradient(
+                ok_x,
+                by,
+                ok_w,
+                36.0,
+                9.0,
+                palette::ACCENT3,
+                palette::ACCENT,
+                palette::ACCENT2,
+            );
+            let ok_lbl = if m.verifying { "Verifying..." } else { "Verify & Unlock" };
+            let tw = fonts.measure(ok_lbl, 13.0, true).width;
+            fonts.draw(ok_lbl, ok_x + (ok_w - tw) * 0.5, by + 23.0, 13.0, palette::BTN_INK, true);
+            if clicked && ok_hov && !m.verifying {
+                do_verify = true;
+            }
+
+            let cancel_x = ok_x - 102.0;
+            let cancel_hov = point_in_rect(mx, my, cancel_x, by, 92.0, 36.0);
+            draw_rounded_rect(cancel_x, by, 92.0, 36.0, 9.0, palette::SURFACE2);
+            draw_rounded_rect_lines(cancel_x, by, 92.0, 36.0, 9.0, 1.0, palette::LINE2);
+            let tw = fonts.measure("Cancel", 13.0, false).width;
+            fonts.draw("Cancel", cancel_x + (92.0 - tw) * 0.5, by + 23.0, 13.0, palette::MUTED, false);
+            if clicked && cancel_hov {
+                do_close = true;
+            }
+        }
+
+        if do_close {
+            self.dev_code_modal = None;
+        } else if do_clear {
+            self.config.stillbell_dev_code = None;
+            self.config.stillbell_tester_label = None;
+            self.stillbell_needs_code = true;
+            self.remote_manifests.remove("stillbell");
+            self.dev_code_modal = None;
+            self.save();
+            self.push_toast("Removed StillBell Dev Code from this PC", palette::ACCENT);
+        } else if do_verify {
+            self.submit_dev_code_modal();
+        }
+    }
+
+    // ========================================================================
+    // StillBell Feedback -> GitHub Issues Modal
+    // ========================================================================
+
+    fn draw_feedback_modal(
+        &mut self,
+        fonts: &Fonts,
+        sw: f32,
+        sh: f32,
+        mx: f32,
+        my: f32,
+        clicked: bool,
+    ) {
+        draw_rectangle(0.0, 0.0, sw, sh, palette::SCRIM);
+
+        let mw = 600.0;
+        let mh = 516.0;
+        let mx0 = (sw - mw) * 0.5;
+        let my0 = (sh - mh) * 0.5;
+
+        draw_rounded_rect(mx0, my0, mw, mh, 18.0, palette::SURFACE);
+        draw_rounded_rect_lines(mx0, my0, mw, mh, 18.0, 1.3, palette::LINE2);
+        draw_rounded_rect_gradient(
+            mx0 + 24.0,
+            my0 + 1.0,
+            mw - 48.0,
+            3.0,
+            1.5,
+            palette::ACCENT3,
+            palette::ACCENT,
+            palette::ACCENT2,
+        );
+
+        fonts.draw("Send StillBell Feedback", mx0 + 24.0, my0 + 38.0, 20.0, palette::TXT, true);
+        fonts.draw(
+            "Opens a tracked GitHub Issue on GekkeTovie/stillbell for Tovie, Claude, Antigravity & ChatGPT.",
+            mx0 + 24.0,
+            my0 + 58.0,
+            12.0,
+            palette::MUTED,
+            false,
+        );
+
+        let mut do_submit = false;
+        let mut do_close = false;
+        let mut open_code_instead = false;
+        let has_code = self.stillbell_has_dev_code() || !self.persist_changes;
+
+        if let Some(m) = &mut self.feedback_modal {
+            // Category pills
+            let cy = my0 + 74.0;
+            fonts.draw("Category", mx0 + 24.0, cy + 16.0, 12.0, palette::MUTED, false);
+            let mut cx = mx0 + 96.0;
+            for cat in FeedbackCategory::ALL {
+                let lbl = cat.label();
+                let cw = fonts.measure(lbl, 11.5, true).width + 20.0;
+                let active = m.category == cat;
+                let hov = point_in_rect(mx, my, cx, cy, cw, 26.0);
+                if active {
+                    draw_rounded_rect_gradient(cx, cy, cw, 26.0, 8.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
+                    fonts.draw(lbl, cx + 10.0, cy + 17.0, 11.5, palette::BTN_INK, true);
+                } else {
+                    draw_rounded_rect(cx, cy, cw, 26.0, 8.0, if hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 });
+                    draw_rounded_rect_lines(cx, cy, cw, 26.0, 8.0, 1.0, palette::LINE2);
+                    fonts.draw(lbl, cx + 10.0, cy + 17.0, 11.5, palette::TXT, false);
+                }
+                if clicked && hov && !m.submitting {
+                    m.category = cat;
+                }
+                cx += cw + 7.0;
+            }
+
+            // Title field (active_field == 0)
+            let t_y = my0 + 114.0;
+            fonts.draw("Short Title", mx0 + 24.0, t_y + 12.0, 12.0, palette::MUTED, false);
+            let t_box = t_y + 18.0;
+            let bw = mw - 48.0;
+            let t_active = m.active_field == 0;
+            let t_hov = point_in_rect(mx, my, mx0 + 24.0, t_box, bw, 36.0);
+            draw_rounded_rect(mx0 + 24.0, t_box, bw, 36.0, 9.0, palette::BG2);
+            draw_rounded_rect_lines(
+                mx0 + 24.0,
+                t_box,
+                bw,
+                36.0,
+                9.0,
+                if t_active { 1.5 } else { 1.0 },
+                if t_active { palette::ACCENT } else if t_hov { palette::LINE_STRONG } else { palette::LINE2 },
+            );
+            if m.title.is_empty() && !t_active {
+                fonts.draw("e.g. Wardblade parry timing feels too late against Duelist", mx0 + 36.0, t_box + 23.0, 12.5, palette::FAINT, false);
+            } else {
+                let caret = if t_active && ((self.time * 2.2) as i32 % 2 == 0) { "|" } else { "" };
+                let shown = truncate_text(fonts, &format!("{}{}", m.title, caret), 13.0, false, bw - 24.0);
+                fonts.draw(&shown, mx0 + 36.0, t_box + 23.0, 13.0, palette::TXT, false);
+            }
+            if clicked && t_hov {
+                m.active_field = 0;
+            }
+
+            // Description multi-line field (active_field == 1)
+            let d_y = my0 + 180.0;
+            fonts.draw("Details / Steps to Reproduce (Enter = new line, Ctrl+V = paste)", mx0 + 24.0, d_y + 12.0, 12.0, palette::MUTED, false);
+            let d_box = d_y + 18.0;
+            let d_h = 128.0;
+            let d_active = m.active_field == 1;
+            let d_hov = point_in_rect(mx, my, mx0 + 24.0, d_box, bw, d_h);
+            draw_rounded_rect(mx0 + 24.0, d_box, bw, d_h, 9.0, palette::BG2);
+            draw_rounded_rect_lines(
+                mx0 + 24.0,
+                d_box,
+                bw,
+                d_h,
+                9.0,
+                if d_active { 1.5 } else { 1.0 },
+                if d_active { palette::ACCENT } else if d_hov { palette::LINE_STRONG } else { palette::LINE2 },
+            );
+            if m.description.is_empty() && !d_active {
+                fonts.draw("Describe what happened in Combat Arena or Professions Testhal...", mx0 + 36.0, d_box + 24.0, 12.5, palette::FAINT, false);
+            } else {
+                let caret = if d_active && ((self.time * 2.2) as i32 % 2 == 0) { "|" } else { "" };
+                let display = format!("{}{}", m.description, caret);
+                let mut wrapped: Vec<String> = Vec::new();
+                for para in display.split('\n') {
+                    if para.is_empty() {
+                        wrapped.push(String::new());
+                    } else {
+                        wrapped.extend(wrap_lines(fonts, para, 12.5, bw - 24.0, 6));
+                    }
+                }
+                let start = wrapped.len().saturating_sub(6);
+                for (li, line) in wrapped[start..].iter().enumerate() {
+                    fonts.draw(line, mx0 + 36.0, d_box + 24.0 + li as f32 * 18.5, 12.5, palette::TXT, false);
+                }
+            }
+            if clicked && d_hov {
+                m.active_field = 1;
+            }
+
+            // Tester name field (active_field == 2)
+            let n_y = my0 + 338.0;
+            fonts.draw("Minecraft / Discord Name", mx0 + 24.0, n_y + 12.0, 12.0, palette::MUTED, false);
+            let n_box = n_y + 18.0;
+            let n_w = 240.0;
+            let n_active = m.active_field == 2;
+            let n_hov = point_in_rect(mx, my, mx0 + 24.0, n_box, n_w, 34.0);
+            draw_rounded_rect(mx0 + 24.0, n_box, n_w, 34.0, 9.0, palette::BG2);
+            draw_rounded_rect_lines(
+                mx0 + 24.0,
+                n_box,
+                n_w,
+                34.0,
+                9.0,
+                if n_active { 1.5 } else { 1.0 },
+                if n_active { palette::ACCENT } else if n_hov { palette::LINE_STRONG } else { palette::LINE2 },
+            );
+            let caret = if n_active && ((self.time * 2.2) as i32 % 2 == 0) { "|" } else { "" };
+            let shown_name = truncate_text(fonts, &format!("{}{}", m.tester_name, caret), 12.5, false, n_w - 20.0);
+            fonts.draw(&shown_name, mx0 + 34.0, n_box + 22.0, 12.5, palette::TXT, false);
+            if clicked && n_hov {
+                m.active_field = 2;
+            }
+
+            // Attach sanitized logs toggle on the right of Tester Name
+            let tog_x = mx0 + 284.0;
+            fonts.draw("Attach sanitized recent game log & version", tog_x + 54.0, n_box + 21.5, 11.5, palette::TXT, false);
+            if draw_toggle(tog_x, n_box + 5.0, m.attach_logs, mx, my, clicked) && !m.submitting {
+                m.attach_logs = !m.attach_logs;
+            }
+
+            // Status / warning banner
+            let st_y = my0 + 412.0;
+            if !has_code {
+                fonts.draw(
+                    "Redeem a StillBell Dev Code first to submit Issues directly from the launcher.",
+                    mx0 + 24.0,
+                    st_y + 12.0,
+                    12.0,
+                    palette::ACCENT3,
+                    false,
+                );
+            } else if let Some(msg) = &m.status_message {
+                let col = if m.status_is_error {
+                    palette::DESTRUCTIVE
+                } else {
+                    palette::ACCENT3
+                };
+                let shown = truncate_text(fonts, msg, 12.0, false, bw);
+                fonts.draw(&shown, mx0 + 24.0, st_y + 12.0, 12.0, col, false);
+            } else {
+                fonts.draw(
+                    "Sensitive tokens & local Windows usernames are automatically redacted before sending.",
+                    mx0 + 24.0,
+                    st_y + 12.0,
+                    11.0,
+                    palette::FAINT,
+                    false,
+                );
+            }
+
+            // Bottom buttons
+            let by = my0 + mh - 56.0;
+            let sub_w = 172.0;
+            let sub_x = mx0 + mw - 24.0 - sub_w;
+            let sub_hov = point_in_rect(mx, my, sub_x, by, sub_w, 36.0);
+            draw_rounded_rect_gradient(sub_x, by, sub_w, 36.0, 9.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
+            let slbl = if !has_code {
+                "Enter Dev Code"
+            } else if m.submitting {
+                "Submitting..."
+            } else {
+                "Submit to GitHub"
+            };
+            let tw = fonts.measure(slbl, 13.0, true).width;
+            fonts.draw(slbl, sub_x + (sub_w - tw) * 0.5, by + 23.0, 13.0, palette::BTN_INK, true);
+            if clicked && sub_hov && !m.submitting {
+                if has_code {
+                    do_submit = true;
+                } else {
+                    open_code_instead = true;
+                }
+            }
+
+            let cancel_x = sub_x - 102.0;
+            let cancel_hov = point_in_rect(mx, my, cancel_x, by, 92.0, 36.0);
+            draw_rounded_rect(cancel_x, by, 92.0, 36.0, 9.0, palette::SURFACE2);
+            draw_rounded_rect_lines(cancel_x, by, 92.0, 36.0, 9.0, 1.0, palette::LINE2);
+            let tw = fonts.measure("Cancel", 13.0, false).width;
+            fonts.draw("Cancel", cancel_x + (92.0 - tw) * 0.5, by + 23.0, 13.0, palette::MUTED, false);
+            if clicked && cancel_hov {
+                do_close = true;
+            }
+        }
+
+        if do_close {
+            self.feedback_modal = None;
+        } else if open_code_instead {
+            self.feedback_modal = None;
+            self.open_dev_code_modal(Some("Enter your Dev Code to unlock StillBell downloads & GitHub Feedback."));
+        } else if do_submit {
+            self.submit_feedback_modal();
         }
     }
 }

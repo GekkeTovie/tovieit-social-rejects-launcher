@@ -20,7 +20,13 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 pub const STILLBELL_MANIFEST_URL: &str =
-    "https://tovie.it.com/launcher/packs/stillbell/manifest.json";
+    "https://tovie.it.com/launcher/api/stillbell/manifest";
+pub const STILLBELL_VERIFY_CODE_URL: &str =
+    "https://tovie.it.com/launcher/api/stillbell/verify-code";
+pub const STILLBELL_FEEDBACK_URL: &str =
+    "https://tovie.it.com/launcher/api/stillbell/feedback";
+pub const STILLBELL_TEST_SERVER_ADDR: &str = "tovie.it.com:40025";
+pub const STILLBELL_TEST_SERVER_NAME: &str = "StillBell Dev Test Server";
 pub const SOCIALREJECTS_MANIFEST_URL: &str =
     "https://tovie.it.com/launcher/packs/socialrejectssmp/manifest.json";
 pub const TONEBOX_GITHUB_REPO: &str = "GekkeTovie/tonebox";
@@ -560,6 +566,10 @@ pub struct PackManifest {
     pub minecraft: PackMinecraftSpec,
     #[serde(default)]
     pub managed_dirs: Vec<String>,
+    #[serde(default)]
+    pub server_name: Option<String>,
+    #[serde(default)]
+    pub server_address: Option<String>,
     pub files: Vec<PackFileEntry>,
 }
 
@@ -612,6 +622,7 @@ pub struct PackCheckResult {
     pub entry_id: String,
     pub manifest: Option<PackManifest>,
     pub local_version: Option<String>,
+    pub requires_dev_code: bool,
     #[allow(dead_code)]
     pub error: Option<String>,
 }
@@ -620,6 +631,7 @@ pub fn spawn_pack_manifest_check(
     entry_id: String,
     manifest_url: String,
     game_dir: Option<PathBuf>,
+    dev_code: Option<String>,
 ) -> Arc<Mutex<Option<PackCheckResult>>> {
     let slot = Arc::new(Mutex::new(None));
     let bg = Arc::clone(&slot);
@@ -628,31 +640,47 @@ pub fn spawn_pack_manifest_check(
             .as_deref()
             .and_then(read_local_pack_state)
             .map(|s| s.version);
-        let res = match http_get_text(&manifest_url, false) {
+        let mut hdrs: Vec<(&str, &str)> = Vec::new();
+        let trimmed_code = dev_code.as_deref().map(str::trim).unwrap_or("");
+        if !trimmed_code.is_empty() {
+            hdrs.push(("X-Dev-Code", trimmed_code));
+        }
+        let res = match http_request_text("GET", &manifest_url, &hdrs, None) {
             Ok((200, body)) => match serde_json::from_str::<PackManifest>(&body) {
                 Ok(m) => PackCheckResult {
                     entry_id,
                     manifest: Some(m),
                     local_version,
+                    requires_dev_code: false,
                     error: None,
                 },
                 Err(e) => PackCheckResult {
                     entry_id,
                     manifest: None,
                     local_version,
+                    requires_dev_code: false,
                     error: Some(format!("Invalid manifest JSON: {}", e)),
                 },
+            },
+            Ok((401, _)) => PackCheckResult {
+                entry_id,
+                manifest: None,
+                local_version,
+                requires_dev_code: true,
+                error: Some("StillBell Dev Build Code required.".to_string()),
             },
             Ok((code, _)) => PackCheckResult {
                 entry_id,
                 manifest: None,
                 local_version,
+                requires_dev_code: false,
                 error: Some(format!("Pack manifest returned HTTP {}", code)),
             },
             Err(e) => PackCheckResult {
                 entry_id,
                 manifest: None,
                 local_version,
+                requires_dev_code: false,
                 error: Some(e),
             },
         };
@@ -694,6 +722,7 @@ pub fn spawn_pack_install_or_update(
     pack_folder_name: String,
     manifest: PackManifest,
     existing_profile: Option<MinecraftProfile>,
+    dev_code: Option<String>,
 ) -> Arc<Mutex<PackSyncProgress>> {
     let state = Arc::new(Mutex::new(PackSyncProgress {
         entry_id: entry_id.clone(),
@@ -716,6 +745,7 @@ pub fn spawn_pack_install_or_update(
             &pack_folder_name,
             &manifest,
             existing_profile.as_ref(),
+            dev_code.as_deref(),
             &bg,
         ) {
             Ok((profile, dl, rm)) => {
@@ -761,6 +791,7 @@ fn run_pack_install_blocking(
     pack_folder_name: &str,
     manifest: &PackManifest,
     existing_profile: Option<&MinecraftProfile>,
+    dev_code: Option<&str>,
     prog: &Arc<Mutex<PackSyncProgress>>,
 ) -> Result<(MinecraftProfile, usize, usize), String> {
     let root = standalone_root_dir();
@@ -839,7 +870,23 @@ fn run_pack_install_blocking(
     ensure_minecraft_runtime(&profile, &runtime_root, &java_exe, prog)?;
 
     // Step 3: Differential modpack file sync
-    let (downloaded, removed) = sync_pack_files(manifest, &dest_game, prog)?;
+    let (downloaded, removed) = sync_pack_files(manifest, &dest_game, dev_code, prog)?;
+
+    // Step 4: Automatically pre-configure StillBell / pack test server inside servers.dat
+    if let Some(addr) = manifest.server_address.as_deref().filter(|s| !s.trim().is_empty()) {
+        let srv_name = manifest
+            .server_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(STILLBELL_TEST_SERVER_NAME);
+        let _ = ensure_minecraft_server_entry(&dest_game, srv_name, addr);
+    } else if manifest.pack_id == "stillbell" {
+        let _ = ensure_minecraft_server_entry(
+            &dest_game,
+            STILLBELL_TEST_SERVER_NAME,
+            STILLBELL_TEST_SERVER_ADDR,
+        );
+    }
 
     write_local_pack_state(
         &dest_game,
@@ -1415,6 +1462,7 @@ fn meta_rules_allow_win64(rules: Option<&Value>) -> bool {
 pub fn sync_pack_files(
     manifest: &PackManifest,
     dest_game: &Path,
+    dev_code: Option<&str>,
     prog: &Arc<Mutex<PackSyncProgress>>,
 ) -> Result<(usize, usize), String> {
     let total = manifest.files.len().max(1);
@@ -1475,7 +1523,12 @@ pub fn sync_pack_files(
                 .map_err(|e| format!("Could not create {}: {}", parent.display(), e))?;
         }
         let part = dst.with_extension("tovieit-part");
-        let (written, actual_sha) = http_download_file(&entry.url, &part, |_, _| {})?;
+        let mut dl_hdrs: Vec<(&str, &str)> = Vec::new();
+        if let Some(code) = dev_code.map(str::trim).filter(|c| !c.is_empty()) {
+            dl_hdrs.push(("X-Dev-Code", code));
+        }
+        let (written, actual_sha) =
+            http_download_file_with_headers(&entry.url, &part, &dl_hdrs, |_, _| {})?;
         if entry.size > 0 && written != entry.size {
             let _ = fs::remove_file(&part);
             return Err(format!(
@@ -1574,8 +1627,29 @@ fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-#[cfg(windows)]
 pub fn http_get_text(url: &str, github_headers: bool) -> Result<(u16, String), String> {
+    if github_headers {
+        http_request_text(
+            "GET",
+            url,
+            &[
+                ("Accept", "application/vnd.github+json"),
+                ("X-GitHub-Api-Version", "2022-11-28"),
+            ],
+            None,
+        )
+    } else {
+        http_request_text("GET", url, &[], None)
+    }
+}
+
+#[cfg(windows)]
+pub fn http_request_text(
+    method: &str,
+    url: &str,
+    extra_headers: &[(&str, &str)],
+    json_body: Option<&str>,
+) -> Result<(u16, String), String> {
     use windows_sys::Win32::Networking::WinHttp::*;
     let (host, port, path, secure) = parse_url(url)?;
 
@@ -1591,7 +1665,7 @@ pub fn http_get_text(url: &str, github_headers: bool) -> Result<(u16, String), S
         if h_session.is_null() {
             return Err("Could not initialize WinHTTP session.".to_string());
         }
-        let _ = WinHttpSetTimeouts(h_session, 6000, 8000, 10000, 15000);
+        let _ = WinHttpSetTimeouts(h_session, 6000, 8000, 10000, 20000);
 
         let w_host = to_wide_null(&host);
         let h_connect = WinHttpConnect(h_session, w_host.as_ptr(), port, 0);
@@ -1600,7 +1674,7 @@ pub fn http_get_text(url: &str, github_headers: bool) -> Result<(u16, String), S
             return Err(format!("Could not connect to {}.", host));
         }
 
-        let w_method = to_wide_null("GET");
+        let w_method = to_wide_null(method);
         let w_path = to_wide_null(&path);
         let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
         let h_req = WinHttpOpenRequest(
@@ -1618,19 +1692,40 @@ pub fn http_get_text(url: &str, github_headers: bool) -> Result<(u16, String), S
             return Err(format!("Could not open request to {}.", host));
         }
 
-        let hdrs = if github_headers {
-            "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n"
+        let mut hdrs = String::new();
+        let has_accept = extra_headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("Accept"));
+        if !has_accept {
+            hdrs.push_str("Accept: application/json, text/plain, */*\r\n");
+        }
+        if json_body.is_some()
+            && !extra_headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("Content-Type"))
+        {
+            hdrs.push_str("Content-Type: application/json; charset=utf-8\r\n");
+        }
+        for (k, v) in extra_headers {
+            hdrs.push_str(k);
+            hdrs.push_str(": ");
+            hdrs.push_str(v);
+            hdrs.push_str("\r\n");
+        }
+        let w_hdrs = to_wide_null(&hdrs);
+        let body_bytes = json_body.map(|s| s.as_bytes()).unwrap_or(&[]);
+        let body_ptr = if body_bytes.is_empty() {
+            std::ptr::null()
         } else {
-            "Accept: application/json, text/plain, */*\r\n"
+            body_bytes.as_ptr() as *const core::ffi::c_void
         };
-        let w_hdrs = to_wide_null(hdrs);
         let ok = WinHttpSendRequest(
             h_req,
             w_hdrs.as_ptr(),
             (w_hdrs.len() - 1) as u32,
-            std::ptr::null(),
-            0,
-            0,
+            body_ptr,
+            body_bytes.len() as u32,
+            body_bytes.len() as u32,
             0,
         ) != 0
             && WinHttpReceiveResponse(h_req, std::ptr::null_mut()) != 0;
@@ -1677,12 +1772,33 @@ pub fn http_get_text(url: &str, github_headers: bool) -> Result<(u16, String), S
 }
 
 #[cfg(not(windows))]
-pub fn http_get_text(_url: &str, _github_headers: bool) -> Result<(u16, String), String> {
+pub fn http_request_text(
+    _method: &str,
+    _url: &str,
+    _extra_headers: &[(&str, &str)],
+    _json_body: Option<&str>,
+) -> Result<(u16, String), String> {
     Err("WinHTTP client is Windows-only.".to_string())
 }
 
+pub fn http_download_file<F>(
+    url: &str,
+    dest_path: &Path,
+    on_progress: F,
+) -> Result<(u64, String), String>
+where
+    F: FnMut(u64, u64),
+{
+    http_download_file_with_headers(url, dest_path, &[], on_progress)
+}
+
 #[cfg(windows)]
-pub fn http_download_file<F>(url: &str, dest_path: &Path, mut on_progress: F) -> Result<(u64, String), String>
+pub fn http_download_file_with_headers<F>(
+    url: &str,
+    dest_path: &Path,
+    extra_headers: &[(&str, &str)],
+    mut on_progress: F,
+) -> Result<(u64, String), String>
 where
     F: FnMut(u64, u64),
 {
@@ -1728,7 +1844,14 @@ where
             return Err("Could not open download request.".to_string());
         }
 
-        let w_hdrs = to_wide_null("Accept: application/octet-stream, */*\r\n");
+        let mut hdrs = String::from("Accept: application/octet-stream, */*\r\n");
+        for (k, v) in extra_headers {
+            hdrs.push_str(k);
+            hdrs.push_str(": ");
+            hdrs.push_str(v);
+            hdrs.push_str("\r\n");
+        }
+        let w_hdrs = to_wide_null(&hdrs);
         let ok = WinHttpSendRequest(
             h_req,
             w_hdrs.as_ptr(),
@@ -1818,15 +1941,500 @@ where
 }
 
 #[cfg(not(windows))]
-pub fn http_download_file<F>(
+pub fn http_download_file_with_headers<F>(
     _url: &str,
     _dest_path: &Path,
+    _extra_headers: &[(&str, &str)],
     _on_progress: F,
 ) -> Result<(u64, String), String>
 where
     F: FnMut(u64, u64),
 {
     Err("WinHTTP downloader is Windows-only.".to_string())
+}
+
+// ============================================================================
+// StillBell Dev Code Verification, Auto-Whitelist & GitHub Issue Feedback API
+// ============================================================================
+
+#[derive(Debug, Clone)]
+pub struct DevCodeVerifyResult {
+    pub ok: bool,
+    pub code: String,
+    pub tester: String,
+    pub server_name: String,
+    pub server_address: String,
+    pub whitelisted: bool,
+    pub whitelist_note: String,
+    pub error: Option<String>,
+}
+
+pub fn spawn_verify_stillbell_code(
+    code: String,
+    mc_username: Option<String>,
+) -> Arc<Mutex<Option<DevCodeVerifyResult>>> {
+    let slot = Arc::new(Mutex::new(None));
+    let bg = Arc::clone(&slot);
+    std::thread::spawn(move || {
+        let norm: String = code
+            .trim()
+            .to_ascii_uppercase()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let body = serde_json::json!({
+            "code": norm,
+            "mc_username": mc_username.as_deref().unwrap_or(""),
+        })
+        .to_string();
+        let res = match http_request_text(
+            "POST",
+            STILLBELL_VERIFY_CODE_URL,
+            &[("X-Dev-Code", &norm)],
+            Some(&body),
+        ) {
+            Ok((200, text)) => match serde_json::from_str::<Value>(&text) {
+                Ok(v) if v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false) => {
+                    DevCodeVerifyResult {
+                        ok: true,
+                        code: norm,
+                        tester: v
+                            .get("tester")
+                            .and_then(|s| s.as_str())
+                            .unwrap_or("Playtester")
+                            .to_string(),
+                        server_name: v
+                            .get("server_name")
+                            .and_then(|s| s.as_str())
+                            .unwrap_or(STILLBELL_TEST_SERVER_NAME)
+                            .to_string(),
+                        server_address: v
+                            .get("server_address")
+                            .and_then(|s| s.as_str())
+                            .unwrap_or(STILLBELL_TEST_SERVER_ADDR)
+                            .to_string(),
+                        whitelisted: v
+                            .get("whitelisted")
+                            .and_then(|b| b.as_bool())
+                            .unwrap_or(false),
+                        whitelist_note: v
+                            .get("whitelist_note")
+                            .and_then(|s| s.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        error: None,
+                    }
+                }
+                Ok(v) => DevCodeVerifyResult {
+                    ok: false,
+                    code: norm,
+                    tester: String::new(),
+                    server_name: STILLBELL_TEST_SERVER_NAME.to_string(),
+                    server_address: STILLBELL_TEST_SERVER_ADDR.to_string(),
+                    whitelisted: false,
+                    whitelist_note: String::new(),
+                    error: Some(
+                        v.get("error")
+                            .and_then(|s| s.as_str())
+                            .unwrap_or("Invalid Dev Code.")
+                            .to_string(),
+                    ),
+                },
+                Err(e) => DevCodeVerifyResult {
+                    ok: false,
+                    code: norm,
+                    tester: String::new(),
+                    server_name: STILLBELL_TEST_SERVER_NAME.to_string(),
+                    server_address: STILLBELL_TEST_SERVER_ADDR.to_string(),
+                    whitelisted: false,
+                    whitelist_note: String::new(),
+                    error: Some(format!("Invalid server response: {}", e)),
+                },
+            },
+            Ok((status, text)) => {
+                let msg = serde_json::from_str::<Value>(&text)
+                    .ok()
+                    .and_then(|v| v.get("error").and_then(|s| s.as_str()).map(str::to_string))
+                    .unwrap_or_else(|| format!("Verification failed (HTTP {})", status));
+                DevCodeVerifyResult {
+                    ok: false,
+                    code: norm,
+                    tester: String::new(),
+                    server_name: STILLBELL_TEST_SERVER_NAME.to_string(),
+                    server_address: STILLBELL_TEST_SERVER_ADDR.to_string(),
+                    whitelisted: false,
+                    whitelist_note: String::new(),
+                    error: Some(msg),
+                }
+            }
+            Err(e) => DevCodeVerifyResult {
+                ok: false,
+                code: norm,
+                tester: String::new(),
+                server_name: STILLBELL_TEST_SERVER_NAME.to_string(),
+                server_address: STILLBELL_TEST_SERVER_ADDR.to_string(),
+                whitelisted: false,
+                whitelist_note: String::new(),
+                error: Some(e),
+            },
+        };
+        if let Ok(mut g) = bg.lock() {
+            *g = Some(res);
+        }
+    });
+    slot
+}
+
+#[derive(Debug, Clone)]
+pub struct FeedbackRequest {
+    pub dev_code: String,
+    pub category: String,
+    pub title: String,
+    pub description: String,
+    pub tester_name: String,
+    pub pack_version: String,
+    pub launcher_version: String,
+    pub server_address: String,
+    pub log_snippet: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct FeedbackSubmitResult {
+    pub ok: bool,
+    pub issue_number: Option<u64>,
+    pub html_url: Option<String>,
+    pub error: Option<String>,
+}
+
+pub fn spawn_submit_stillbell_feedback(
+    req: FeedbackRequest,
+) -> Arc<Mutex<Option<FeedbackSubmitResult>>> {
+    let slot = Arc::new(Mutex::new(None));
+    let bg = Arc::clone(&slot);
+    std::thread::spawn(move || {
+        let body = serde_json::json!({
+            "category": req.category,
+            "title": req.title,
+            "description": req.description,
+            "tester_name": req.tester_name,
+            "pack_version": req.pack_version,
+            "launcher_version": req.launcher_version,
+            "server_address": req.server_address,
+            "log_snippet": req.log_snippet,
+        })
+        .to_string();
+        let res = match http_request_text(
+            "POST",
+            STILLBELL_FEEDBACK_URL,
+            &[("X-Dev-Code", req.dev_code.trim())],
+            Some(&body),
+        ) {
+            Ok((200..=299, text)) => match serde_json::from_str::<Value>(&text) {
+                Ok(v) if v.get("ok").and_then(|b| b.as_bool()).unwrap_or(false) => {
+                    FeedbackSubmitResult {
+                        ok: true,
+                        issue_number: v.get("issue_number").and_then(|n| n.as_u64()),
+                        html_url: v
+                            .get("html_url")
+                            .and_then(|s| s.as_str())
+                            .map(str::to_string),
+                        error: None,
+                    }
+                }
+                Ok(v) => FeedbackSubmitResult {
+                    ok: false,
+                    issue_number: None,
+                    html_url: None,
+                    error: Some(
+                        v.get("error")
+                            .and_then(|s| s.as_str())
+                            .unwrap_or("Feedback submission failed.")
+                            .to_string(),
+                    ),
+                },
+                Err(e) => FeedbackSubmitResult {
+                    ok: false,
+                    issue_number: None,
+                    html_url: None,
+                    error: Some(format!("Invalid feedback response: {}", e)),
+                },
+            },
+            Ok((status, text)) => {
+                let msg = serde_json::from_str::<Value>(&text)
+                    .ok()
+                    .and_then(|v| v.get("error").and_then(|s| s.as_str()).map(str::to_string))
+                    .unwrap_or_else(|| format!("Feedback API returned HTTP {}", status));
+                FeedbackSubmitResult {
+                    ok: false,
+                    issue_number: None,
+                    html_url: None,
+                    error: Some(msg),
+                }
+            }
+            Err(e) => FeedbackSubmitResult {
+                ok: false,
+                issue_number: None,
+                html_url: None,
+                error: Some(e),
+            },
+        };
+        if let Ok(mut g) = bg.lock() {
+            *g = Some(res);
+        }
+    });
+    slot
+}
+
+pub fn collect_sanitized_log_tail(game_dir: Option<&Path>, live_logs: &[String]) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    if !live_logs.is_empty() {
+        let start = live_logs.len().saturating_sub(45);
+        for l in &live_logs[start..] {
+            lines.push(crate::mc_engine::sanitize_log_line(l));
+        }
+    } else if let Some(gd) = game_dir {
+        let log_path = gd.join("logs").join("latest.log");
+        if let Ok(raw) = fs::read_to_string(&log_path) {
+            let all: Vec<&str> = raw.lines().collect();
+            let start = all.len().saturating_sub(45);
+            for l in &all[start..] {
+                lines.push(crate::mc_engine::sanitize_log_line(l));
+            }
+        }
+    }
+    let joined = lines.join("\n");
+    if joined.len() > 6000 {
+        joined[joined.len() - 6000..].to_string()
+    } else {
+        joined
+    }
+}
+
+// ============================================================================
+// Pure-Rust Minecraft `servers.dat` Uncompressed NBT Upserter
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct McServerEntry {
+    name: String,
+    ip: String,
+    accept_textures: Option<u8>,
+}
+
+fn nbt_write_str(out: &mut Vec<u8>, s: &str) {
+    let b = s.as_bytes();
+    let len = b.len().min(u16::MAX as usize) as u16;
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(&b[..len as usize]);
+}
+
+fn nbt_read_u16(data: &[u8], pos: &mut usize) -> Option<u16> {
+    if *pos + 2 > data.len() {
+        return None;
+    }
+    let v = u16::from_be_bytes([data[*pos], data[*pos + 1]]);
+    *pos += 2;
+    Some(v)
+}
+
+fn nbt_read_i32(data: &[u8], pos: &mut usize) -> Option<i32> {
+    if *pos + 4 > data.len() {
+        return None;
+    }
+    let v = i32::from_be_bytes([data[*pos], data[*pos + 1], data[*pos + 2], data[*pos + 3]]);
+    *pos += 4;
+    Some(v)
+}
+
+fn nbt_read_str(data: &[u8], pos: &mut usize) -> Option<String> {
+    let len = nbt_read_u16(data, pos)? as usize;
+    if *pos + len > data.len() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&data[*pos..*pos + len]).to_string();
+    *pos += len;
+    Some(s)
+}
+
+fn nbt_skip_payload(tag: u8, data: &[u8], pos: &mut usize) -> Option<()> {
+    match tag {
+        1 => { *pos += 1; }
+        2 => { *pos += 2; }
+        3 | 5 => { *pos += 4; }
+        4 | 6 => { *pos += 8; }
+        7 => {
+            let n = nbt_read_i32(data, pos)?.max(0) as usize;
+            *pos += n;
+        }
+        8 => {
+            let _ = nbt_read_str(data, pos)?;
+        }
+        9 => {
+            if *pos >= data.len() { return None; }
+            let elem_tag = data[*pos];
+            *pos += 1;
+            let count = nbt_read_i32(data, pos)?.max(0) as usize;
+            for _ in 0..count {
+                nbt_skip_payload(elem_tag, data, pos)?;
+            }
+        }
+        10 => {
+            loop {
+                if *pos >= data.len() { return None; }
+                let t = data[*pos];
+                *pos += 1;
+                if t == 0 { break; }
+                let _ = nbt_read_str(data, pos)?;
+                nbt_skip_payload(t, data, pos)?;
+            }
+        }
+        11 => {
+            let n = nbt_read_i32(data, pos)?.max(0) as usize;
+            *pos += n * 4;
+        }
+        12 => {
+            let n = nbt_read_i32(data, pos)?.max(0) as usize;
+            *pos += n * 8;
+        }
+        _ => return None,
+    }
+    if *pos <= data.len() { Some(()) } else { None }
+}
+
+fn parse_servers_dat(data: &[u8]) -> Vec<McServerEntry> {
+    let mut pos = 0usize;
+    let mut out = Vec::new();
+    if data.first() != Some(&10) {
+        return out;
+    }
+    pos += 1;
+    if nbt_read_str(data, &mut pos).is_none() {
+        return out;
+    }
+    while pos < data.len() {
+        let tag = data[pos];
+        pos += 1;
+        if tag == 0 {
+            break;
+        }
+        let Some(name) = nbt_read_str(data, &mut pos) else { break };
+        if tag == 9 && name == "servers" {
+            if pos >= data.len() { break; }
+            let elem_tag = data[pos];
+            pos += 1;
+            let Some(count) = nbt_read_i32(data, &mut pos) else { break };
+            if elem_tag == 10 && count > 0 {
+                for _ in 0..count {
+                    let mut entry = McServerEntry {
+                        name: String::new(),
+                        ip: String::new(),
+                        accept_textures: None,
+                    };
+                    loop {
+                        if pos >= data.len() { break; }
+                        let ftag = data[pos];
+                        pos += 1;
+                        if ftag == 0 { break; }
+                        let Some(fname) = nbt_read_str(data, &mut pos) else { break };
+                        match (ftag, fname.as_str()) {
+                            (8, "name") => {
+                                if let Some(s) = nbt_read_str(data, &mut pos) {
+                                    entry.name = s;
+                                }
+                            }
+                            (8, "ip") => {
+                                if let Some(s) = nbt_read_str(data, &mut pos) {
+                                    entry.ip = s;
+                                }
+                            }
+                            (1, "acceptTextures") => {
+                                if pos < data.len() {
+                                    entry.accept_textures = Some(data[pos]);
+                                    pos += 1;
+                                }
+                            }
+                            _ => {
+                                if nbt_skip_payload(ftag, data, &mut pos).is_none() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if !entry.ip.is_empty() {
+                        out.push(entry);
+                    }
+                }
+            }
+        } else if nbt_skip_payload(tag, data, &mut pos).is_none() {
+            break;
+        }
+    }
+    out
+}
+
+fn encode_servers_dat(entries: &[McServerEntry]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(128 + entries.len() * 64);
+    out.push(10); // Root TAG_Compound
+    nbt_write_str(&mut out, "");
+    out.push(9); // TAG_List "servers"
+    nbt_write_str(&mut out, "servers");
+    out.push(10); // Element type: TAG_Compound
+    out.extend_from_slice(&(entries.len() as i32).to_be_bytes());
+    for e in entries {
+        out.push(8);
+        nbt_write_str(&mut out, "ip");
+        nbt_write_str(&mut out, &e.ip);
+        out.push(8);
+        nbt_write_str(&mut out, "name");
+        nbt_write_str(&mut out, &e.name);
+        if let Some(at) = e.accept_textures {
+            out.push(1);
+            nbt_write_str(&mut out, "acceptTextures");
+            out.push(at);
+        }
+        out.push(0); // End server compound
+    }
+    out.push(0); // End root compound
+    out
+}
+
+/// Ensures `servers.dat` inside a Minecraft `game_dir` contains the given server entry
+/// without overwriting any existing servers the player added.
+pub fn ensure_minecraft_server_entry(game_dir: &Path, name: &str, ip: &str) -> Result<(), String> {
+    fs::create_dir_all(game_dir)
+        .map_err(|e| format!("Could not create {}: {}", game_dir.display(), e))?;
+    let path = game_dir.join("servers.dat");
+    let mut entries = if let Ok(raw) = fs::read(&path) {
+        parse_servers_dat(&raw)
+    } else {
+        Vec::new()
+    };
+
+    if let Some(existing) = entries
+        .iter_mut()
+        .find(|e| e.ip.eq_ignore_ascii_case(ip))
+    {
+        existing.name = name.to_string();
+        if existing.accept_textures.is_none() {
+            existing.accept_textures = Some(1);
+        }
+    } else {
+        entries.insert(
+            0,
+            McServerEntry {
+                name: name.to_string(),
+                ip: ip.to_string(),
+                accept_textures: Some(1),
+            },
+        );
+    }
+
+    let bytes = encode_servers_dat(&entries);
+    let tmp = game_dir.join("servers.dat.tmp");
+    fs::write(&tmp, &bytes).map_err(|e| format!("Could not write servers.dat.tmp: {}", e))?;
+    let _ = fs::remove_file(&path);
+    fs::rename(&tmp, &path).map_err(|e| format!("Could not save servers.dat: {}", e))?;
+    Ok(())
 }
 
 #[allow(dead_code)]
@@ -1894,5 +2502,25 @@ mod tests {
         assert!(check_needs_pack_update(None, &m.version));
         assert!(!check_needs_pack_update(Some("0.1.0"), &m.version));
         assert!(check_needs_pack_update(Some("0.1.0"), "0.2.0"));
+    }
+
+    #[test]
+    fn servers_dat_nbt_upsert_preserves_existing_servers() {
+        let dir = std::env::temp_dir().join(format!("tovieit-nbt-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        ensure_minecraft_server_entry(&dir, "My SMP", "smp.example.com").unwrap();
+        ensure_minecraft_server_entry(&dir, STILLBELL_TEST_SERVER_NAME, STILLBELL_TEST_SERVER_ADDR)
+            .unwrap();
+        // Idempotent second upsert should not duplicate
+        ensure_minecraft_server_entry(&dir, STILLBELL_TEST_SERVER_NAME, STILLBELL_TEST_SERVER_ADDR)
+            .unwrap();
+        let raw = fs::read(dir.join("servers.dat")).unwrap();
+        let parsed = parse_servers_dat(&raw);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].name, STILLBELL_TEST_SERVER_NAME);
+        assert_eq!(parsed[0].ip, STILLBELL_TEST_SERVER_ADDR);
+        assert_eq!(parsed[0].accept_textures, Some(1));
+        assert_eq!(parsed[1].ip, "smp.example.com");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

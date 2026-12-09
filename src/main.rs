@@ -32,6 +32,8 @@ struct CliOptions {
     self_test_path: Option<PathBuf>,
     dry_run_launch: Option<String>,
     preview_update: bool,
+    preview_devcode: bool,
+    preview_feedback: bool,
 }
 
 fn parse_cli() -> CliOptions {
@@ -40,6 +42,8 @@ fn parse_cli() -> CliOptions {
     let mut self_test_path = None;
     let mut dry_run_launch = None;
     let mut preview_update = false;
+    let mut preview_devcode = false;
+    let mut preview_feedback = false;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -64,6 +68,12 @@ fn parse_cli() -> CliOptions {
             "--preview-update" => {
                 preview_update = true;
             }
+            "--preview-devcode" => {
+                preview_devcode = true;
+            }
+            "--preview-feedback" => {
+                preview_feedback = true;
+            }
             _ => {}
         }
         i += 1;
@@ -73,6 +83,8 @@ fn parse_cli() -> CliOptions {
         self_test_path,
         dry_run_launch,
         preview_update,
+        preview_devcode,
+        preview_feedback,
     }
 }
 
@@ -295,6 +307,10 @@ async fn main() {
     let mut app = LauncherApp::new(!automated);
     if cli.preview_update {
         app.open_preview_update_modal();
+    } else if cli.preview_devcode {
+        app.open_dev_code_modal(Some("Enter your Discord Dev Code to unlock StillBell Dev Builds & auto-whitelist on the VPS test server."));
+    } else if cli.preview_feedback {
+        app.open_feedback_modal();
     }
     let mut self_test = cli.self_test_path.as_ref().map(|_| SelfTestRunner::new(&app));
 
@@ -332,7 +348,7 @@ async fn main() {
                         std::process::exit(1);
                     }
                 }
-                if cli.screenshot_path.is_none() {
+                if cli.screenshot_path.is_none() || frame_count >= 120 {
                     std::process::exit(0);
                 }
             }

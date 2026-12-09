@@ -3,7 +3,7 @@ use crate::mc_engine::{
 };
 use crate::pack_updater::{
     detect_tonebox_install, read_local_pack_state, SOCIALREJECTS_MANIFEST_URL,
-    STILLBELL_MANIFEST_URL, TONEBOX_GITHUB_REPO,
+    STILLBELL_MANIFEST_URL, STILLBELL_TEST_SERVER_ADDR, TONEBOX_GITHUB_REPO,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -111,6 +111,10 @@ impl LibraryEntry {
         self.id == "tonebox"
     }
 
+    pub fn is_stillbell(&self) -> bool {
+        self.id == "stillbell"
+    }
+
     pub fn status(&self, is_running: bool) -> InstallStatus {
         if is_running {
             InstallStatus::Running
@@ -181,6 +185,10 @@ pub struct LauncherConfig {
     pub github_repo: String,
     #[serde(default)]
     pub skipped_launcher_version: Option<String>,
+    #[serde(default)]
+    pub stillbell_dev_code: Option<String>,
+    #[serde(default)]
+    pub stillbell_tester_label: Option<String>,
 }
 
 impl Default for LauncherConfig {
@@ -193,6 +201,8 @@ impl Default for LauncherConfig {
             release_channel: "Stable".to_string(),
             github_repo: default_github_repo(),
             skipped_launcher_version: None,
+            stillbell_dev_code: None,
+            stillbell_tester_label: None,
         }
     }
 }
@@ -301,17 +311,17 @@ pub fn default_entries(discover_local: bool) -> Vec<LibraryEntry> {
         LibraryEntry {
             id: "stillbell".into(),
             name: "StillBell".into(),
-            subtitle: "26.3 Combat Test • NeoForge 26.3.0.115".into(),
-            description: "Formerly AetherFall — combat, weapons, professions, and Epic Fight testbuild on Minecraft 26.3. Auto-bootstraps Java 25 & NeoForge and pulls delta modpack updates from tovie.it.com.".into(),
+            subtitle: "26.3 Dev Playtest • Combat & Professions • NeoForge".into(),
+            description: "StillBell Dev Build on Minecraft 26.3 (NeoForge 26.3.0.115). Redeem your Discord Dev Code to unlock private dev builds, auto-whitelist on the Combat & Professions VPS test server, and submit Feedback straight to GitHub.".into(),
             kind: EntryKind::Game,
             artwork: ArtworkTheme::StillBell,
             version: sb_ver.clone(),
             latest_version: sb_ver,
             launch_target: String::new(),
-            server_address: None,
-            players_online: None,
-            max_players: None,
-            changelog: "StillBell 0.1.0: Bundle 1 Core + Sodium 0.9.4, WoM paired movesets, professions, OIT glow hotfix, and standalone VPS delta updates.".into(),
+            server_address: Some(STILLBELL_TEST_SERVER_ADDR.into()),
+            players_online: if discover_local { None } else { Some(2) },
+            max_players: if discover_local { None } else { Some(20) },
+            changelog: "StillBell 0.1.0 Dev Playtest: Bundle 1 Core, WoM paired movesets, Professions + Testhal, Dev Code auto-whitelist VPS test server & GitHub Feedback button.".into(),
             last_played: if sb_game_exists { "Ready".into() } else { "Not installed".into() },
             pinned: true,
             installed: sb_game_exists,
@@ -418,8 +428,15 @@ fn upgrade_legacy_entries(state: &mut SavedState) {
                 entry.minecraft = Some(default_stillbell_profile(true));
                 changed = true;
             }
-            if entry.pack_manifest_url.is_none() {
+            if entry.pack_manifest_url.is_none()
+                || entry.pack_manifest_url.as_deref()
+                    == Some("https://tovie.it.com/launcher/packs/stillbell/manifest.json")
+            {
                 entry.pack_manifest_url = Some(STILLBELL_MANIFEST_URL.into());
+                changed = true;
+            }
+            if entry.server_address.is_none() {
+                entry.server_address = Some(STILLBELL_TEST_SERVER_ADDR.into());
                 changed = true;
             }
             if let Some(mc) = &entry.minecraft {

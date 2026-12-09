@@ -12,7 +12,7 @@ A native **Rust + macroquad** desktop launcher styled in the warm dark obsidian 
 
 | Title | Category | Launch Engine | Update & Install Mechanism |
 |---|---|---|---|
-| **StillBell** | Game (`Minecraft 26.3` + `NeoForge 26.3.0.115`) | Direct Java 25 (`net.neoforged.fml.startup.Client`), configurable RAM (`4–16 GB`), GC presets (`G1GC`, `ZGC`, `Low Memory`), Quick-Play World selection | Differential SHA-256 modpack sync from `https://tovie.it.com/launcher/packs/stillbell/manifest.json` — downloads only changed/new blobs, prunes replaced mod JARs, and preserves `saves/` & `options.txt` |
+| **StillBell** | Game (`Minecraft 26.3` + `NeoForge 26.3.0.115`) | Direct Java 25 (`net.neoforged.fml.startup.Client`), configurable RAM (`4–16 GB`), GC presets (`G1GC`, `ZGC`, `Low Memory`), auto-configured **StillBell Dev Test Server** (`tovie.it.com:40025` in `servers.dat`) | **Dev-Code gated** differential SHA-256 sync via `tovie.it.com/launcher/api/stillbell/*` — redeeming a Discord Playtester Code unlocks private Dev Builds, auto-whitelists the tester on the VPS Combat & Professions test server, and enables built-in **Feedback → GitHub Issues** reporting |
 | **SocialRejectsSMP** | SMP Server (`smp.socialrejects.xyz`, `Minecraft 26.3` + `Fabric 0.19.5`) | Direct Java 25 (`KnotClient`) with quick-play server join + live TCP Server List Ping (SLP) online counter & latency | Differential SHA-256 sync of the clean performance + Simple Voice Chat Fabric pack from `https://tovie.it.com/launcher/packs/socialrejectssmp/manifest.json` |
 | **Tonebox** | Desktop App ([GekkeTovie/tonebox](https://github.com/GekkeTovie/tonebox)) | Launches `%LOCALAPPDATA%\Programs\Tonebox\Tonebox.exe` | Reads installed version from Windows Registry, checks GitHub Releases (`GekkeTovie/tonebox`), verifies `.sha256`, and **runs the official `Tonebox-Setup-<version>.exe` installer** for both fresh installs and updates |
 | **Launcher Self-Updater** | Single-file Windows `.exe` | Native Windows WinHTTP (zero OpenSSL bloat) | Checks GitHub Releases (`GekkeTovie/tovieit-social-rejects-launcher`) on startup, shows parsed Markdown changelog with Yes/No prompt, verifies `.sha256`, swaps executable safely with `.bak` rollback, and restarts |
@@ -25,13 +25,16 @@ A native **Rust + macroquad** desktop launcher styled in the warm dark obsidian 
 2. Place it anywhere (e.g. Desktop or `%LOCALAPPDATA%\Programs\TovieITLauncher\`) and double-click it — no installer or admin rights needed.
 3. Click the **Account** card in the bottom-left sidebar and sign in with **Microsoft Device-Code Login** (or use **Offline Dev** mode for solo testing).
 4. Pick any of the 3 titles and click **Install / Play**:
-   - **StillBell** & **SocialRejectsSMP**: On first install, the launcher automatically downloads **Adoptium Temurin Java 25 JRE**, official **Minecraft 26.3** libraries & assets, **NeoForge 26.3.0.115** / **Fabric 0.19.5**, and all verified pack files into `%LOCALAPPDATA%\TovieITSocialRejectsLauncher\`.
+   - **StillBell (Dev Playtest)**: Click **Dev Code**, paste your Discord Playtester Code (`STILLBELL-XXXX-XXXX`), and click **Verify & Unlock**. Your Minecraft account is automatically whitelisted on the **StillBell Dev Test Server** (`tovie.it.com:40025`, pre-loaded with the Combat Arena & Professions Testhal world) and added to Minecraft's Multiplayer server list (`servers.dat`). Use the **Feedback** button on StillBell's card anytime to open a tracked GitHub Issue with optional sanitized logs.
+   - **SocialRejectsSMP**: On first install, the launcher automatically downloads **Adoptium Temurin Java 25 JRE**, official **Minecraft 26.3** libraries & assets, **Fabric 0.19.5**, and all verified pack files into `%LOCALAPPDATA%\TovieITSocialRejectsLauncher\`.
    - **Tonebox**: Downloads the latest verified `Tonebox-Setup-<version>.exe` from GitHub and opens Tonebox's own Setup window so you get Start Menu/Desktop shortcuts and Settings → Apps registration.
 
 ---
 
 ## Key Features
 
+- **StillBell Dev Build Codes & Auto-Whitelist**: StillBell Dev Builds are served privately behind Discord Playtester Codes (`X-Dev-Code`). Redeeming a code unlocks delta downloads, automatically whitelists the player's Microsoft Minecraft username on the VPS Combat & Professions test server, and upserts `servers.dat` via a pure-Rust NBT writer.
+- **Built-in Playtester Feedback Loop**: Testers click **Feedback** right inside the launcher to file categorized GitHub Issues (`Combat`, `Professions`, `Bug / Crash`, `Visual`, `Balance`) with sanitized logs & build metadata — routed securely through the VPS API so zero GitHub tokens ever touch the client binary.
 - **Zero-Prism Standalone Bootstrap**: Works out of the box on a clean Windows PC without installing Java, PrismLauncher, or NeoForge/Fabric manually.
 - **Content-Addressed Delta Modpack Updates**: When a single mod updates in StillBell or SocialRejectsSMP, players only download that single changed JAR instead of re-downloading hundreds of megabytes.
 - **Official Tonebox Setup Integration**: Always runs the real Tonebox Setup executable when installing or updating Tonebox, then automatically detects the updated version from Windows Registry.
@@ -60,11 +63,12 @@ A native **Rust + macroquad** desktop launcher styled in the warm dark obsidian 
 Uses `tools/Publish-Pack.ps1` with the pack specs in `tools/packs/` to hash your local Prism instance (read-only), upload only new/changed SHA-256 blobs over SSH, and atomically update `manifest.json` on `tovie.it.com/launcher/`:
 
 ```powershell
-# StillBell update
+# StillBell private Dev Build update (automatically uploads to private Dev-Code store)
 powershell -ExecutionPolicy Bypass -File .\tools\Publish-Pack.ps1 `
   -Pack stillbell `
   -Version 0.1.1 `
-  -Changelog "## StillBell 0.1.1`n- Updated Core & combat balance"
+  -Changelog "## StillBell 0.1.1`n- Updated Core & combat balance" `
+  -VerifyDevCode "STILLBELL-XXXX-XXXX"
 
 # SocialRejectsSMP update (uses explicit allowlist so dev/personal mods are never included)
 powershell -ExecutionPolicy Bypass -File .\tools\Publish-Pack.ps1 `
@@ -102,6 +106,8 @@ cargo build --release
 .\target\debug\tovieit-social-rejects-launcher.exe --self-test shots\selftest.json
 .\target\debug\tovieit-social-rejects-launcher.exe --screenshot shots\now.png
 .\target\debug\tovieit-social-rejects-launcher.exe --preview-update --screenshot shots\update-modal.png
+.\target\debug\tovieit-social-rejects-launcher.exe --preview-devcode --screenshot shots\devcode-modal.png
+.\target\debug\tovieit-social-rejects-launcher.exe --preview-feedback --screenshot shots\feedback-modal.png
 .\target\debug\tovieit-social-rejects-launcher.exe --dry-run-launch stillbell
 .\target\debug\tovieit-social-rejects-launcher.exe --dry-run-launch socialrejectssmp
 ```

@@ -1,6 +1,9 @@
 {
   "pack_id": "stillbell",
   "name": "StillBell",
+  "private_dev_channel": true,
+  "server_name": "StillBell Dev Test Server",
+  "server_address": "tovie.it.com:40025",
   "prism_instance": "Aetherfall Combat Testbuild 26.3",
   "minecraft": {
     "mc_version": "26.3",

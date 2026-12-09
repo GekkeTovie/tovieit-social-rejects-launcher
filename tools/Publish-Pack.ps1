@@ -19,8 +19,9 @@ param(
     [string]$Changelog = "",
 
     [string]$SshHost = "tovie.it.com",
-    [string]$RemoteRoot = "/home/tovieit/sites/tovie-launcher/public",
+    [string]$RemoteRoot = "",
     [string]$PublicBaseUrl = "https://tovie.it.com/launcher",
+    [string]$VerifyDevCode = "",
 
     [switch]$DryRun
 )
@@ -32,6 +33,11 @@ if (-not (Test-Path -LiteralPath $specPath)) {
     throw "Pack spec not found: $specPath"
 }
 $spec = Get-Content -Raw -LiteralPath $specPath | ConvertFrom-Json
+$isPrivateDev = ($spec.PSObject.Properties.Name -contains "private_dev_channel") -and [bool]$spec.private_dev_channel
+if (-not $RemoteRoot) {
+    $RemoteRoot = if ($isPrivateDev) { "/home/tovieit/sites/tovie-launcher/private" } else { "/home/tovieit/sites/tovie-launcher/public" }
+}
+$blobUrlPrefix = if ($isPrivateDev) { "$PublicBaseUrl/api/$Pack/blobs" } else { "$PublicBaseUrl/blobs" }
 
 $prismRoot = Join-Path $env:APPDATA "PrismLauncher"
 $instDir = Join-Path $prismRoot ("instances\" + $spec.prism_instance)
@@ -92,7 +98,7 @@ foreach ($rule in $spec.include_dirs) {
         $rel = $f.FullName.Substring($mcDir.Length).TrimStart('\', '/').Replace('\', '/')
         $hash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         $prefix = $hash.Substring(0, 2)
-        $blobUrl = "$PublicBaseUrl/blobs/$prefix/$hash"
+        $blobUrl = "$blobUrlPrefix/$prefix/$hash"
 
         $entries.Add([pscustomobject][ordered]@{
             path               = $rel
@@ -134,6 +140,8 @@ $manifestObj = [ordered]@{
         quick_play_server  = $spec.minecraft.quick_play_server
     }
     managed_dirs   = @($spec.managed_dirs)
+    server_name    = if ($spec.PSObject.Properties.Name -contains "server_name") { $spec.server_name } else { $null }
+    server_address = if ($spec.PSObject.Properties.Name -contains "server_address") { $spec.server_address } else { $null }
     files          = $entries
 }
 
@@ -192,19 +200,33 @@ try {
     [System.IO.File]::WriteAllText($localManifest, $manifestJson, (New-Object System.Text.UTF8Encoding($false)))
 
     Write-Host "Publishing manifest.json atomically..."
-    $remotePackDir = "$RemoteRoot/packs/$Pack"
+    $remotePackDir = if ($isPrivateDev) { "$RemoteRoot/$Pack" } else { "$RemoteRoot/packs/$Pack" }
+    $fileMode = if ($isPrivateDev) { "600" } else { "a+r" }
     & ssh -o BatchMode=yes $SshHost "mkdir -p '$remotePackDir'"
     & scp -q -o BatchMode=yes $localManifest "${SshHost}:$remotePackDir/manifest.json.tmp"
     if ($LASTEXITCODE -ne 0) { throw "Failed to scp manifest.json.tmp" }
-    & ssh -o BatchMode=yes $SshHost "chmod a+r '$remotePackDir/manifest.json.tmp' && mv -f '$remotePackDir/manifest.json.tmp' '$remotePackDir/manifest.json'"
+    & ssh -o BatchMode=yes $SshHost "chmod $fileMode '$remotePackDir/manifest.json.tmp' && mv -f '$remotePackDir/manifest.json.tmp' '$remotePackDir/manifest.json'"
     if ($LASTEXITCODE -ne 0) { throw "Failed to finalize remote manifest.json" }
 
-    $verifyUrl = "$PublicBaseUrl/packs/$Pack/manifest.json"
-    $live = Invoke-RestMethod -Uri $verifyUrl -TimeoutSec 15
-    if ($live.version -ne $Version -or $live.files.Count -ne $entries.Count) {
-        throw "Verification mismatch on $verifyUrl (got version=$($live.version), files=$($live.files.Count))"
+    if ($isPrivateDev) {
+        $verifyUrl = "$PublicBaseUrl/api/$Pack/manifest"
+        if ($VerifyDevCode) {
+            $live = Invoke-RestMethod -Uri $verifyUrl -Headers @{ "X-Dev-Code" = $VerifyDevCode } -TimeoutSec 15
+            if ($live.version -ne $Version -or $live.files.Count -ne $entries.Count) {
+                throw "Verification mismatch on $verifyUrl (got version=$($live.version), files=$($live.files.Count))"
+            }
+            Write-Host ("SUCCESS (Private Dev): {0} v{1} live at {2} ({3} files)" -f $spec.name, $Version, $verifyUrl, $entries.Count)
+        } else {
+            Write-Host ("SUCCESS (Private Dev): {0} v{1} uploaded to {2} ({3} files). Pass -VerifyDevCode to verify via HTTPS." -f $spec.name, $Version, $verifyUrl, $entries.Count)
+        }
+    } else {
+        $verifyUrl = "$PublicBaseUrl/packs/$Pack/manifest.json"
+        $live = Invoke-RestMethod -Uri $verifyUrl -TimeoutSec 15
+        if ($live.version -ne $Version -or $live.files.Count -ne $entries.Count) {
+            throw "Verification mismatch on $verifyUrl (got version=$($live.version), files=$($live.files.Count))"
+        }
+        Write-Host ("SUCCESS: {0} v{1} live at {2} ({3} files)" -f $spec.name, $Version, $verifyUrl, $entries.Count)
     }
-    Write-Host ("SUCCESS: {0} v{1} live at {2} ({3} files)" -f $spec.name, $Version, $verifyUrl, $entries.Count)
 } finally {
     Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
 }
