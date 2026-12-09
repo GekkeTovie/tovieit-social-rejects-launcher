@@ -22,7 +22,7 @@ A native **Rust + macroquad** desktop launcher styled in the warm dark obsidian 
 ## Quick Start (For Players & Friends)
 
 1. Download **`tovieit-social-rejects-launcher.exe`** from the [Releases page](https://github.com/GekkeTovie/tovieit-social-rejects-launcher/releases/latest) (you can optionally verify its checksum with `tovieit-social-rejects-launcher.exe.sha256`).
-2. Place it anywhere (e.g. Desktop or `%LOCALAPPDATA%\Programs\TovieITLauncher\`) and double-click it — no installer or admin rights needed.
+2. Double-click it — on first launch it **automatically installs itself** into `%LOCALAPPDATA%\Programs\TovieITLauncher\`, embeds its custom multi-resolution icon, adds **TovieIT Social Rejects Launcher** to your **Windows Start Menu**, registers in **Settings → Apps** (no admin rights needed), and relaunches from `Programs`. *(Pass `--no-self-install` if you prefer pure portable mode.)*
 3. Click the **Account** card in the bottom-left sidebar and sign in with **Microsoft Device-Code Login** (or use **Offline Dev** mode for solo testing).
 4. Pick any of the 3 titles and click **Install / Play**:
    - **StillBell (Dev Playtest)**: Click **Dev Code**, paste your Discord Playtester Code (`STILLBELL-XXXX-XXXX`), and click **Verify & Unlock**. Your Minecraft account is automatically whitelisted on the **StillBell Dev Test Server** (`tovie.it.com:40025`, pre-loaded with the Combat Arena & Professions Testhal world) and added to Minecraft's Multiplayer server list (`servers.dat`). Use the **Feedback** button on StillBell's card anytime to open a tracked GitHub Issue with optional sanitized logs.
@@ -48,7 +48,9 @@ A native **Rust + macroquad** desktop launcher styled in the warm dark obsidian 
 
 | Purpose | Path |
 |---|---|
-| Launcher root | `%LOCALAPPDATA%\TovieITSocialRejectsLauncher\` |
+| Installed app & custom icon | `%LOCALAPPDATA%\Programs\TovieITLauncher\` (`TovieIT-Social-Rejects-Launcher.exe`, `launcher.ico`) |
+| Windows Start Menu shortcut | `%APPDATA%\Microsoft\Windows\Start Menu\Programs\TovieIT Social Rejects Launcher.lnk` |
+| Launcher data root | `%LOCALAPPDATA%\TovieITSocialRejectsLauncher\` |
 | Library & settings | `%LOCALAPPDATA%\TovieITSocialRejectsLauncher\library.json` |
 | Cached auth account *(never commit)* | `%LOCALAPPDATA%\TovieITSocialRejectsLauncher\account.json` |
 | Standalone Java 25 + MC 26.3 runtime | `%LOCALAPPDATA%\TovieITSocialRejectsLauncher\runtime\` |

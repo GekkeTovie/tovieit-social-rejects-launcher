@@ -18,6 +18,14 @@ jobs:
         run: cargo test
       - name: Build release binary
         run: cargo build --release
+      - name: Verify embedded custom Windows icon
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $exe = Resolve-Path target\release\tovieit-social-rejects-launcher.exe
+          $ico = [System.Drawing.Icon]::ExtractAssociatedIcon($exe.Path)
+          if (-not $ico -or $ico.Width -lt 16) { throw "Embedded icon missing!" }
+          Write-Host "Verified embedded custom icon ($($ico.Width)x$($ico.Height)) in $($exe.Path)"
       - name: Package executable and SHA-256 checksum
         shell: pwsh
         run: |

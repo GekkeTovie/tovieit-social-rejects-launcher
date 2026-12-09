@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod artwork;
+mod installer;
 mod mc_auth;
 mod mc_engine;
 mod mc_ping;
@@ -34,6 +35,10 @@ struct CliOptions {
     preview_update: bool,
     preview_devcode: bool,
     preview_feedback: bool,
+    install_only: bool,
+    uninstall: bool,
+    no_self_install: bool,
+    just_installed: bool,
 }
 
 fn parse_cli() -> CliOptions {
@@ -44,6 +49,10 @@ fn parse_cli() -> CliOptions {
     let mut preview_update = false;
     let mut preview_devcode = false;
     let mut preview_feedback = false;
+    let mut install_only = false;
+    let mut uninstall = false;
+    let mut no_self_install = false;
+    let mut just_installed = false;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -74,6 +83,18 @@ fn parse_cli() -> CliOptions {
             "--preview-feedback" => {
                 preview_feedback = true;
             }
+            "--install" | "--install-only" => {
+                install_only = true;
+            }
+            "--uninstall" => {
+                uninstall = true;
+            }
+            "--no-self-install" => {
+                no_self_install = true;
+            }
+            "--just-installed" => {
+                just_installed = true;
+            }
             _ => {}
         }
         i += 1;
@@ -85,6 +106,10 @@ fn parse_cli() -> CliOptions {
         preview_update,
         preview_devcode,
         preview_feedback,
+        install_only,
+        uninstall,
+        no_self_install,
+        just_installed,
     }
 }
 
@@ -278,7 +303,33 @@ fn window_conf() -> Conf {
         let code = run_dry_run_launch(id);
         std::process::exit(code);
     }
+    if cli.install_only {
+        let cur = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("."));
+        match installer::install_current_exe_to_programs(&cur) {
+            Ok(res) => {
+                println!(
+                    "Installed: {} (Start Menu: {})",
+                    res.installed_exe.display(),
+                    res.start_menu_lnk.display()
+                );
+                std::process::exit(0);
+            }
+            Err(err) => {
+                eprintln!("Install failed: {}", err);
+                std::process::exit(1);
+            }
+        }
+    }
+    if cli.uninstall {
+        let _ = installer::uninstall_from_programs();
+        std::process::exit(0);
+    }
     let automated = cli.screenshot_path.is_some() || cli.self_test_path.is_some();
+    if !automated && !cli.no_self_install && !cli.just_installed {
+        if installer::maybe_auto_install_and_relaunch() {
+            std::process::exit(0);
+        }
+    }
     if automated {
         record_previous_foreground_window();
     }
@@ -305,6 +356,12 @@ async fn main() {
     let fonts = Fonts::load();
     let assets = StillBellAssets::load();
     let mut app = LauncherApp::new(!automated);
+    if cli.just_installed {
+        app.push_toast(
+            "Installed to Programs & added to Windows Start Menu!",
+            crate::theme::palette::ONLINE,
+        );
+    }
     if cli.preview_update {
         app.open_preview_update_modal();
     } else if cli.preview_devcode {
