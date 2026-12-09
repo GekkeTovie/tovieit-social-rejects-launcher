@@ -1,0 +1,44 @@
+{
+  "pack_id": "stillbell",
+  "name": "StillBell",
+  "prism_instance": "Aetherfall Combat Testbuild 26.3",
+  "minecraft": {
+    "mc_version": "26.3",
+    "lwjgl_version": "3.4.3",
+    "asset_index": "34",
+    "loader_type": "neoforge",
+    "loader_version": "26.3.0.115",
+    "neoform_version": "1",
+    "recommended_ram_mb": 8192,
+    "min_ram_mb": 512,
+    "jvm_args": "-Daetherfall.headbasis.helmet=true",
+    "quick_play_server": null
+  },
+  "managed_dirs": [
+    "mods",
+    "resourcepacks"
+  ],
+  "include_dirs": [
+    {
+      "dir": "mods",
+      "extensions": [".jar"],
+      "recursive": false,
+      "preserve_if_exists": false,
+      "exclude_patterns": ["*.disabled*", "baritone*", "meteor*", "tovie-client*"]
+    },
+    {
+      "dir": "resourcepacks",
+      "extensions": [".zip"],
+      "recursive": false,
+      "preserve_if_exists": false,
+      "exclude_patterns": []
+    },
+    {
+      "dir": "config",
+      "extensions": ["*"],
+      "recursive": true,
+      "preserve_if_exists": true,
+      "exclude_patterns": ["*.bak", "*.tmp", "*.log"]
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "pack_id": "socialrejectssmp",
+  "name": "SocialRejectsSMP",
+  "prism_instance": "Fabulously Optimized 26.3",
+  "minecraft": {
+    "mc_version": "26.3",
+    "lwjgl_version": "3.4.3",
+    "asset_index": "34",
+    "loader_type": "fabric",
+    "loader_version": "0.19.5",
+    "neoform_version": "",
+    "recommended_ram_mb": 4096,
+    "min_ram_mb": 512,
+    "jvm_args": "",
+    "quick_play_server": "smp.socialrejects.xyz"
+  },
+  "managed_dirs": [
+    "mods"
+  ],
+  "include_dirs": [
+    {
+      "dir": "mods",
+      "extensions": [".jar"],
+      "recursive": false,
+      "preserve_if_exists": false,
+      "allowlist_patterns": [
+        "fabric-api-*.jar",
+        "fabric-language-kotlin-*.jar",
+        "sodium-fabric-*.jar",
+        "sodium-extra-fabric-*.jar",
+        "reeses-sodium-options-*.jar",
+        "iris-fabric-*.jar",
+        "ferritecore-*.jar",
+        "entityculling-*.jar",
+        "moreculling-*.jar",
+        "ImmediatelyFast-*.jar",
+        "dynamic-fps-*.jar",
+        "modernfix-*.jar",
+        "debugify-*.jar",
+        "voicechat-fabric-*.jar",
+        "appleskin-*.jar",
+        "modmenu-*.jar",
+        "cloth-config-*.jar",
+        "yet_another_config_lib_*.jar",
+        "fzzy_config-*.jar",
+        "placeholder-api-*.jar",
+        "entity_model_features-*.jar",
+        "entity_texture_features-*.jar",
+        "continuity-*.jar",
+        "lambdynamiclights-*.jar",
+        "zoomify-*.jar",
+        "MouseTweaks-*.jar",
+        "Controlling-*.jar",
+        "Searchables-*.jar",
+        "chat_heads-*.jar",
+        "BorderlessFullscreen-*.jar",
+        "journeymap-fabric-*.jar",
+        "JourneyMap-Teams-*.jar",
+        "BetterF3-*.jar",
+        "Jade-*.jar",
+        "NoChatReports-*.jar",
+        "architectury-fabric-*.jar",
+        "RoughlyEnoughItems-*.jar"
+      ],
+      "exclude_patterns": ["*.disabled*", "baritone*", "meteor*", "tovie-client*", "Essential*"]
+    }
+  ]
+}

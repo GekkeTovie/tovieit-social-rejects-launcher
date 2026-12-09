@@ -1,0 +1,1898 @@
+//! Real remote pack updater (tovie.it.com/launcher), standalone Minecraft 26.3 + Java 25 +
+//! NeoForge/Fabric runtime bootstrapper, and Tonebox GitHub Releases installer integration.
+//!
+//! Uses pure-Rust SHA-256 and native Windows WinHTTP (zero OpenSSL / reqwest bloat).
+
+use crate::mc_engine::{
+    maven_coord_to_rel_path, prefer_console_java, resolve_java25, standalone_root_dir, GcMode,
+    MinecraftProfile, ModLoader,
+};
+use crate::updater::{
+    is_newer_version, parse_release_json, ReleaseInfo, CURRENT_VERSION,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+
+pub const STILLBELL_MANIFEST_URL: &str =
+    "https://tovie.it.com/launcher/packs/stillbell/manifest.json";
+pub const SOCIALREJECTS_MANIFEST_URL: &str =
+    "https://tovie.it.com/launcher/packs/socialrejectssmp/manifest.json";
+pub const TONEBOX_GITHUB_REPO: &str = "GekkeTovie/tonebox";
+
+// ============================================================================
+// Pure-Rust FIPS 180-4 SHA-256
+// ============================================================================
+
+pub struct Sha256 {
+    h: [u32; 8],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_len: u64,
+}
+
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+impl Sha256 {
+    pub fn new() -> Self {
+        Self {
+            h: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+            ],
+            buf: [0u8; 64],
+            buf_len: 0,
+            total_len: 0,
+        }
+    }
+
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.total_len += data.len() as u64;
+        if self.buf_len > 0 {
+            let take = (64 - self.buf_len).min(data.len());
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
+            self.buf_len += take;
+            data = &data[take..];
+            if self.buf_len == 64 {
+                let block = self.buf;
+                self.compress(&block);
+                self.buf_len = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let mut block = [0u8; 64];
+            block.copy_from_slice(&data[..64]);
+            self.compress(&block);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.buf_len = data.len();
+        }
+    }
+
+    pub fn finalize_hex(mut self) -> String {
+        let bit_len = self.total_len * 8;
+        self.update(&[0x80]);
+        if self.buf_len > 56 {
+            let pad = [0u8; 64];
+            let rem = 64 - self.buf_len;
+            self.update(&pad[..rem]);
+        }
+        let pad_zeros = 56 - self.buf_len;
+        if pad_zeros > 0 {
+            let pad = [0u8; 56];
+            self.update(&pad[..pad_zeros]);
+        }
+        self.update(&bit_len.to_be_bytes());
+        let mut out = String::with_capacity(64);
+        for word in self.h {
+            out.push_str(&format!("{:08x}", word));
+        }
+        out
+    }
+
+    fn compress(&mut self, block: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                block[i * 4],
+                block[i * 4 + 1],
+                block[i * 4 + 2],
+                block[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(SHA256_K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        self.h[0] = self.h[0].wrapping_add(a);
+        self.h[1] = self.h[1].wrapping_add(b);
+        self.h[2] = self.h[2].wrapping_add(c);
+        self.h[3] = self.h[3].wrapping_add(d);
+        self.h[4] = self.h[4].wrapping_add(e);
+        self.h[5] = self.h[5].wrapping_add(f);
+        self.h[6] = self.h[6].wrapping_add(g);
+        self.h[7] = self.h[7].wrapping_add(h);
+    }
+}
+
+pub fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut f = File::open(path).map_err(|e| format!("Could not open {}: {}", path.display(), e))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| format!("Could not read {}: {}", path.display(), e))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize_hex())
+}
+
+pub fn parse_sha256_text(text: &str) -> Option<String> {
+    let tok = text.split_whitespace().next()?.trim().to_ascii_lowercase();
+    if tok.len() == 64 && tok.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(tok)
+    } else {
+        None
+    }
+}
+
+// ============================================================================
+// Tonebox Local Install Detection & GitHub Installer Runner
+// ============================================================================
+
+#[derive(Debug, Clone, Default)]
+pub struct ToneboxInstallInfo {
+    pub installed: bool,
+    pub version: Option<String>,
+    pub exe_path: Option<PathBuf>,
+}
+
+pub fn default_tonebox_exe() -> PathBuf {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default())
+                .join("AppData")
+                .join("Local")
+        });
+    base.join("Programs").join("Tonebox").join("Tonebox.exe")
+}
+
+#[cfg(windows)]
+fn read_hkcu_reg_string(subkey: &str, value_name: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_SZ,
+    };
+    let sub_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let val_w: Vec<u16> = value_name.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let mut hkey: HKEY = std::ptr::null_mut();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, sub_w.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
+            return None;
+        }
+        let mut kind: u32 = 0;
+        let mut byte_len: u32 = 0;
+        let rc = RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            std::ptr::null_mut(),
+            &mut kind,
+            std::ptr::null_mut(),
+            &mut byte_len,
+        );
+        if rc != 0 || kind != REG_SZ || byte_len < 2 {
+            RegCloseKey(hkey);
+            return None;
+        }
+        let mut buf = vec![0u16; (byte_len as usize + 1) / 2];
+        let rc2 = RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            std::ptr::null_mut(),
+            &mut kind,
+            buf.as_mut_ptr() as *mut u8,
+            &mut byte_len,
+        );
+        RegCloseKey(hkey);
+        if rc2 != 0 {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let s = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+        if s.is_empty() { None } else { Some(s) }
+    }
+}
+
+#[cfg(not(windows))]
+fn read_hkcu_reg_string(_subkey: &str, _value_name: &str) -> Option<String> {
+    None
+}
+
+pub fn detect_tonebox_install() -> ToneboxInstallInfo {
+    const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Tonebox";
+    let reg_ver = read_hkcu_reg_string(KEY, "DisplayVersion");
+    let reg_dir = read_hkcu_reg_string(KEY, "InstallLocation");
+
+    let mut exe_candidates = Vec::new();
+    if let Some(dir) = reg_dir {
+        exe_candidates.push(PathBuf::from(dir).join("Tonebox.exe"));
+    }
+    exe_candidates.push(default_tonebox_exe());
+
+    for cand in exe_candidates {
+        if cand.is_file() {
+            return ToneboxInstallInfo {
+                installed: true,
+                version: reg_ver.or_else(|| Some("0.1.0".to_string())),
+                exe_path: Some(cand),
+            };
+        }
+    }
+
+    ToneboxInstallInfo {
+        installed: false,
+        version: None,
+        exe_path: None,
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ToneboxCheckResult {
+    pub local: ToneboxInstallInfo,
+    pub release: Option<ReleaseInfo>,
+    pub sha256_url: Option<String>,
+    #[allow(dead_code)]
+    pub error: Option<String>,
+}
+
+pub fn spawn_tonebox_check(repo: String) -> Arc<Mutex<Option<ToneboxCheckResult>>> {
+    let slot = Arc::new(Mutex::new(None));
+    let bg = Arc::clone(&slot);
+    std::thread::spawn(move || {
+        let local = detect_tonebox_install();
+        let url = format!("https://api.github.com/repos/{}/releases/latest", repo);
+        let res = match http_get_text(&url, true) {
+            Ok((200, body)) => match serde_json::from_str::<Value>(&body) {
+                Ok(v) => {
+                    let rel = parse_release_json(&repo, &v);
+                    let sha_url = rel.as_ref().and_then(|r| {
+                        let exe_name = r.asset.as_ref()?.name.to_ascii_lowercase();
+                        let want = format!("{}.sha256", exe_name);
+                        v.get("assets")?.as_array()?.iter().find_map(|a| {
+                            let n = a.get("name")?.as_str()?.to_ascii_lowercase();
+                            if n == want {
+                                a.get("browser_download_url")?.as_str().map(str::to_string)
+                            } else {
+                                None
+                            }
+                        })
+                    });
+                    ToneboxCheckResult {
+                        local,
+                        release: rel,
+                        sha256_url: sha_url,
+                        error: None,
+                    }
+                }
+                Err(e) => ToneboxCheckResult {
+                    local,
+                    release: None,
+                    sha256_url: None,
+                    error: Some(format!("Invalid Tonebox GitHub JSON: {}", e)),
+                },
+            },
+            Ok((code, _)) => ToneboxCheckResult {
+                local,
+                release: None,
+                sha256_url: None,
+                error: Some(format!("Tonebox release check returned HTTP {}", code)),
+            },
+            Err(e) => ToneboxCheckResult {
+                local,
+                release: None,
+                sha256_url: None,
+                error: Some(e),
+            },
+        };
+        if let Ok(mut g) = bg.lock() {
+            *g = Some(res);
+        }
+    });
+    slot
+}
+
+#[derive(Debug, Clone)]
+pub struct ToneboxInstallJobState {
+    pub running: bool,
+    pub finished: bool,
+    pub succeeded: bool,
+    pub phase: String,
+    pub downloaded: u64,
+    pub total: u64,
+    pub local_after: Option<ToneboxInstallInfo>,
+    pub error: Option<String>,
+}
+
+impl ToneboxInstallJobState {
+    pub fn ratio(&self) -> f32 {
+        if self.total == 0 {
+            if self.succeeded { 1.0 } else { 0.05 }
+        } else {
+            (self.downloaded as f32 / self.total as f32).clamp(0.02, 1.0)
+        }
+    }
+}
+
+/// Downloads `Tonebox-Setup-<ver>.exe` from GitHub, verifies `.sha256`, and runs the official
+/// Tonebox Setup installer interactively (then waits for Setup to exit and refreshes install info).
+pub fn spawn_tonebox_installer_job(
+    release: ReleaseInfo,
+    sha256_url: Option<String>,
+) -> Arc<Mutex<ToneboxInstallJobState>> {
+    let total_hint = release.asset.as_ref().map(|a| a.size_bytes).unwrap_or(0);
+    let state = Arc::new(Mutex::new(ToneboxInstallJobState {
+        running: true,
+        finished: false,
+        succeeded: false,
+        phase: "Connecting to GitHub for Tonebox Setup...".to_string(),
+        downloaded: 0,
+        total: total_hint,
+        local_after: None,
+        error: None,
+    }));
+    let bg = Arc::clone(&state);
+    std::thread::spawn(move || {
+        let res = run_tonebox_installer_blocking(&release, sha256_url.as_deref(), &bg);
+        if let Ok(mut g) = bg.lock() {
+            g.running = false;
+            g.finished = true;
+            match res {
+                Ok(info) => {
+                    g.succeeded = true;
+                    g.phase = if info.installed {
+                        format!(
+                            "Tonebox v{} ready!",
+                            info.version.as_deref().unwrap_or(&release.version)
+                        )
+                    } else {
+                        "Tonebox Setup closed".to_string()
+                    };
+                    g.local_after = Some(info);
+                }
+                Err(err) => {
+                    g.succeeded = false;
+                    g.phase = "Tonebox setup failed".to_string();
+                    g.error = Some(err);
+                }
+            }
+        }
+    });
+    state
+}
+
+fn run_tonebox_installer_blocking(
+    release: &ReleaseInfo,
+    sha256_url: Option<&str>,
+    state: &Arc<Mutex<ToneboxInstallJobState>>,
+) -> Result<ToneboxInstallInfo, String> {
+    let asset = release
+        .asset
+        .as_ref()
+        .ok_or_else(|| "No Tonebox Windows installer (.exe) found on this release.".to_string())?;
+
+    let dir = standalone_root_dir()
+        .join("updates")
+        .join("tonebox")
+        .join(format!("v{}", release.version));
+    fs::create_dir_all(&dir).map_err(|e| format!("Could not create Tonebox temp folder: {}", e))?;
+
+    let safe_name: String = asset
+        .name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let dest = dir.join(&safe_name);
+    let part = dir.join(format!("{}.part", safe_name));
+
+    let expected_sha = if let Some(u) = sha256_url {
+        http_get_text(u, false)
+            .ok()
+            .filter(|(code, _)| *code == 200)
+            .and_then(|(_, body)| parse_sha256_text(&body))
+    } else {
+        None
+    };
+
+    if let Ok(mut g) = state.lock() {
+        g.phase = format!("Downloading {}...", safe_name);
+    }
+
+    let bg_dl = Arc::clone(state);
+    let (written, actual_sha) = http_download_file(&asset.download_url, &part, move |dl, tot| {
+        if let Ok(mut g) = bg_dl.lock() {
+            g.downloaded = dl;
+            if tot > 0 {
+                g.total = tot;
+            }
+        }
+    })?;
+
+    if written == 0 {
+        let _ = fs::remove_file(&part);
+        return Err("Downloaded Tonebox installer was empty.".to_string());
+    }
+    if asset.size_bytes > 0 && written != asset.size_bytes {
+        let _ = fs::remove_file(&part);
+        return Err(format!(
+            "Incomplete Tonebox download ({} of {} bytes).",
+            written, asset.size_bytes
+        ));
+    }
+    if let Some(expected) = expected_sha {
+        if let Ok(mut g) = state.lock() {
+            g.phase = "Verifying Tonebox Setup SHA-256...".to_string();
+        }
+        if actual_sha != expected {
+            let _ = fs::remove_file(&part);
+            return Err("Tonebox installer SHA-256 checksum mismatch!".to_string());
+        }
+    }
+
+    let _ = fs::remove_file(&dest);
+    fs::rename(&part, &dest)
+        .map_err(|e| format!("Could not save Tonebox installer: {}", e))?;
+
+    if let Ok(mut g) = state.lock() {
+        g.phase = "Running Tonebox Setup installer...".to_string();
+        g.downloaded = g.total.max(1);
+    }
+
+    // Explicitly run Tonebox's own interactive Setup GUI so the user gets the full Tonebox installer!
+    let mut child = Command::new(&dest)
+        .spawn()
+        .map_err(|e| format!("Could not launch Tonebox Setup: {}", e))?;
+    let _ = child.wait();
+
+    Ok(detect_tonebox_install())
+}
+
+// ============================================================================
+// VPS Remote Pack Manifest + Differential Sync + Standalone Runtime Bootstrap
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackMinecraftSpec {
+    pub mc_version: String,
+    pub lwjgl_version: String,
+    pub asset_index: String,
+    pub loader_type: String, // "neoforge" | "fabric" | "vanilla"
+    pub loader_version: String,
+    #[serde(default)]
+    pub neoform_version: String,
+    #[serde(default = "default_ram")]
+    pub recommended_ram_mb: u32,
+    #[serde(default = "default_min_ram")]
+    pub min_ram_mb: u32,
+    #[serde(default)]
+    pub jvm_args: String,
+    #[serde(default)]
+    pub quick_play_server: Option<String>,
+}
+
+fn default_ram() -> u32 {
+    4096
+}
+fn default_min_ram() -> u32 {
+    512
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackFileEntry {
+    pub path: String,
+    pub sha256: String,
+    pub size: u64,
+    pub url: String,
+    #[serde(default)]
+    pub preserve_if_exists: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackManifest {
+    pub schema_version: u32,
+    pub pack_id: String,
+    pub name: String,
+    pub version: String,
+    #[serde(default)]
+    pub published_at: String,
+    #[serde(default)]
+    pub changelog: String,
+    pub minecraft: PackMinecraftSpec,
+    #[serde(default)]
+    pub managed_dirs: Vec<String>,
+    pub files: Vec<PackFileEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalPackState {
+    pub pack_id: String,
+    pub version: String,
+    pub file_count: usize,
+}
+
+pub fn pack_state_path(game_dir: &Path) -> PathBuf {
+    game_dir.join(".tovieit-pack-state.json")
+}
+
+pub fn read_local_pack_state(game_dir: &Path) -> Option<LocalPackState> {
+    let raw = fs::read_to_string(pack_state_path(game_dir)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn write_local_pack_state(game_dir: &Path, st: &LocalPackState) -> Result<(), String> {
+    fs::create_dir_all(game_dir)
+        .map_err(|e| format!("Could not create game dir {}: {}", game_dir.display(), e))?;
+    let json = serde_json::to_string_pretty(st).map_err(|e| e.to_string())?;
+    fs::write(pack_state_path(game_dir), json)
+        .map_err(|e| format!("Could not write pack state: {}", e))
+}
+
+/// Validates a relative path from a remote manifest to prevent path traversal attacks.
+pub fn validate_safe_rel_path(rel: &str) -> Result<PathBuf, String> {
+    let trimmed = rel.trim().replace('\\', "/");
+    if trimmed.is_empty() || trimmed.starts_with('/') {
+        return Err(format!("Unsafe manifest path: {}", rel));
+    }
+    let p = Path::new(&trimmed);
+    let mut clean = PathBuf::new();
+    for comp in p.components() {
+        match comp {
+            Component::Normal(seg) => clean.push(seg),
+            _ => return Err(format!("Unsafe manifest path segment in: {}", rel)),
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        return Err(format!("Empty manifest path: {}", rel));
+    }
+    Ok(clean)
+}
+
+#[derive(Debug, Clone)]
+pub struct PackCheckResult {
+    pub entry_id: String,
+    pub manifest: Option<PackManifest>,
+    pub local_version: Option<String>,
+    #[allow(dead_code)]
+    pub error: Option<String>,
+}
+
+pub fn spawn_pack_manifest_check(
+    entry_id: String,
+    manifest_url: String,
+    game_dir: Option<PathBuf>,
+) -> Arc<Mutex<Option<PackCheckResult>>> {
+    let slot = Arc::new(Mutex::new(None));
+    let bg = Arc::clone(&slot);
+    std::thread::spawn(move || {
+        let local_version = game_dir
+            .as_deref()
+            .and_then(read_local_pack_state)
+            .map(|s| s.version);
+        let res = match http_get_text(&manifest_url, false) {
+            Ok((200, body)) => match serde_json::from_str::<PackManifest>(&body) {
+                Ok(m) => PackCheckResult {
+                    entry_id,
+                    manifest: Some(m),
+                    local_version,
+                    error: None,
+                },
+                Err(e) => PackCheckResult {
+                    entry_id,
+                    manifest: None,
+                    local_version,
+                    error: Some(format!("Invalid manifest JSON: {}", e)),
+                },
+            },
+            Ok((code, _)) => PackCheckResult {
+                entry_id,
+                manifest: None,
+                local_version,
+                error: Some(format!("Pack manifest returned HTTP {}", code)),
+            },
+            Err(e) => PackCheckResult {
+                entry_id,
+                manifest: None,
+                local_version,
+                error: Some(e),
+            },
+        };
+        if let Ok(mut g) = bg.lock() {
+            *g = Some(res);
+        }
+    });
+    slot
+}
+
+#[derive(Debug, Clone)]
+pub struct PackSyncProgress {
+    pub entry_id: String,
+    pub running: bool,
+    pub finished: bool,
+    pub succeeded: bool,
+    pub phase: String,
+    pub step_current: usize,
+    pub step_total: usize,
+    pub files_downloaded: usize,
+    pub files_removed: usize,
+    pub updated_profile: Option<MinecraftProfile>,
+    pub installed_version: Option<String>,
+    pub error: Option<String>,
+}
+
+impl PackSyncProgress {
+    pub fn ratio(&self) -> f32 {
+        if self.step_total == 0 {
+            if self.succeeded { 1.0 } else { 0.05 }
+        } else {
+            (self.step_current as f32 / self.step_total as f32).clamp(0.02, 1.0)
+        }
+    }
+}
+
+pub fn spawn_pack_install_or_update(
+    entry_id: String,
+    pack_folder_name: String,
+    manifest: PackManifest,
+    existing_profile: Option<MinecraftProfile>,
+) -> Arc<Mutex<PackSyncProgress>> {
+    let state = Arc::new(Mutex::new(PackSyncProgress {
+        entry_id: entry_id.clone(),
+        running: true,
+        finished: false,
+        succeeded: false,
+        phase: format!("Preparing {} v{}...", manifest.name, manifest.version),
+        step_current: 0,
+        step_total: 1,
+        files_downloaded: 0,
+        files_removed: 0,
+        updated_profile: None,
+        installed_version: None,
+        error: None,
+    }));
+
+    let bg = Arc::clone(&state);
+    std::thread::spawn(move || {
+        match run_pack_install_blocking(
+            &pack_folder_name,
+            &manifest,
+            existing_profile.as_ref(),
+            &bg,
+        ) {
+            Ok((profile, dl, rm)) => {
+                if let Ok(mut g) = bg.lock() {
+                    g.running = false;
+                    g.finished = true;
+                    g.succeeded = true;
+                    g.files_downloaded = dl;
+                    g.files_removed = rm;
+                    g.step_current = g.step_total.max(1);
+                    g.phase = format!(
+                        "{} v{} ready ({} updated, {} removed)",
+                        manifest.name, manifest.version, dl, rm
+                    );
+                    g.updated_profile = Some(profile);
+                    g.installed_version = Some(manifest.version.clone());
+                }
+            }
+            Err(err) => {
+                if let Ok(mut g) = bg.lock() {
+                    g.running = false;
+                    g.finished = true;
+                    g.succeeded = false;
+                    g.phase = format!("{} update failed", manifest.name);
+                    g.error = Some(err);
+                }
+            }
+        }
+    });
+
+    state
+}
+
+fn set_sync_phase(prog: &Arc<Mutex<PackSyncProgress>>, phase: &str, cur: usize, tot: usize) {
+    if let Ok(mut g) = prog.lock() {
+        g.phase = phase.to_string();
+        g.step_current = cur;
+        g.step_total = tot.max(1);
+    }
+}
+
+fn run_pack_install_blocking(
+    pack_folder_name: &str,
+    manifest: &PackManifest,
+    existing_profile: Option<&MinecraftProfile>,
+    prog: &Arc<Mutex<PackSyncProgress>>,
+) -> Result<(MinecraftProfile, usize, usize), String> {
+    let root = standalone_root_dir();
+    let runtime_root = root.join("runtime");
+    let dest_game = root
+        .join("instances")
+        .join(pack_folder_name)
+        .join("minecraft");
+    fs::create_dir_all(&runtime_root)
+        .map_err(|e| format!("Could not create runtime folder: {}", e))?;
+    fs::create_dir_all(&dest_game)
+        .map_err(|e| format!("Could not create instance folder: {}", e))?;
+
+    let loader = match manifest.minecraft.loader_type.to_ascii_lowercase().as_str() {
+        "neoforge" => ModLoader::NeoForge {
+            version: manifest.minecraft.loader_version.clone(),
+            neoform_version: if manifest.minecraft.neoform_version.is_empty() {
+                "1".to_string()
+            } else {
+                manifest.minecraft.neoform_version.clone()
+            },
+        },
+        "fabric" => ModLoader::Fabric {
+            loader_version: manifest.minecraft.loader_version.clone(),
+            intermediary_version: manifest.minecraft.mc_version.clone(),
+        },
+        _ => ModLoader::Vanilla,
+    };
+
+    let mut profile = MinecraftProfile {
+        mc_version: manifest.minecraft.mc_version.clone(),
+        lwjgl_version: manifest.minecraft.lwjgl_version.clone(),
+        asset_index: manifest.minecraft.asset_index.clone(),
+        loader: loader.clone(),
+        game_dir: dest_game.to_string_lossy().to_string(),
+        runtime_root: runtime_root.to_string_lossy().to_string(),
+        java_path: existing_profile
+            .map(|p| p.java_path.clone())
+            .unwrap_or_default(),
+        min_ram_mb: existing_profile
+            .map(|p| p.min_ram_mb)
+            .unwrap_or(manifest.minecraft.min_ram_mb),
+        max_ram_mb: existing_profile
+            .map(|p| p.max_ram_mb.max(manifest.minecraft.recommended_ram_mb))
+            .unwrap_or(manifest.minecraft.recommended_ram_mb),
+        gc_mode: existing_profile.map(|p| p.gc_mode).unwrap_or(GcMode::G1Gc),
+        custom_jvm_args: if !manifest.minecraft.jvm_args.is_empty() {
+            manifest.minecraft.jvm_args.clone()
+        } else {
+            existing_profile
+                .map(|p| p.custom_jvm_args.clone())
+                .unwrap_or_default()
+        },
+        window_width: existing_profile.map(|p| p.window_width).unwrap_or(1280),
+        window_height: existing_profile.map(|p| p.window_height).unwrap_or(720),
+        fullscreen: existing_profile.map(|p| p.fullscreen).unwrap_or(false),
+        quick_play_server: manifest
+            .minecraft
+            .quick_play_server
+            .clone()
+            .or_else(|| existing_profile.and_then(|p| p.quick_play_server.clone())),
+        quick_play_world: existing_profile.and_then(|p| p.quick_play_world.clone()),
+        source_prism_instance: existing_profile.and_then(|p| p.source_prism_instance.clone()),
+        standalone_migrated: true,
+        auto_sync_prism: false, // Remote VPS pack is authoritative once synced
+        last_prism_fingerprint: existing_profile
+            .map(|p| p.last_prism_fingerprint)
+            .unwrap_or(0),
+    };
+
+    // Step 1: Ensure Java 25 runtime
+    let java_exe = ensure_java25(&profile, &runtime_root, prog)?;
+    profile.java_path = java_exe.to_string_lossy().to_string();
+
+    // Step 2: Ensure Minecraft 26.3 meta, libraries, client JAR, assets & loader
+    ensure_minecraft_runtime(&profile, &runtime_root, &java_exe, prog)?;
+
+    // Step 3: Differential modpack file sync
+    let (downloaded, removed) = sync_pack_files(manifest, &dest_game, prog)?;
+
+    write_local_pack_state(
+        &dest_game,
+        &LocalPackState {
+            pack_id: manifest.pack_id.clone(),
+            version: manifest.version.clone(),
+            file_count: manifest.files.len(),
+        },
+    )?;
+
+    Ok((profile, downloaded, removed))
+}
+
+fn ensure_java25(
+    profile: &MinecraftProfile,
+    runtime_root: &Path,
+    prog: &Arc<Mutex<PackSyncProgress>>,
+) -> Result<PathBuf, String> {
+    if let Some(found) = resolve_java25(profile) {
+        return Ok(prefer_console_java(&found));
+    }
+
+    set_sync_phase(prog, "Downloading Java 25 runtime (Adoptium Temurin)...", 1, 100);
+    let api_url =
+        "https://api.adoptium.net/v3/assets/latest/25/hotspot?architecture=x64&image_type=jre&os=windows";
+    let (code, body) = http_get_text(api_url, false)?;
+    if code != 200 {
+        return Err(format!("Adoptium Java 25 API returned HTTP {}", code));
+    }
+    let arr: Value =
+        serde_json::from_str(&body).map_err(|e| format!("Invalid Adoptium JSON: {}", e))?;
+    let pkg = arr
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(|x| x.get("binary"))
+        .and_then(|b| b.get("package"))
+        .ok_or_else(|| "Adoptium did not return a Windows x64 Java 25 JRE package.".to_string())?;
+    let dl_url = pkg
+        .get("link")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Missing Adoptium download link.".to_string())?;
+    let expected_sha = pkg
+        .get("checksum")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_ascii_lowercase());
+
+    let tmp_zip = runtime_root.join("java-25.zip.part");
+    let prog_dl = Arc::clone(prog);
+    let (_, actual_sha) = http_download_file(dl_url, &tmp_zip, move |dl, tot| {
+        let pct = if tot > 0 {
+            ((dl as f64 / tot as f64) * 100.0) as usize
+        } else {
+            10
+        };
+        set_sync_phase(
+            &prog_dl,
+            &format!(
+                "Downloading Java 25 ({:.1} / {:.1} MB)...",
+                dl as f64 / 1048576.0,
+                tot.max(1) as f64 / 1048576.0
+            ),
+            pct.clamp(1, 99),
+            100,
+        );
+    })?;
+
+    if let Some(exp) = expected_sha {
+        if actual_sha != exp {
+            let _ = fs::remove_file(&tmp_zip);
+            return Err("Java 25 archive SHA-256 checksum mismatch!".to_string());
+        }
+    }
+
+    set_sync_phase(prog, "Extracting Java 25 runtime...", 95, 100);
+    let java_dir = runtime_root.join("java-25");
+    let _ = fs::remove_dir_all(&java_dir);
+    fs::create_dir_all(&java_dir)
+        .map_err(|e| format!("Could not create java-25 dir: {}", e))?;
+
+    extract_zip_windows(&tmp_zip, &java_dir)?;
+    let _ = fs::remove_file(&tmp_zip);
+
+    // Find bin/java.exe inside extracted jdk-25... subdirectory
+    let direct = java_dir.join("bin").join("java.exe");
+    if direct.is_file() {
+        return Ok(direct);
+    }
+    if let Ok(rd) = fs::read_dir(&java_dir) {
+        for e in rd.flatten() {
+            let cand = e.path().join("bin").join("java.exe");
+            if cand.is_file() {
+                return Ok(cand);
+            }
+        }
+    }
+    Err("Extracted Java 25 archive did not contain bin/java.exe.".to_string())
+}
+
+#[cfg(windows)]
+fn extract_zip_windows(zip_path: &Path, dest_dir: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let zp = zip_path.to_string_lossy().replace('\'', "''");
+    let dd = dest_dir.to_string_lossy().replace('\'', "''");
+    let cmd = format!(
+        "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+        zp, dd
+    );
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &cmd])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("Failed to extract archive: {}", e))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Archive extraction failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+#[cfg(not(windows))]
+fn extract_zip_windows(_zip_path: &Path, _dest_dir: &Path) -> Result<(), String> {
+    Err("ZIP extraction is implemented for Windows.".to_string())
+}
+
+fn ensure_meta_json(runtime_root: &Path, uid: &str, version: &str) -> Result<PathBuf, String> {
+    let dst = runtime_root
+        .join("meta")
+        .join(uid)
+        .join(format!("{}.json", version));
+    if dst.is_file() {
+        return Ok(dst);
+    }
+    // Check if local Prism already has it (read-only copy saves a request)
+    let prism_cand = crate::mc_engine::prism_root_dir()
+        .join("meta")
+        .join(uid)
+        .join(format!("{}.json", version));
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    if prism_cand.is_file() {
+        fs::copy(&prism_cand, &dst).map_err(|e| e.to_string())?;
+        return Ok(dst);
+    }
+    let url = format!("https://meta.prismlauncher.org/v1/{}/{}.json", uid, version);
+    let (code, body) = http_get_text(&url, false)?;
+    if code != 200 {
+        return Err(format!("Could not fetch meta {} {} (HTTP {})", uid, version, code));
+    }
+    fs::write(&dst, body).map_err(|e| format!("Could not write meta {}: {}", dst.display(), e))?;
+    Ok(dst)
+}
+
+fn ensure_minecraft_runtime(
+    profile: &MinecraftProfile,
+    runtime_root: &Path,
+    java_exe: &Path,
+    prog: &Arc<Mutex<PackSyncProgress>>,
+) -> Result<(), String> {
+    set_sync_phase(prog, "Verifying Minecraft 26.3 runtime metadata...", 1, 100);
+    let lwjgl_meta = ensure_meta_json(runtime_root, "org.lwjgl3", &profile.lwjgl_version)?;
+    let mc_meta = ensure_meta_json(runtime_root, "net.minecraft", &profile.mc_version)?;
+
+    let mut meta_files = vec![lwjgl_meta, mc_meta.clone()];
+    match &profile.loader {
+        ModLoader::NeoForge { version, .. } => {
+            meta_files.push(ensure_meta_json(runtime_root, "net.neoforged", version)?);
+        }
+        ModLoader::Fabric {
+            loader_version,
+            intermediary_version,
+        } => {
+            let _ = ensure_meta_json(
+                runtime_root,
+                "net.fabricmc.intermediary",
+                intermediary_version,
+            );
+            meta_files.push(ensure_meta_json(
+                runtime_root,
+                "net.fabricmc.fabric-loader",
+                loader_version,
+            )?);
+        }
+        ModLoader::Vanilla => {}
+    }
+
+    // Collect missing libraries & client JAR across all meta JSONs
+    let libs_dir = runtime_root.join("libraries");
+    let prism_libs = crate::mc_engine::prism_root_dir().join("libraries");
+    let mut lib_jobs: Vec<(String, PathBuf)> = Vec::new();
+    let mut seen_dst: HashSet<PathBuf> = HashSet::new();
+
+    for mf in &meta_files {
+        let raw = fs::read_to_string(mf).map_err(|e| e.to_string())?;
+        let json: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+
+        // Main client JAR (in net.minecraft/26.3.json)
+        if let Some(main_url) = json
+            .get("mainJar")
+            .and_then(|m| m.get("downloads"))
+            .and_then(|d| d.get("artifact"))
+            .and_then(|a| a.get("url"))
+            .and_then(|u| u.as_str())
+        {
+            let client_dst = libs_dir
+                .join("com")
+                .join("mojang")
+                .join("minecraft")
+                .join(&profile.mc_version)
+                .join(format!("minecraft-{}-client.jar", profile.mc_version));
+            if !client_dst.is_file() && seen_dst.insert(client_dst.clone()) {
+                lib_jobs.push((main_url.to_string(), client_dst));
+            }
+        }
+
+        if let Some(libs) = json.get("libraries").and_then(|l| l.as_array()) {
+            for lib in libs {
+                if !meta_rules_allow_win64(lib.get("rules")) {
+                    continue;
+                }
+                let name = lib.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                if name.is_empty() || name.contains("ForgeWrapper") {
+                    continue;
+                }
+                let lower = name.to_ascii_lowercase();
+                if lower.contains("natives-linux")
+                    || lower.contains("natives-macos")
+                    || lower.contains("natives-osx")
+                    || lower.contains("natives-windows-x86")
+                    || lower.contains("natives-windows-arm64")
+                {
+                    continue;
+                }
+                let Some((_, rel_maven)) = maven_coord_to_rel_path(name) else {
+                    continue;
+                };
+                let explicit_path = lib
+                    .get("downloads")
+                    .and_then(|d| d.get("artifact"))
+                    .and_then(|a| a.get("path"))
+                    .and_then(|s| s.as_str())
+                    .filter(|s| !s.is_empty());
+                let rel = explicit_path.unwrap_or(&rel_maven);
+                let dst = libs_dir.join(rel);
+                if dst.is_file() || !seen_dst.insert(dst.clone()) {
+                    continue;
+                }
+                // Fast local read-only copy from Prism if available
+                let prism_src = prism_libs.join(rel);
+                if prism_src.is_file() {
+                    if let Some(p) = dst.parent() {
+                        let _ = fs::create_dir_all(p);
+                    }
+                    if fs::copy(&prism_src, &dst).is_ok() {
+                        continue;
+                    }
+                }
+                let url = lib
+                    .get("downloads")
+                    .and_then(|d| d.get("artifact"))
+                    .and_then(|a| a.get("url"))
+                    .and_then(|u| u.as_str())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        let base = lib.get("url").and_then(|u| u.as_str())?;
+                        Some(format!("{}/{}", base.trim_end_matches('/'), rel))
+                    });
+                if let Some(u) = url {
+                    lib_jobs.push((u, dst));
+                }
+            }
+        }
+    }
+
+    if !lib_jobs.is_empty() {
+        let total = lib_jobs.len();
+        for (i, (url, dst)) in lib_jobs.into_iter().enumerate() {
+            set_sync_phase(
+                prog,
+                &format!("Downloading MC runtime libraries ({}/{})...", i + 1, total),
+                i + 1,
+                total,
+            );
+            if let Some(parent) = dst.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let part = dst.with_extension("jar.part");
+            http_download_file(&url, &part, |_, _| {})?;
+            let _ = fs::remove_file(&dst);
+            fs::rename(&part, &dst).map_err(|e| e.to_string())?;
+        }
+    }
+
+    // Ensure NeoForge patched client JAR if NeoForge loader
+    if let ModLoader::NeoForge { version, .. } = &profile.loader {
+        let patched = libs_dir
+            .join("net")
+            .join("neoforged")
+            .join("minecraft-client-patched")
+            .join(version)
+            .join(format!("minecraft-client-patched-{}.jar", version));
+        let universal = libs_dir
+            .join("net")
+            .join("neoforged")
+            .join("neoforge")
+            .join(version)
+            .join(format!("neoforge-{}-universal.jar", version));
+
+        if !patched.is_file() || !universal.is_file() {
+            let prism_patched = prism_libs
+                .join("net")
+                .join("neoforged")
+                .join("minecraft-client-patched")
+                .join(version)
+                .join(format!("minecraft-client-patched-{}.jar", version));
+            let prism_universal = prism_libs
+                .join("net")
+                .join("neoforged")
+                .join("neoforge")
+                .join(version)
+                .join(format!("neoforge-{}-universal.jar", version));
+
+            if prism_patched.is_file() && prism_universal.is_file() {
+                set_sync_phase(prog, "Copying NeoForge client runtime...", 50, 100);
+                for (s, d) in [(&prism_patched, &patched), (&prism_universal, &universal)] {
+                    if let Some(p) = d.parent() {
+                        let _ = fs::create_dir_all(p);
+                    }
+                    fs::copy(s, d).map_err(|e| e.to_string())?;
+                }
+            } else {
+                bootstrap_neoforge_installer(runtime_root, java_exe, version, prog)?;
+            }
+        }
+    }
+
+    // Ensure Minecraft asset index & asset objects
+    ensure_minecraft_assets(&mc_meta, runtime_root, &profile.asset_index, prog)?;
+    Ok(())
+}
+
+fn bootstrap_neoforge_installer(
+    runtime_root: &Path,
+    java_exe: &Path,
+    nf_version: &str,
+    prog: &Arc<Mutex<PackSyncProgress>>,
+) -> Result<(), String> {
+    set_sync_phase(
+        prog,
+        &format!("Downloading NeoForge {} installer...", nf_version),
+        20,
+        100,
+    );
+    let inst_url = format!(
+        "https://maven.neoforged.net/releases/net/neoforged/neoforge/{}/neoforge-{}-installer.jar",
+        nf_version, nf_version
+    );
+    let inst_jar = runtime_root
+        .join("libraries")
+        .join("net")
+        .join("neoforged")
+        .join("neoforge")
+        .join(nf_version)
+        .join(format!("neoforge-{}-installer.jar", nf_version));
+    if !inst_jar.is_file() {
+        if let Some(p) = inst_jar.parent() {
+            fs::create_dir_all(p).map_err(|e| e.to_string())?;
+        }
+        let part = inst_jar.with_extension("jar.part");
+        http_download_file(&inst_url, &part, |_, _| {})?;
+        fs::rename(&part, &inst_jar).map_err(|e| e.to_string())?;
+    }
+
+    // NeoForge --installClient expects a launcher_profiles.json inside the target directory
+    let lp_path = runtime_root.join("launcher_profiles.json");
+    if !lp_path.is_file() {
+        let _ = fs::write(&lp_path, r#"{"profiles":{}}"#);
+    }
+
+    set_sync_phase(
+        prog,
+        &format!("Running NeoForge {} client setup (one-time)...", nf_version),
+        60,
+        100,
+    );
+    let mut cmd = Command::new(java_exe);
+    cmd.args(["-jar"])
+        .arg(&inst_jar)
+        .arg("--installClient")
+        .arg(runtime_root);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Failed to run NeoForge installer: {}", e))?;
+    if !out.status.success() {
+        return Err(format!(
+            "NeoForge installer exited with error: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_minecraft_assets(
+    mc_meta: &Path,
+    runtime_root: &Path,
+    asset_index: &str,
+    prog: &Arc<Mutex<PackSyncProgress>>,
+) -> Result<(), String> {
+    let assets_dir = runtime_root.join("assets");
+    let idx_path = assets_dir
+        .join("indexes")
+        .join(format!("{}.json", asset_index));
+    let prism_assets = crate::mc_engine::prism_root_dir().join("assets");
+
+    if !idx_path.is_file() {
+        if let Some(p) = idx_path.parent() {
+            fs::create_dir_all(p).map_err(|e| e.to_string())?;
+        }
+        let prism_idx = prism_assets
+            .join("indexes")
+            .join(format!("{}.json", asset_index));
+        if prism_idx.is_file() {
+            fs::copy(&prism_idx, &idx_path).map_err(|e| e.to_string())?;
+        } else {
+            let raw = fs::read_to_string(mc_meta).map_err(|e| e.to_string())?;
+            let json: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            let idx_url = json
+                .get("assetIndex")
+                .and_then(|a| a.get("url"))
+                .and_then(|u| u.as_str())
+                .ok_or_else(|| "Missing assetIndex URL in net.minecraft meta.".to_string())?;
+            let (code, body) = http_get_text(idx_url, false)?;
+            if code != 200 {
+                return Err(format!("Asset index download returned HTTP {}", code));
+            }
+            fs::write(&idx_path, body).map_err(|e| e.to_string())?;
+        }
+    }
+
+    let raw = fs::read_to_string(&idx_path).map_err(|e| e.to_string())?;
+    let json: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    let Some(objs) = json.get("objects").and_then(|o| o.as_object()) else {
+        return Ok(());
+    };
+
+    let mut missing_hashes: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    for obj in objs.values() {
+        let Some(hash) = obj.get("hash").and_then(|h| h.as_str()) else {
+            continue;
+        };
+        if hash.len() < 2 || !seen.insert(hash.to_string()) {
+            continue;
+        }
+        let rel = format!("objects/{}/{}", &hash[..2], hash);
+        let dst = assets_dir.join(&rel);
+        if dst.is_file() {
+            continue;
+        }
+        let prism_src = prism_assets.join(&rel);
+        if prism_src.is_file() {
+            if let Some(p) = dst.parent() {
+                let _ = fs::create_dir_all(p);
+            }
+            if fs::copy(&prism_src, &dst).is_ok() {
+                continue;
+            }
+        }
+        missing_hashes.push(hash.to_string());
+    }
+
+    if missing_hashes.is_empty() {
+        return Ok(());
+    }
+
+    // Download missing Minecraft asset objects in parallel (6 workers) for fast first install!
+    let total = missing_hashes.len();
+    let queue = Arc::new(Mutex::new(missing_hashes));
+    let done_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let first_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let mut handles = Vec::new();
+
+    for _ in 0..6 {
+        let q = Arc::clone(&queue);
+        let done = Arc::clone(&done_count);
+        let err_slot = Arc::clone(&first_err);
+        let prog_c = Arc::clone(prog);
+        let assets_c = assets_dir.clone();
+        handles.push(std::thread::spawn(move || loop {
+            if err_slot.lock().ok().and_then(|g| g.as_ref().cloned()).is_some() {
+                break;
+            }
+            let next_hash = q.lock().ok().and_then(|mut g| g.pop());
+            let Some(hash) = next_hash else { break };
+            let dst = assets_c.join("objects").join(&hash[..2]).join(&hash);
+            if let Some(p) = dst.parent() {
+                let _ = fs::create_dir_all(p);
+            }
+            let url = format!("https://resources.download.minecraft.net/{}/{}", &hash[..2], hash);
+            let part = dst.with_extension("part");
+            if let Err(e) = http_download_file(&url, &part, |_, _| {})
+                .and_then(|_| fs::rename(&part, &dst).map_err(|e| e.to_string()))
+            {
+                let _ = fs::remove_file(&part);
+                if let Ok(mut g) = err_slot.lock() {
+                    if g.is_none() {
+                        *g = Some(format!("Asset {} failed: {}", &hash[..8], e));
+                    }
+                }
+                break;
+            }
+            let cur = done.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            if cur % 15 == 0 || cur == total {
+                set_sync_phase(
+                    &prog_c,
+                    &format!("Downloading Minecraft 26.3 assets ({}/{})...", cur, total),
+                    cur,
+                    total,
+                );
+            }
+        }));
+    }
+    for h in handles {
+        let _ = h.join();
+    }
+    if let Some(err) = first_err.lock().ok().and_then(|g| g.clone()) {
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn meta_rules_allow_win64(rules: Option<&Value>) -> bool {
+    let Some(arr) = rules.and_then(|v| v.as_array()) else {
+        return true;
+    };
+    if arr.is_empty() {
+        return true;
+    }
+    let mut allowed = false;
+    for rule in arr {
+        let mut matched = true;
+        if let Some(os) = rule.get("os") {
+            if let Some(name) = os.get("name").and_then(|v| v.as_str()) {
+                if name != "windows" {
+                    matched = false;
+                }
+            }
+            if let Some(arch) = os.get("arch").and_then(|v| v.as_str()) {
+                if arch != "x86_64" && arch != "amd64" && arch != "x64" {
+                    matched = false;
+                }
+            }
+        }
+        if matched {
+            allowed = rule.get("action").and_then(|v| v.as_str()) == Some("allow");
+        }
+    }
+    allowed
+}
+
+/// Differential SHA-256 sync of pack files into `dest_game`.
+/// Downloads only changed/missing files and prunes stale files inside `manifest.managed_dirs`.
+pub fn sync_pack_files(
+    manifest: &PackManifest,
+    dest_game: &Path,
+    prog: &Arc<Mutex<PackSyncProgress>>,
+) -> Result<(usize, usize), String> {
+    let total = manifest.files.len().max(1);
+    let mut expected_rel_set: HashSet<PathBuf> = HashSet::new();
+    let mut to_download: Vec<(PathBuf, &PackFileEntry)> = Vec::new();
+
+    set_sync_phase(
+        prog,
+        &format!("Checking {} pack files...", manifest.files.len()),
+        0,
+        total,
+    );
+
+    for (i, entry) in manifest.files.iter().enumerate() {
+        let rel = validate_safe_rel_path(&entry.path)?;
+        expected_rel_set.insert(rel.clone());
+        let dst = dest_game.join(&rel);
+        if entry.preserve_if_exists && dst.is_file() {
+            continue;
+        }
+        let matches = if let Ok(meta) = fs::metadata(&dst) {
+            meta.is_file()
+                && meta.len() == entry.size
+                && sha256_file(&dst)
+                    .map(|h| h.eq_ignore_ascii_case(&entry.sha256))
+                    .unwrap_or(false)
+        } else {
+            false
+        };
+        if !matches {
+            to_download.push((dst, entry));
+        }
+        if i % 20 == 0 {
+            set_sync_phase(
+                prog,
+                &format!("Verifying local files ({}/{})...", i + 1, total),
+                i + 1,
+                total,
+            );
+        }
+    }
+
+    let dl_total = to_download.len();
+    let mut downloaded = 0usize;
+    for (idx, (dst, entry)) in to_download.into_iter().enumerate() {
+        let fname = dst
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&entry.path);
+        set_sync_phase(
+            prog,
+            &format!("Downloading {} ({}/{})...", fname, idx + 1, dl_total),
+            idx + 1,
+            dl_total.max(1),
+        );
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Could not create {}: {}", parent.display(), e))?;
+        }
+        let part = dst.with_extension("tovieit-part");
+        let (written, actual_sha) = http_download_file(&entry.url, &part, |_, _| {})?;
+        if entry.size > 0 && written != entry.size {
+            let _ = fs::remove_file(&part);
+            return Err(format!(
+                "Size mismatch for {} ({} != {})",
+                entry.path, written, entry.size
+            ));
+        }
+        if !actual_sha.eq_ignore_ascii_case(&entry.sha256) {
+            let _ = fs::remove_file(&part);
+            return Err(format!(
+                "SHA-256 mismatch for {} (corrupted download)",
+                entry.path
+            ));
+        }
+        let _ = fs::remove_file(&dst);
+        fs::rename(&part, &dst)
+            .map_err(|e| format!("Could not install {}: {}", dst.display(), e))?;
+        downloaded += 1;
+    }
+
+    // Prune stale files inside managed_dirs (e.g., replaced mod JARs)
+    let mut removed = 0usize;
+    for dir_name in &manifest.managed_dirs {
+        let Ok(rel_dir) = validate_safe_rel_path(dir_name) else {
+            continue;
+        };
+        let abs_dir = dest_game.join(&rel_dir);
+        if !abs_dir.is_dir() {
+            continue;
+        }
+        let mut existing = Vec::new();
+        collect_files_recursive(&abs_dir, &mut existing);
+        for f in existing {
+            if let Ok(rel) = f.strip_prefix(dest_game) {
+                if !expected_rel_set.contains(rel) && fs::remove_file(&f).is_ok() {
+                    removed += 1;
+                }
+            }
+        }
+    }
+
+    Ok((downloaded, removed))
+}
+
+fn collect_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            collect_files_recursive(&p, out);
+        } else if p.is_file() {
+            out.push(p);
+        }
+    }
+}
+
+pub fn check_needs_pack_update(local_ver: Option<&str>, remote_ver: &str) -> bool {
+    match local_ver {
+        None => true,
+        Some(cur) if cur.trim().is_empty() => true,
+        Some(cur) => is_newer_version(cur, remote_ver),
+    }
+}
+
+// ============================================================================
+// Generic Native Windows WinHTTP Client (GET text + streaming download + SHA256)
+// ============================================================================
+
+fn parse_url(url: &str) -> Result<(String, u16, String, bool), String> {
+    let (secure, rest) = if let Some(r) = url.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = url.strip_prefix("http://") {
+        (false, r)
+    } else {
+        return Err(format!("Unsupported URL scheme: {}", url));
+    };
+    let (host_port, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], rest[idx..].to_string()),
+        None => (rest, "/".to_string()),
+    };
+    let (host, port) = match host_port.rsplit_once(':') {
+        Some((h, p)) => (
+            h.to_string(),
+            p.parse::<u16>().unwrap_or(if secure { 443 } else { 80 }),
+        ),
+        None => (host_port.to_string(), if secure { 443 } else { 80 }),
+    };
+    if host.is_empty() {
+        return Err("Empty host in URL.".to_string());
+    }
+    Ok((host, port, path, secure))
+}
+
+#[cfg(windows)]
+fn to_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+pub fn http_get_text(url: &str, github_headers: bool) -> Result<(u16, String), String> {
+    use windows_sys::Win32::Networking::WinHttp::*;
+    let (host, port, path, secure) = parse_url(url)?;
+
+    unsafe {
+        let ua = to_wide_null(&format!("TovieIT-SocialRejects-Launcher/{}", CURRENT_VERSION));
+        let h_session = WinHttpOpen(
+            ua.as_ptr(),
+            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        if h_session.is_null() {
+            return Err("Could not initialize WinHTTP session.".to_string());
+        }
+        let _ = WinHttpSetTimeouts(h_session, 6000, 8000, 10000, 15000);
+
+        let w_host = to_wide_null(&host);
+        let h_connect = WinHttpConnect(h_session, w_host.as_ptr(), port, 0);
+        if h_connect.is_null() {
+            WinHttpCloseHandle(h_session);
+            return Err(format!("Could not connect to {}.", host));
+        }
+
+        let w_method = to_wide_null("GET");
+        let w_path = to_wide_null(&path);
+        let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
+        let h_req = WinHttpOpenRequest(
+            h_connect,
+            w_method.as_ptr(),
+            w_path.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            flags,
+        );
+        if h_req.is_null() {
+            WinHttpCloseHandle(h_connect);
+            WinHttpCloseHandle(h_session);
+            return Err(format!("Could not open request to {}.", host));
+        }
+
+        let hdrs = if github_headers {
+            "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n"
+        } else {
+            "Accept: application/json, text/plain, */*\r\n"
+        };
+        let w_hdrs = to_wide_null(hdrs);
+        let ok = WinHttpSendRequest(
+            h_req,
+            w_hdrs.as_ptr(),
+            (w_hdrs.len() - 1) as u32,
+            std::ptr::null(),
+            0,
+            0,
+            0,
+        ) != 0
+            && WinHttpReceiveResponse(h_req, std::ptr::null_mut()) != 0;
+        if !ok {
+            WinHttpCloseHandle(h_req);
+            WinHttpCloseHandle(h_connect);
+            WinHttpCloseHandle(h_session);
+            return Err(format!("Could not reach {} (offline or blocked).", host));
+        }
+
+        let mut status_code: u32 = 0;
+        let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
+        let _ = WinHttpQueryHeaders(
+            h_req,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            std::ptr::null(),
+            &mut status_code as *mut u32 as *mut _,
+            &mut status_len,
+            std::ptr::null_mut(),
+        );
+
+        let mut bytes = Vec::new();
+        loop {
+            let mut avail: u32 = 0;
+            if WinHttpQueryDataAvailable(h_req, &mut avail) == 0 || avail == 0 {
+                break;
+            }
+            let chunk = (avail as usize).min(65536);
+            let mut buf = vec![0u8; chunk];
+            let mut read_len: u32 = 0;
+            if WinHttpReadData(h_req, buf.as_mut_ptr() as *mut _, chunk as u32, &mut read_len) == 0
+                || read_len == 0
+            {
+                break;
+            }
+            bytes.extend_from_slice(&buf[..read_len as usize]);
+        }
+
+        WinHttpCloseHandle(h_req);
+        WinHttpCloseHandle(h_connect);
+        WinHttpCloseHandle(h_session);
+        Ok((status_code as u16, String::from_utf8_lossy(&bytes).to_string()))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn http_get_text(_url: &str, _github_headers: bool) -> Result<(u16, String), String> {
+    Err("WinHTTP client is Windows-only.".to_string())
+}
+
+#[cfg(windows)]
+pub fn http_download_file<F>(url: &str, dest_path: &Path, mut on_progress: F) -> Result<(u64, String), String>
+where
+    F: FnMut(u64, u64),
+{
+    use windows_sys::Win32::Networking::WinHttp::*;
+    let (host, port, path, secure) = parse_url(url)?;
+
+    unsafe {
+        let ua = to_wide_null(&format!("TovieIT-SocialRejects-Launcher/{}", CURRENT_VERSION));
+        let h_session = WinHttpOpen(
+            ua.as_ptr(),
+            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        if h_session.is_null() {
+            return Err("Could not initialize download session.".to_string());
+        }
+        let _ = WinHttpSetTimeouts(h_session, 10000, 12000, 20000, 60000);
+
+        let w_host = to_wide_null(&host);
+        let h_connect = WinHttpConnect(h_session, w_host.as_ptr(), port, 0);
+        if h_connect.is_null() {
+            WinHttpCloseHandle(h_session);
+            return Err(format!("Could not connect to {}.", host));
+        }
+
+        let w_method = to_wide_null("GET");
+        let w_path = to_wide_null(&path);
+        let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
+        let h_req = WinHttpOpenRequest(
+            h_connect,
+            w_method.as_ptr(),
+            w_path.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            flags,
+        );
+        if h_req.is_null() {
+            WinHttpCloseHandle(h_connect);
+            WinHttpCloseHandle(h_session);
+            return Err("Could not open download request.".to_string());
+        }
+
+        let w_hdrs = to_wide_null("Accept: application/octet-stream, */*\r\n");
+        let ok = WinHttpSendRequest(
+            h_req,
+            w_hdrs.as_ptr(),
+            (w_hdrs.len() - 1) as u32,
+            std::ptr::null(),
+            0,
+            0,
+            0,
+        ) != 0
+            && WinHttpReceiveResponse(h_req, std::ptr::null_mut()) != 0;
+        if !ok {
+            WinHttpCloseHandle(h_req);
+            WinHttpCloseHandle(h_connect);
+            WinHttpCloseHandle(h_session);
+            return Err(format!("Download request failed for {}.", host));
+        }
+
+        let mut status_code: u32 = 0;
+        let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
+        let _ = WinHttpQueryHeaders(
+            h_req,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            std::ptr::null(),
+            &mut status_code as *mut u32 as *mut _,
+            &mut status_len,
+            std::ptr::null_mut(),
+        );
+        if !(200..300).contains(&status_code) {
+            WinHttpCloseHandle(h_req);
+            WinHttpCloseHandle(h_connect);
+            WinHttpCloseHandle(h_session);
+            return Err(format!("Download returned HTTP {} for {}", status_code, url));
+        }
+
+        let mut total_bytes: u64 = 0;
+        let mut cl_buf = [0u16; 32];
+        let mut cl_bytes: u32 = (cl_buf.len() * 2) as u32;
+        if WinHttpQueryHeaders(
+            h_req,
+            WINHTTP_QUERY_CONTENT_LENGTH,
+            std::ptr::null(),
+            cl_buf.as_mut_ptr() as *mut _,
+            &mut cl_bytes,
+            std::ptr::null_mut(),
+        ) != 0
+        {
+            let cl_str = String::from_utf16_lossy(&cl_buf[..(cl_bytes as usize) / 2]);
+            if let Ok(n) = cl_str.trim().parse::<u64>() {
+                total_bytes = n;
+            }
+        }
+
+        let mut out = File::create(dest_path)
+            .map_err(|e| format!("Could not create {}: {}", dest_path.display(), e))?;
+        let mut hasher = Sha256::new();
+        let mut written: u64 = 0;
+
+        loop {
+            let mut avail: u32 = 0;
+            if WinHttpQueryDataAvailable(h_req, &mut avail) == 0 || avail == 0 {
+                break;
+            }
+            let chunk = (avail as usize).min(65536);
+            let mut buf = vec![0u8; chunk];
+            let mut read_len: u32 = 0;
+            if WinHttpReadData(h_req, buf.as_mut_ptr() as *mut _, chunk as u32, &mut read_len) == 0
+                || read_len == 0
+            {
+                break;
+            }
+            if let Err(e) = out.write_all(&buf[..read_len as usize]) {
+                WinHttpCloseHandle(h_req);
+                WinHttpCloseHandle(h_connect);
+                WinHttpCloseHandle(h_session);
+                return Err(format!("Disk write error: {}", e));
+            }
+            hasher.update(&buf[..read_len as usize]);
+            written += read_len as u64;
+            on_progress(written, total_bytes);
+        }
+        let _ = out.flush();
+        WinHttpCloseHandle(h_req);
+        WinHttpCloseHandle(h_connect);
+        WinHttpCloseHandle(h_session);
+        Ok((written, hasher.finalize_hex()))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn http_download_file<F>(
+    _url: &str,
+    _dest_path: &Path,
+    _on_progress: F,
+) -> Result<(u64, String), String>
+where
+    F: FnMut(u64, u64),
+{
+    Err("WinHTTP downloader is Windows-only.".to_string())
+}
+
+#[allow(dead_code)]
+pub fn _keep_hashmap_import(_: HashMap<String, String>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256_vectors_match() {
+        let mut s = Sha256::new();
+        s.update(b"abc");
+        assert_eq!(
+            s.finalize_hex(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn manifest_path_traversal_is_rejected() {
+        assert!(validate_safe_rel_path("mods/sodium.jar").is_ok());
+        assert!(validate_safe_rel_path("config/stillbell/main.json").is_ok());
+        assert!(validate_safe_rel_path("../evil.exe").is_err());
+        assert!(validate_safe_rel_path("mods/../../evil.exe").is_err());
+        assert!(validate_safe_rel_path("/abs/path.jar").is_err());
+        assert!(validate_safe_rel_path("C:\\Windows\\system32\\cmd.exe").is_err());
+    }
+
+    #[test]
+    fn pack_manifest_json_roundtrips() {
+        let raw = r#"{
+            "schema_version": 1,
+            "pack_id": "stillbell",
+            "name": "StillBell",
+            "version": "0.1.0",
+            "published_at": "2026-12-09T16:00:00Z",
+            "changelog": "Initial release",
+            "minecraft": {
+                "mc_version": "26.3",
+                "lwjgl_version": "3.4.3",
+                "asset_index": "34",
+                "loader_type": "neoforge",
+                "loader_version": "26.3.0.115",
+                "neoform_version": "1",
+                "recommended_ram_mb": 8192,
+                "min_ram_mb": 512,
+                "jvm_args": "-Daetherfall.headbasis.helmet=true",
+                "quick_play_server": null
+            },
+            "managed_dirs": ["mods", "resourcepacks"],
+            "files": [
+                {
+                    "path": "mods/test.jar",
+                    "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                    "size": 3,
+                    "url": "https://tovie.it.com/launcher/blobs/ba/ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                    "preserve_if_exists": false
+                }
+            ]
+        }"#;
+        let m: PackManifest = serde_json::from_str(raw).unwrap();
+        assert_eq!(m.pack_id, "stillbell");
+        assert_eq!(m.files.len(), 1);
+        assert!(check_needs_pack_update(None, &m.version));
+        assert!(!check_needs_pack_update(Some("0.1.0"), &m.version));
+        assert!(check_needs_pack_update(Some("0.1.0"), "0.2.0"));
+    }
+}

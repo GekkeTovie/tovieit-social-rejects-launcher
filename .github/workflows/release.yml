@@ -1,0 +1,34 @@
+name: Release Windows Build
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run unit tests
+        run: cargo test
+      - name: Build release binary
+        run: cargo build --release
+      - name: Package executable and SHA-256 checksum
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target\release\tovieit-social-rejects-launcher.exe dist\tovieit-social-rejects-launcher.exe -Force
+          $hash = (Get-FileHash dist\tovieit-social-rejects-launcher.exe -Algorithm SHA256).Hash
+          "$hash  tovieit-social-rejects-launcher.exe" | Set-Content dist\tovieit-social-rejects-launcher.exe.sha256 -Encoding ascii
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/tovieit-social-rejects-launcher.exe
+            dist/tovieit-social-rejects-launcher.exe.sha256
+          generate_release_notes: true
