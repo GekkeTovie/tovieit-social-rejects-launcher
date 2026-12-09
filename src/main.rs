@@ -114,7 +114,12 @@ fn parse_cli() -> CliOptions {
 }
 
 fn run_dry_run_launch(entry_id: &str) -> i32 {
-    let entries = default_entries(true);
+    let saved = crate::model::load_saved_state();
+    let entries = if saved.entries.is_empty() {
+        default_entries(true)
+    } else {
+        saved.entries
+    };
     let Some(entry) = entries.iter().find(|e| e.id.eq_ignore_ascii_case(entry_id)) else {
         eprintln!("Entry '{}' not found.", entry_id);
         return 1;

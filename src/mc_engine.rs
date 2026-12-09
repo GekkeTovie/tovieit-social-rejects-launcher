@@ -1431,6 +1431,55 @@ pub fn parse_custom_jvm_args(raw: &str) -> Vec<String> {
         .collect()
 }
 
+/// Attempts to automatically repair missing Maven library JARs in `runtime_root/libraries/`
+/// by first copying from local PrismLauncher libraries (if present) and otherwise downloading
+/// from official Mojang / NeoForge / Fabric / Maven Central repositories.
+fn repair_missing_libraries(runtime_root: &Path, missing: &[String]) {
+    let libraries_dir = runtime_root.join("libraries");
+    let prism_libs = prism_root_dir().join("libraries");
+    let maven_bases = [
+        "https://libraries.minecraft.net/",
+        "https://maven.neoforged.net/releases/",
+        "https://maven.fabricmc.net/",
+        "https://repo1.maven.org/maven2/",
+    ];
+
+    for coord in missing {
+        let Some((_, rel_path)) = maven_coord_to_rel_path(coord) else {
+            continue;
+        };
+        let dst = libraries_dir.join(&rel_path);
+        if dst.is_file() {
+            continue;
+        }
+        if let Some(parent) = dst.parent() {
+            if fs::create_dir_all(parent).is_err() {
+                continue;
+            }
+        }
+
+        // 1. Instant local repair from PrismLauncher libraries (read-only)
+        let prism_src = prism_libs.join(&rel_path);
+        if prism_src.is_file() && fs::copy(&prism_src, &dst).is_ok() {
+            continue;
+        }
+
+        // 2. Online Maven repair for clean Windows PCs without PrismLauncher
+        let rel_url = rel_path.replace('\\', "/");
+        for base in maven_bases {
+            let url = format!("{}{}", base, rel_url);
+            let part = dst.with_extension("jar.part");
+            if crate::pack_updater::http_download_file(&url, &part, |_, _| {}).is_ok() {
+                let _ = fs::remove_file(&dst);
+                if fs::rename(&part, &dst).is_ok() {
+                    break;
+                }
+            }
+            let _ = fs::remove_file(&part);
+        }
+    }
+}
+
 pub fn build_launch_spec(
     profile: &MinecraftProfile,
     account: &LaunchAccount,
@@ -1448,7 +1497,13 @@ pub fn build_launch_spec(
     let assets_dir = runtime_root.join("assets");
     let natives_dir = game_dir.join(".tovieit-natives");
 
-    let (classpath, missing) = resolve_classpath_libraries(profile, &runtime_root)?;
+    let (mut classpath, mut missing) = resolve_classpath_libraries(profile, &runtime_root)?;
+    if !missing.is_empty() {
+        repair_missing_libraries(&runtime_root, &missing);
+        let (repaired_cp, still_missing) = resolve_classpath_libraries(profile, &runtime_root)?;
+        classpath = repaired_cp;
+        missing = still_missing;
+    }
     if !missing.is_empty() {
         return Err(format!(
             "Missing {} required library JAR(s): {}",
