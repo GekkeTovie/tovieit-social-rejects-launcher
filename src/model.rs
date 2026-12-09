@@ -321,7 +321,7 @@ pub fn default_entries(discover_local: bool) -> Vec<LibraryEntry> {
             server_address: Some(STILLBELL_TEST_SERVER_ADDR.into()),
             players_online: if discover_local { None } else { Some(2) },
             max_players: if discover_local { None } else { Some(20) },
-            changelog: "StillBell 0.1.0 Dev Playtest: Bundle 1 Core, WoM paired movesets, Professions + Testhal, Dev Code auto-whitelist VPS test server & GitHub Feedback button.".into(),
+            changelog: "## StillBell Dev Playtest v0.1.0\n\n### Combat & Movesets\n- Bundle 1 Core + Epic Fight 26.3 & Weapons of Miracles paired shield movesets\n- OIT-safe weapon glow hotfix, E-key unbound for clean inventory controls\n- Combat Feel guard/parry timing & NPC Duelist arenas\n\n### Professions & Testhal\n- Professions crafting stations, Fisher slice 1, culinary meal buffs & `/aetherfall profession stage <1..10>`\n- Pre-loaded Combat & Ambachten world + `aetherfall_testhal` datapack (`/function th:start`)\n\n### Playtest Infrastructure\n- Dev Code gated delta updates via tovie.it.com (only changed mods are downloaded)\n- Auto-whitelisted VPS test server (`tovie.it.com:40025`) & built-in GitHub Feedback button".into(),
             last_played: if sb_game_exists { "Ready".into() } else { "Not installed".into() },
             pinned: true,
             installed: sb_game_exists,

@@ -175,6 +175,12 @@ impl UpdatePromptModal {
 }
 
 #[derive(Debug, Clone)]
+pub struct PatchNotesModal {
+    pub entry_index: usize,
+    pub scroll_y: f32,
+}
+
+#[derive(Debug, Clone)]
 pub struct DevCodeModal {
     pub code_input: String,
     pub status_message: Option<String>,
@@ -295,6 +301,7 @@ pub struct LauncherApp {
     pub update_modal: Option<UpdatePromptModal>,
     pub dev_code_modal: Option<DevCodeModal>,
     pub feedback_modal: Option<FeedbackModal>,
+    pub patch_notes_modal: Option<PatchNotesModal>,
     pub toast: Option<Toast>,
     pub time: f32,
     pub stillbell_scene: usize,
@@ -347,6 +354,8 @@ pub struct LauncherApp {
     pub pending_dev_verify: Option<Arc<Mutex<Option<DevCodeVerifyResult>>>>,
     pub pending_feedback_submit: Option<Arc<Mutex<Option<FeedbackSubmitResult>>>>,
     pub stillbell_needs_code: bool,
+    pub pack_auto_check_timer: f32,
+    pub notified_pack_versions: HashMap<String, String>,
 }
 
 impl LauncherApp {
@@ -486,6 +495,7 @@ impl LauncherApp {
             update_modal: None,
             dev_code_modal: None,
             feedback_modal: None,
+            patch_notes_modal: None,
             toast: None,
             time: 0.0,
             stillbell_scene: 0,
@@ -530,6 +540,8 @@ impl LauncherApp {
             pending_dev_verify: None,
             pending_feedback_submit: None,
             stillbell_needs_code,
+            pack_auto_check_timer: 300.0,
+            notified_pack_versions: HashMap::new(),
         }
     }
 
@@ -540,7 +552,49 @@ impl LauncherApp {
             || self.update_modal.is_some()
             || self.dev_code_modal.is_some()
             || self.feedback_modal.is_some()
+            || self.patch_notes_modal.is_some()
             || self.show_console
+    }
+
+    pub fn open_patch_notes_modal(&mut self, entry_index: usize) {
+        if entry_index < self.entries.len() {
+            self.patch_notes_modal = Some(PatchNotesModal {
+                entry_index,
+                scroll_y: 0.0,
+            });
+        }
+    }
+
+    fn trigger_silent_pack_refresh(&mut self) {
+        for e in &self.entries {
+            if let Some(url) = &e.pack_manifest_url {
+                if !url.trim().is_empty() {
+                    if e.is_stillbell() && !self.stillbell_has_dev_code() {
+                        continue;
+                    }
+                    let gdir = e.minecraft.as_ref().map(|m| std::path::PathBuf::from(&m.game_dir));
+                    let dev_code = if e.is_stillbell() {
+                        self.config.stillbell_dev_code.clone()
+                    } else {
+                        None
+                    };
+                    self.pending_pack_checks.push(spawn_pack_manifest_check(
+                        e.id.clone(),
+                        url.clone(),
+                        gdir,
+                        dev_code,
+                    ));
+                }
+            }
+            if e.is_tonebox() && self.pending_tonebox_check.is_none() {
+                let repo = e
+                    .github_release_repo
+                    .clone()
+                    .unwrap_or_else(|| TONEBOX_GITHUB_REPO.to_string());
+                self.pending_tonebox_check = Some(spawn_tonebox_check(repo));
+            }
+        }
+        self.trigger_launcher_update_check(false);
     }
 
     pub fn stillbell_has_dev_code(&self) -> bool {
@@ -1714,6 +1768,7 @@ impl LauncherApp {
                 }
                 self.remote_manifests
                     .insert(res.entry_id.clone(), manifest.clone());
+                let mut newly_available: Option<(String, String)> = None;
                 if let Some(entry) = self.entries.iter_mut().find(|e| e.id == res.entry_id) {
                     entry.latest_version = manifest.version.clone();
                     if !manifest.changelog.trim().is_empty() {
@@ -1725,9 +1780,25 @@ impl LauncherApp {
                     if let Some(local_v) = res.local_version {
                         entry.version = local_v;
                         entry.installed = true;
-                    } else if entry.installed && check_needs_pack_update(Some(&entry.version), &manifest.version) {
-                        // Local Prism/legacy dir exists without pack-state yet; keep version visible
                     }
+                    if entry.installed && check_needs_pack_update(Some(&entry.version), &manifest.version) {
+                        let already_notified = self
+                            .notified_pack_versions
+                            .get(&entry.id)
+                            .map(|v| v == &manifest.version)
+                            .unwrap_or(false);
+                        if !already_notified {
+                            newly_available = Some((entry.name.clone(), manifest.version.clone()));
+                        }
+                    }
+                }
+                if let Some((name, ver)) = newly_available {
+                    self.notified_pack_versions
+                        .insert(res.entry_id.clone(), ver.clone());
+                    self.push_toast(
+                        format!("{} update v{} available! Click Update Now or Patch Notes.", name, ver),
+                        palette::ACCENT3,
+                    );
                 }
                 self.save();
             }
@@ -1961,6 +2032,13 @@ impl LauncherApp {
         if self.persist_changes {
             self.poll_background_tasks();
             self.poll_prism_auto_sync(dt);
+            if self.config.auto_check_updates {
+                self.pack_auto_check_timer -= dt;
+                if self.pack_auto_check_timer <= 0.0 {
+                    self.pack_auto_check_timer = 300.0;
+                    self.trigger_silent_pack_refresh();
+                }
+            }
         }
 
         let mut completed_names = Vec::new();
@@ -2041,6 +2119,20 @@ impl LauncherApp {
         if self.show_console {
             if is_key_pressed(KeyCode::Escape) {
                 self.show_console = false;
+            }
+            while get_char_pressed().is_some() {}
+            return inp;
+        }
+
+        // Patch Notes modal keyboard & scroll wheel handling
+        if let Some(pm) = &mut self.patch_notes_modal {
+            if is_key_pressed(KeyCode::Escape) {
+                self.patch_notes_modal = None;
+                return inp;
+            }
+            let (_, wheel_y) = mouse_wheel();
+            if wheel_y.abs() > 0.01 {
+                pm.scroll_y = (pm.scroll_y - wheel_y * 28.0).max(0.0);
             }
             while get_char_pressed().is_some() {}
             return inp;
@@ -2558,6 +2650,8 @@ impl LauncherApp {
         // 7. Modals & Console Overlay
         if self.show_console {
             self.draw_console_overlay(fonts, sw, sh, mx, my, overlay_clicked);
+        } else if self.patch_notes_modal.is_some() {
+            self.draw_patch_notes_modal(fonts, sw, sh, mx, my, overlay_clicked);
         } else if self.feedback_modal.is_some() {
             self.draw_feedback_modal(fonts, sw, sh, mx, my, overlay_clicked);
         } else if self.dev_code_modal.is_some() {
@@ -3299,27 +3393,33 @@ impl LauncherApp {
             sx += lw + 8.0;
 
             let (pill_txt, pill_col, pill_bg) = if is_running {
-                ("RUNNING LIVE", palette::ONLINE, palette::ONLINE_BG)
+                ("RUNNING LIVE".to_string(), palette::ONLINE, palette::ONLINE_BG)
+            } else if entry.has_update() {
+                (
+                    format!("UPDATE v{} READY", entry.latest_version),
+                    palette::ACCENT3,
+                    palette::UPDATE_BG,
+                )
             } else if entry.is_stillbell() {
                 if self.stillbell_has_dev_code() {
-                    ("DEV BUILD UNLOCKED", palette::ONLINE, palette::ONLINE_BG)
+                    ("DEV BUILD UNLOCKED".to_string(), palette::ONLINE, palette::ONLINE_BG)
                 } else {
-                    ("DEV CODE REQUIRED", palette::ACCENT3, palette::UPDATE_BG)
+                    ("DEV CODE REQUIRED".to_string(), palette::ACCENT3, palette::UPDATE_BG)
                 }
             } else if mc.standalone_migrated && mc.auto_sync_prism {
-                ("STANDALONE • PRISM SYNC", palette::ONLINE, palette::ONLINE_BG)
+                ("STANDALONE • PRISM SYNC".to_string(), palette::ONLINE, palette::ONLINE_BG)
             } else if mc.standalone_migrated {
-                ("STANDALONE • NO PRISM", palette::ONLINE, palette::ONLINE_BG)
+                ("STANDALONE • NO PRISM".to_string(), palette::ONLINE, palette::ONLINE_BG)
             } else if mc.auto_sync_prism {
-                ("DIRECT • PRISM AUTO-SYNC", palette::ACCENT3, palette::UPDATE_BG)
+                ("DIRECT • PRISM AUTO-SYNC".to_string(), palette::ACCENT3, palette::UPDATE_BG)
             } else {
-                ("DIRECT LAUNCH • JAVA 25", palette::ACCENT3, palette::UPDATE_BG)
+                ("DIRECT LAUNCH • JAVA 25".to_string(), palette::ACCENT3, palette::UPDATE_BG)
             };
-            let pw = fonts.measure(pill_txt, 10.0, true).width + 26.0;
+            let pw = fonts.measure(&pill_txt, 10.0, true).width + 26.0;
             draw_rounded_rect(sx, top_y, pw, 22.0, 11.0, pill_bg);
             draw_rounded_rect_lines(sx, top_y, pw, 22.0, 11.0, 1.0, with_alpha(pill_col, 0.45));
             draw_circle(sx + 10.0, top_y + 11.0, 3.3, pill_col);
-            fonts.draw(pill_txt, sx + 19.0, top_y + 15.0, 10.0, pill_col, true);
+            fonts.draw(&pill_txt, sx + 19.0, top_y + 15.0, 10.0, pill_col, true);
             sx += pw + 8.0;
 
             if let (Some(online), Some(max_p)) = (entry.players_online, entry.max_players) {
@@ -3477,12 +3577,54 @@ impl LauncherApp {
         }
 
         // Secondary buttons
-        let mut sx_btn = left_x + primary_w + 8.0;
+        let mut sx_btn = left_x + primary_w + 7.0;
 
         if entry.is_stillbell() {
+            // Patch Notes & Update Checker button (always accessible on StillBell!)
+            let pn_w = 96.0;
+            let pn_hov = point_in_rect(mx, my, sx_btn, btn_y, pn_w, btn_h);
+            let has_upd = entry.has_update();
+            draw_rounded_rect(
+                sx_btn,
+                btn_y,
+                pn_w,
+                btn_h,
+                10.0,
+                if has_upd {
+                    if pn_hov { with_alpha(palette::ACCENT, 0.28) } else { palette::UPDATE_BG }
+                } else if pn_hov {
+                    palette::SURFACE_ELEVATED
+                } else {
+                    palette::SURFACE2
+                },
+            );
+            draw_rounded_rect_lines(
+                sx_btn,
+                btn_y,
+                pn_w,
+                btn_h,
+                10.0,
+                if has_upd { 1.3 } else { 1.0 },
+                if has_upd || pn_hov { palette::ACCENT3 } else { palette::LINE2 },
+            );
+            let pnlbl = "Patch Notes";
+            let tw = fonts.measure(pnlbl, 12.0, true).width;
+            fonts.draw(
+                pnlbl,
+                sx_btn + (pn_w - tw) * 0.5,
+                btn_y + 23.5,
+                12.0,
+                if has_upd { palette::ACCENT3 } else { palette::TXT },
+                true,
+            );
+            if clicked && pn_hov {
+                self.open_patch_notes_modal(idx);
+            }
+            sx_btn += pn_w + 7.0;
+
             // Dev Code button
             let unlocked = self.stillbell_has_dev_code();
-            let code_w = 94.0;
+            let code_w = 88.0;
             let code_hov = point_in_rect(mx, my, sx_btn, btn_y, code_w, btn_h);
             draw_rounded_rect(
                 sx_btn,
@@ -3512,22 +3654,22 @@ impl LauncherApp {
                 },
             );
             let clbl = if unlocked { "Dev Active" } else { "Dev Code" };
-            let tw = fonts.measure(clbl, 12.5, true).width;
+            let tw = fonts.measure(clbl, 12.0, true).width;
             fonts.draw(
                 clbl,
                 sx_btn + (code_w - tw) * 0.5,
                 btn_y + 23.5,
-                12.5,
+                12.0,
                 if unlocked { palette::ONLINE } else { palette::ACCENT3 },
                 true,
             );
             if clicked && code_hov {
                 self.open_dev_code_modal(None);
             }
-            sx_btn += code_w + 8.0;
+            sx_btn += code_w + 7.0;
 
             // Feedback -> GitHub Issues button
-            let fb_w = 92.0;
+            let fb_w = 84.0;
             let fb_hov = point_in_rect(mx, my, sx_btn, btn_y, fb_w, btn_h);
             draw_rounded_rect(
                 sx_btn,
@@ -3551,24 +3693,24 @@ impl LauncherApp {
                 if fb_hov { palette::ACCENT3 } else { palette::ACCENT },
             );
             let flbl = "Feedback";
-            let tw = fonts.measure(flbl, 12.5, true).width;
+            let tw = fonts.measure(flbl, 12.0, true).width;
             fonts.draw(
                 flbl,
                 sx_btn + (fb_w - tw) * 0.5,
                 btn_y + 23.5,
-                12.5,
+                12.0,
                 palette::ACCENT3,
                 true,
             );
             if clicked && fb_hov {
                 self.open_feedback_modal();
             }
-            sx_btn += fb_w + 8.0;
+            sx_btn += fb_w + 7.0;
         }
 
         if entry.is_minecraft() {
             // Profile & Runtime button
-            let prof_w = if entry.is_stillbell() { 76.0 } else { 112.0 };
+            let prof_w = if entry.is_stillbell() { 68.0 } else { 112.0 };
             let prof_hov = point_in_rect(mx, my, sx_btn, btn_y, prof_w, btn_h);
             draw_rounded_rect(
                 sx_btn,
@@ -3588,15 +3730,15 @@ impl LauncherApp {
                 if prof_hov { palette::ACCENT } else { palette::LINE2 },
             );
             let plbl = "Profile";
-            let tw = fonts.measure(plbl, 12.5, true).width;
-            fonts.draw(plbl, sx_btn + (prof_w - tw) * 0.5, btn_y + 23.5, 12.5, palette::TXT, true);
+            let tw = fonts.measure(plbl, 12.0, true).width;
+            fonts.draw(plbl, sx_btn + (prof_w - tw) * 0.5, btn_y + 23.5, 12.0, palette::TXT, true);
             if clicked && prof_hov {
                 self.open_profile_modal(idx);
             }
-            sx_btn += prof_w + 8.0;
+            sx_btn += prof_w + 7.0;
 
             // Logs / Console button
-            let log_w = if entry.is_stillbell() { 60.0 } else { 82.0 };
+            let log_w = if entry.is_stillbell() { 54.0 } else { 82.0 };
             let log_hov = point_in_rect(mx, my, sx_btn, btn_y, log_w, btn_h);
             draw_rounded_rect(
                 sx_btn,
@@ -3616,17 +3758,17 @@ impl LauncherApp {
                 if log_hov { palette::ACCENT } else { palette::LINE2 },
             );
             let llbl = "Logs";
-            let tw = fonts.measure(llbl, 12.5, false).width;
-            fonts.draw(llbl, sx_btn + (log_w - tw) * 0.5, btn_y + 23.5, 12.5, palette::MUTED, false);
+            let tw = fonts.measure(llbl, 12.0, false).width;
+            fonts.draw(llbl, sx_btn + (log_w - tw) * 0.5, btn_y + 23.5, 12.0, palette::MUTED, false);
             if clicked && log_hov {
                 self.show_console = true;
             }
-            sx_btn += log_w + 8.0;
+            sx_btn += log_w + 7.0;
         }
 
         // Copy IP for Servers & StillBell Test Server
         if let Some(addr) = &entry.server_address {
-            let copy_w = if entry.is_stillbell() { 76.0 } else { 90.0 };
+            let copy_w = if entry.is_stillbell() { 70.0 } else { 90.0 };
             let copy_hov = point_in_rect(mx, my, sx_btn, btn_y, copy_w, btn_h);
             draw_rounded_rect(
                 sx_btn,
@@ -3654,9 +3796,9 @@ impl LauncherApp {
                 }
                 self.push_toast(format!("Copied server IP: {}", addr), palette::ONLINE);
             }
-            sx_btn += copy_w + 8.0;
+            sx_btn += copy_w + 7.0;
         } else {
-            // Changelog button (for non-server entries)
+            // Patch Notes button for Tonebox / non-server entries
             let chg_w = 104.0;
             let chg_hov = point_in_rect(mx, my, sx_btn, btn_y, chg_w, btn_h);
             draw_rounded_rect(
@@ -3665,13 +3807,7 @@ impl LauncherApp {
                 chg_w,
                 btn_h,
                 10.0,
-                if self.show_changelog {
-                    with_alpha(palette::ACCENT, 0.20)
-                } else if chg_hov {
-                    palette::SURFACE_ELEVATED
-                } else {
-                    palette::SURFACE2
-                },
+                if chg_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
             );
             draw_rounded_rect_lines(
                 sx_btn,
@@ -3680,13 +3816,13 @@ impl LauncherApp {
                 btn_h,
                 10.0,
                 1.0,
-                if self.show_changelog { palette::ACCENT } else { palette::LINE2 },
+                if chg_hov { palette::ACCENT } else { palette::LINE2 },
             );
-            let clbl = if self.show_changelog { "Overview" } else { "Changelog" };
-            let tw = fonts.measure(clbl, 13.0, false).width;
-            fonts.draw(clbl, sx_btn + (chg_w - tw) * 0.5, btn_y + 24.0, 13.0, palette::TXT, false);
+            let clbl = "Patch Notes";
+            let tw = fonts.measure(clbl, 12.5, false).width;
+            fonts.draw(clbl, sx_btn + (chg_w - tw) * 0.5, btn_y + 23.5, 12.5, palette::TXT, false);
             if clicked && chg_hov {
-                self.show_changelog = !self.show_changelog;
+                self.open_patch_notes_modal(idx);
             }
             sx_btn += chg_w + 10.0;
         }
@@ -4122,7 +4258,15 @@ impl LauncherApp {
                 palette::ACCENT3,
             );
 
-            let notes = truncate_text(fonts, &e.changelog, 12.5, false, iw - 220.0);
+            let first_line = e
+                .changelog
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or(&e.changelog)
+                .trim_start_matches('#')
+                .trim();
+            let notes = truncate_text(fonts, first_line, 12.5, false, iw - 340.0);
             fonts.draw(&notes, ix + 20.0, cy + 54.0, 12.5, palette::MUTED, false);
 
             let act_w = 132.0;
@@ -4130,6 +4274,33 @@ impl LauncherApp {
             let act_x = ix + iw - act_w - 18.0;
             let act_y = cy + 26.0;
             let act_hov = point_in_rect(mx, my, act_x, act_y, act_w, act_h);
+
+            let pn_w = 104.0;
+            let pn_x = act_x - pn_w - 10.0;
+            let pn_hov = point_in_rect(mx, my, pn_x, act_y, pn_w, act_h);
+            draw_rounded_rect(
+                pn_x,
+                act_y,
+                pn_w,
+                act_h,
+                9.0,
+                if pn_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
+            );
+            draw_rounded_rect_lines(
+                pn_x,
+                act_y,
+                pn_w,
+                act_h,
+                9.0,
+                1.0,
+                if pn_hov { palette::ACCENT } else { palette::LINE2 },
+            );
+            let pnlbl = "Patch Notes";
+            let pntw = fonts.measure(pnlbl, 12.0, true).width;
+            fonts.draw(pnlbl, pn_x + (pn_w - pntw) * 0.5, act_y + 21.5, 12.0, palette::TXT, true);
+            if clicked && pn_hov {
+                self.open_patch_notes_modal(idx);
+            }
 
             if e.updating {
                 draw_rounded_rect(act_x, act_y, act_w, act_h, 9.0, palette::SURFACE2);
@@ -4171,19 +4342,54 @@ impl LauncherApp {
         cy += 8.0;
         fonts.draw("Up to Date", ix, cy + 16.0, 14.5, palette::MUTED, true);
         cy += 28.0;
-        for entry in &self.entries {
-            if !entry.has_update() && !entry.updating {
-                let row_h = 46.0;
-                draw_rounded_rect(ix, cy, iw, row_h, 10.0, with_alpha(palette::SURFACE, 0.72));
-                draw_rounded_rect_lines(ix, cy, iw, row_h, 10.0, 1.0, palette::LINE);
-                draw_circle(ix + 18.0, cy + row_h * 0.5, 4.0, palette::ONLINE);
-                fonts.draw(&entry.name, ix + 32.0, cy + 28.0, 14.0, palette::TXT, true);
-                let v = format!("v{} • Current", entry.version);
-                let vw = fonts.measure_mono(&v, 11.5).width;
-                fonts.draw_mono(&v, ix + iw - vw - 18.0, cy + 28.0, 11.5, palette::FAINT);
-                self.hud.cards_drawn += 1;
-                cy += row_h + 8.0;
+        let up_to_date_indices: Vec<usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !e.has_update() && !e.updating)
+            .map(|(i, _)| i)
+            .collect();
+        for idx in up_to_date_indices {
+            let entry = self.entries[idx].clone();
+            let row_h = 46.0;
+            draw_rounded_rect(ix, cy, iw, row_h, 10.0, with_alpha(palette::SURFACE, 0.72));
+            draw_rounded_rect_lines(ix, cy, iw, row_h, 10.0, 1.0, palette::LINE);
+            draw_circle(ix + 18.0, cy + row_h * 0.5, 4.0, palette::ONLINE);
+            fonts.draw(&entry.name, ix + 32.0, cy + 28.0, 14.0, palette::TXT, true);
+
+            let pn_w = 96.0;
+            let pn_x = ix + iw - pn_w - 14.0;
+            let pn_y = cy + 9.0;
+            let pn_hov = point_in_rect(mx, my, pn_x, pn_y, pn_w, 28.0);
+            draw_rounded_rect(
+                pn_x,
+                pn_y,
+                pn_w,
+                28.0,
+                8.0,
+                if pn_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
+            );
+            draw_rounded_rect_lines(
+                pn_x,
+                pn_y,
+                pn_w,
+                28.0,
+                8.0,
+                1.0,
+                if pn_hov { palette::ACCENT } else { palette::LINE2 },
+            );
+            let pnlbl = "Patch Notes";
+            let pntw = fonts.measure(pnlbl, 11.5, false).width;
+            fonts.draw(pnlbl, pn_x + (pn_w - pntw) * 0.5, pn_y + 18.5, 11.5, palette::TXT, false);
+            if clicked && pn_hov {
+                self.open_patch_notes_modal(idx);
             }
+
+            let v = format!("v{} • Current", entry.version);
+            let vw = fonts.measure_mono(&v, 11.5).width;
+            fonts.draw_mono(&v, pn_x - vw - 14.0, cy + 28.0, 11.5, palette::FAINT);
+            self.hud.cards_drawn += 1;
+            cy += row_h + 8.0;
         }
     }
 
@@ -6682,6 +6888,278 @@ impl LauncherApp {
             self.open_dev_code_modal(Some("Enter your Dev Code to unlock StillBell downloads & GitHub Feedback."));
         } else if do_submit {
             self.submit_feedback_modal();
+        }
+    }
+
+    // ========================================================================
+    // Readable Patch Notes & Update Modal (StillBell, SocialRejectsSMP, Tonebox)
+    // ========================================================================
+
+    fn draw_patch_notes_modal(
+        &mut self,
+        fonts: &Fonts,
+        sw: f32,
+        sh: f32,
+        mx: f32,
+        my: f32,
+        clicked: bool,
+    ) {
+        let Some(idx) = self.patch_notes_modal.as_ref().map(|m| m.entry_index) else {
+            return;
+        };
+        let Some(entry) = self.entries.get(idx).cloned() else {
+            self.patch_notes_modal = None;
+            return;
+        };
+
+        draw_rectangle(0.0, 0.0, sw, sh, palette::SCRIM);
+
+        let mw = 640.0;
+        let mh = 510.0;
+        let mx0 = (sw - mw) * 0.5;
+        let my0 = (sh - mh) * 0.5;
+
+        draw_rounded_rect(mx0, my0, mw, mh, 18.0, palette::SURFACE);
+        draw_rounded_rect_lines(mx0, my0, mw, mh, 18.0, 1.3, palette::LINE2);
+        draw_rounded_rect_gradient(
+            mx0 + 24.0,
+            my0 + 1.0,
+            mw - 48.0,
+            3.0,
+            1.5,
+            palette::ACCENT3,
+            palette::ACCENT,
+            palette::ACCENT2,
+        );
+
+        let heading = format!("{} — Patch Notes", entry.name);
+        fonts.draw(&heading, mx0 + 24.0, my0 + 38.0, 20.0, palette::TXT, true);
+
+        let has_update = entry.has_update();
+        let pill_txt = if !entry.installed {
+            format!("AVAILABLE • v{}", entry.latest_version)
+        } else if has_update {
+            format!("UPDATE READY • v{} -> v{}", entry.version, entry.latest_version)
+        } else {
+            format!("UP TO DATE • v{}", entry.version)
+        };
+        let pw = fonts.measure(&pill_txt, 10.5, true).width + 22.0;
+        let px = mx0 + mw - 24.0 - pw;
+        draw_rounded_rect(
+            px,
+            my0 + 20.0,
+            pw,
+            22.0,
+            11.0,
+            if has_update || !entry.installed { palette::UPDATE_BG } else { palette::ONLINE_BG },
+        );
+        draw_rounded_rect_lines(
+            px,
+            my0 + 20.0,
+            pw,
+            22.0,
+            11.0,
+            1.0,
+            if has_update || !entry.installed { palette::ACCENT3 } else { palette::ONLINE },
+        );
+        fonts.draw(
+            &pill_txt,
+            px + 11.0,
+            my0 + 34.5,
+            10.5,
+            if has_update || !entry.installed { palette::ACCENT3 } else { palette::ONLINE },
+            true,
+        );
+
+        let meta_line = if let Some(man) = self.remote_manifests.get(&entry.id) {
+            let pub_str = if man.published_at.is_empty() {
+                "latest".to_string()
+            } else {
+                man.published_at.chars().take(10).collect()
+            };
+            format!(
+                "Remote manifest v{}  •  Published {}  •  {} pack files  •  Delta updates enabled",
+                man.version,
+                pub_str,
+                man.files.len()
+            )
+        } else if entry.is_stillbell() && !self.stillbell_has_dev_code() && self.persist_changes {
+            "Redeem a StillBell Dev Code to pull live private Dev Build updates & patch notes.".to_string()
+        } else {
+            format!("{}  •  Auto-checks on startup & every 5 minutes", entry.subtitle)
+        };
+        let meta_t = truncate_text(fonts, &meta_line, 12.0, false, mw - 48.0);
+        fonts.draw(&meta_t, mx0 + 24.0, my0 + 62.0, 12.0, palette::MUTED, false);
+
+        // Scrollable Markdown Patch Notes viewport
+        let box_x = mx0 + 24.0;
+        let box_y = my0 + 78.0;
+        let box_w = mw - 48.0;
+        let box_h = 356.0;
+        draw_rounded_rect(box_x, box_y, box_w, box_h, 12.0, palette::BG2);
+        draw_rounded_rect_lines(box_x, box_y, box_w, box_h, 12.0, 1.0, palette::LINE);
+
+        struct NoteRow {
+            is_heading: bool,
+            is_bullet_start: bool,
+            indent: f32,
+            text: String,
+            row_h: f32,
+        }
+        let parsed = parse_changelog_lines(&entry.changelog);
+        let mut rows: Vec<NoteRow> = Vec::new();
+        for item in parsed {
+            if item.is_heading {
+                if !rows.is_empty() {
+                    rows.push(NoteRow {
+                        is_heading: false,
+                        is_bullet_start: false,
+                        indent: 0.0,
+                        text: String::new(),
+                        row_h: 8.0,
+                    });
+                }
+                let htxt = truncate_text(fonts, &item.text, 13.5, true, box_w - 36.0);
+                rows.push(NoteRow {
+                    is_heading: true,
+                    is_bullet_start: false,
+                    indent: 0.0,
+                    text: htxt,
+                    row_h: 24.0,
+                });
+            } else {
+                let indent = if item.is_bullet { 15.0 } else { 0.0 };
+                let wrapped = wrap_lines(fonts, &item.text, 12.5, box_w - 42.0 - indent, 4);
+                for (wi, line) in wrapped.into_iter().enumerate() {
+                    rows.push(NoteRow {
+                        is_heading: false,
+                        is_bullet_start: item.is_bullet && wi == 0,
+                        indent,
+                        text: line,
+                        row_h: 20.0,
+                    });
+                }
+            }
+        }
+
+        let total_content_h: f32 = rows.iter().map(|r| r.row_h).sum();
+        let view_h = box_h - 24.0;
+        let max_scroll = (total_content_h - view_h).max(0.0);
+        let scroll_y = if let Some(pm) = &mut self.patch_notes_modal {
+            pm.scroll_y = pm.scroll_y.clamp(0.0, max_scroll);
+            pm.scroll_y
+        } else {
+            0.0
+        };
+
+        let mut cur_y = box_y + 14.0 - scroll_y;
+        let min_vis_y = box_y + 8.0;
+        let max_vis_y = box_y + box_h - 10.0;
+        for r in &rows {
+            let baseline = cur_y + 14.0;
+            if baseline >= min_vis_y + 10.0 && baseline <= max_vis_y {
+                if r.is_heading {
+                    fonts.draw(&r.text, box_x + 16.0, baseline, 13.5, palette::ACCENT3, true);
+                } else if !r.text.is_empty() {
+                    if r.is_bullet_start {
+                        draw_circle(box_x + 20.0, baseline - 4.0, 2.6, palette::ACCENT);
+                    }
+                    let col = if r.indent > 0.0 {
+                        palette::TXT
+                    } else {
+                        palette::MUTED
+                    };
+                    fonts.draw(&r.text, box_x + 16.0 + r.indent, baseline, 12.5, col, false);
+                }
+            }
+            cur_y += r.row_h;
+        }
+
+        if max_scroll > 1.0 {
+            let track_x = box_x + box_w - 8.0;
+            let track_y = box_y + 10.0;
+            let track_h = box_h - 20.0;
+            draw_rounded_rect(track_x, track_y, 3.0, track_h, 1.5, palette::SURFACE2);
+            let thumb_h = (track_h * (view_h / total_content_h.max(1.0))).clamp(24.0, track_h);
+            let thumb_y = track_y + (track_h - thumb_h) * (scroll_y / max_scroll);
+            draw_rounded_rect(track_x, thumb_y, 3.0, thumb_h, 1.5, palette::ACCENT);
+        }
+
+        // Bottom action buttons
+        let by = my0 + mh - 56.0;
+        let mut do_close = false;
+        let mut do_check = false;
+        let mut do_update = false;
+
+        // Check for Update button (left)
+        let chk_w = 148.0;
+        let chk_hov = point_in_rect(mx, my, mx0 + 24.0, by, chk_w, 36.0);
+        draw_rounded_rect(
+            mx0 + 24.0,
+            by,
+            chk_w,
+            36.0,
+            9.0,
+            if chk_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
+        );
+        draw_rounded_rect_lines(
+            mx0 + 24.0,
+            by,
+            chk_w,
+            36.0,
+            9.0,
+            1.0,
+            if chk_hov { palette::ACCENT } else { palette::LINE2 },
+        );
+        let chklbl = "Check for Update";
+        let tw = fonts.measure(chklbl, 12.5, true).width;
+        fonts.draw(chklbl, mx0 + 24.0 + (chk_w - tw) * 0.5, by + 23.0, 12.5, palette::TXT, true);
+        if clicked && chk_hov {
+            do_check = true;
+        }
+
+        // Close button (right)
+        let cl_w = 94.0;
+        let cl_x = mx0 + mw - 24.0 - cl_w;
+        let cl_hov = point_in_rect(mx, my, cl_x, by, cl_w, 36.0);
+        draw_rounded_rect(cl_x, by, cl_w, 36.0, 9.0, palette::SURFACE2);
+        draw_rounded_rect_lines(cl_x, by, cl_w, 36.0, 9.0, 1.0, if cl_hov { palette::ACCENT } else { palette::LINE2 });
+        let tw = fonts.measure("Close", 13.0, false).width;
+        fonts.draw("Close", cl_x + (cl_w - tw) * 0.5, by + 23.0, 13.0, palette::MUTED, false);
+        if clicked && cl_hov {
+            do_close = true;
+        }
+
+        // Primary Update Now / Install button if update is pending or not installed
+        if (has_update || !entry.installed) && !entry.updating {
+            let up_w = 152.0;
+            let up_x = cl_x - up_w - 10.0;
+            let up_hov = point_in_rect(mx, my, up_x, by, up_w, 36.0);
+            draw_rounded_rect_gradient(
+                up_x,
+                by,
+                up_w,
+                36.0,
+                9.0,
+                if up_hov { lerp_color(palette::ACCENT3, WHITE, 0.12) } else { palette::ACCENT3 },
+                palette::ACCENT,
+                palette::ACCENT2,
+            );
+            let uplbl = if !entry.installed { "Install Now" } else { "Update Now" };
+            let tw = fonts.measure(uplbl, 13.0, true).width;
+            fonts.draw(uplbl, up_x + (up_w - tw) * 0.5, by + 23.0, 13.0, palette::BTN_INK, true);
+            if clicked && up_hov {
+                do_update = true;
+            }
+        }
+
+        if do_close {
+            self.patch_notes_modal = None;
+        } else if do_update {
+            self.patch_notes_modal = None;
+            self.trigger_primary_action(idx);
+        } else if do_check {
+            self.check_for_updates();
         }
     }
 }

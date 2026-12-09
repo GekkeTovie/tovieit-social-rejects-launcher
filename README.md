@@ -110,6 +110,7 @@ cargo build --release
 .\target\debug\tovieit-social-rejects-launcher.exe --preview-update --screenshot shots\update-modal.png
 .\target\debug\tovieit-social-rejects-launcher.exe --preview-devcode --screenshot shots\devcode-modal.png
 .\target\debug\tovieit-social-rejects-launcher.exe --preview-feedback --screenshot shots\feedback-modal.png
+.\target\debug\tovieit-social-rejects-launcher.exe --preview-patchnotes --screenshot shots\patchnotes-modal.png
 .\target\debug\tovieit-social-rejects-launcher.exe --dry-run-launch stillbell
 .\target\debug\tovieit-social-rejects-launcher.exe --dry-run-launch socialrejectssmp
 ```

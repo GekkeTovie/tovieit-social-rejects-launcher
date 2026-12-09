@@ -35,6 +35,7 @@ struct CliOptions {
     preview_update: bool,
     preview_devcode: bool,
     preview_feedback: bool,
+    preview_patchnotes: bool,
     install_only: bool,
     uninstall: bool,
     no_self_install: bool,
@@ -49,6 +50,7 @@ fn parse_cli() -> CliOptions {
     let mut preview_update = false;
     let mut preview_devcode = false;
     let mut preview_feedback = false;
+    let mut preview_patchnotes = false;
     let mut install_only = false;
     let mut uninstall = false;
     let mut no_self_install = false;
@@ -83,6 +85,9 @@ fn parse_cli() -> CliOptions {
             "--preview-feedback" => {
                 preview_feedback = true;
             }
+            "--preview-patchnotes" => {
+                preview_patchnotes = true;
+            }
             "--install" | "--install-only" => {
                 install_only = true;
             }
@@ -106,6 +111,7 @@ fn parse_cli() -> CliOptions {
         preview_update,
         preview_devcode,
         preview_feedback,
+        preview_patchnotes,
         install_only,
         uninstall,
         no_self_install,
@@ -373,6 +379,8 @@ async fn main() {
         app.open_dev_code_modal(Some("Enter your Discord Dev Code to unlock StillBell Dev Builds & auto-whitelist on the VPS test server."));
     } else if cli.preview_feedback {
         app.open_feedback_modal();
+    } else if cli.preview_patchnotes {
+        app.open_patch_notes_modal(0);
     }
     let mut self_test = cli.self_test_path.as_ref().map(|_| SelfTestRunner::new(&app));
 
