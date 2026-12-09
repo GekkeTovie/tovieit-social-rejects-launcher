@@ -271,7 +271,19 @@ pub fn resolve_client_id(preferred: &str) -> Option<String> {
     None
 }
 
+fn clean_ms_error(raw: &str) -> String {
+    let trimmed = raw
+        .split("Trace ID:")
+        .next()
+        .unwrap_or(raw)
+        .replace('\r', " ")
+        .replace('\n', " ");
+    trimmed.trim().to_string()
+}
+
 /// Refreshes an expired Microsoft Minecraft session natively using OAuth2 -> XBL -> XSTS -> MC.
+/// Tries `XboxLive.signin XboxLive.offline_access` (PrismLauncher / Xbox Live standard),
+/// then omits `scope` (RFC 6749 default), then `XboxLive.signin offline_access` (custom Azure apps).
 pub fn refresh_microsoft_session(acc: &StoredAccount) -> Result<StoredAccount, String> {
     if acc.refresh_token.trim().is_empty() {
         return Err("No refresh token saved. Sign in with Microsoft or re-import.".to_string());
@@ -280,27 +292,55 @@ pub fn refresh_microsoft_session(acc: &StoredAccount) -> Result<StoredAccount, S
         "No Microsoft OAuth Client ID available. Enter one or re-import from Prism.".to_string()
     })?;
 
-    let form = format!(
-        "client_id={}&grant_type=refresh_token&refresh_token={}&scope=XboxLive.signin%20offline_access",
-        url_encode(&client_id),
-        url_encode(&acc.refresh_token)
-    );
-    let (status, body) = http_post(
-        "login.microsoftonline.com",
-        "/consumers/oauth2/v2.0/token",
-        "application/x-www-form-urlencoded",
-        &form,
+    let scope_candidates: [Option<&str>; 3] = [
+        Some("XboxLive.signin XboxLive.offline_access"),
         None,
-    )?;
-    let token_json: Value = serde_json::from_str(&body)
-        .map_err(|_| "Invalid response from Microsoft token service.".to_string())?;
-    if status < 200 || status >= 300 {
-        let msg = token_json
+        Some("XboxLive.signin offline_access"),
+    ];
+
+    let mut last_err = "Microsoft session expired. Please sign in again.".to_string();
+    let mut token_json_ok: Option<Value> = None;
+
+    for scope_opt in scope_candidates {
+        let form = match scope_opt {
+            Some(sc) => format!(
+                "client_id={}&grant_type=refresh_token&refresh_token={}&scope={}",
+                url_encode(&client_id),
+                url_encode(&acc.refresh_token),
+                url_encode(sc)
+            ),
+            None => format!(
+                "client_id={}&grant_type=refresh_token&refresh_token={}",
+                url_encode(&client_id),
+                url_encode(&acc.refresh_token)
+            ),
+        };
+        let (status, body) = http_post(
+            "login.microsoftonline.com",
+            "/consumers/oauth2/v2.0/token",
+            "application/x-www-form-urlencoded",
+            &form,
+            None,
+        )?;
+        let parsed: Value = serde_json::from_str(&body)
+            .map_err(|_| "Invalid response from Microsoft token service.".to_string())?;
+        if (200..300).contains(&status) {
+            token_json_ok = Some(parsed);
+            break;
+        }
+        let msg = parsed
             .get("error_description")
             .and_then(|s| s.as_str())
-            .unwrap_or("Microsoft session expired. Please sign in again.");
-        return Err(msg.to_string());
+            .map(clean_ms_error)
+            .unwrap_or_else(|| format!("Microsoft token refresh returned HTTP {}", status));
+        let is_scope_err = msg.contains("AADSTS70000") || msg.to_ascii_lowercase().contains("scope");
+        last_err = msg;
+        if !is_scope_err {
+            break;
+        }
     }
+
+    let token_json = token_json_ok.ok_or(last_err)?;
     let ms_access = token_json
         .get("access_token")
         .and_then(|s| s.as_str())
@@ -342,26 +382,46 @@ pub fn start_device_code_login(client_id_input: String) -> Arc<Mutex<DeviceLogin
             return;
         };
 
-        let form = format!(
-            "client_id={}&scope=XboxLive.signin%20offline_access",
-            url_encode(&client_id)
-        );
-        let resp = http_post(
-            "login.microsoftonline.com",
-            "/consumers/oauth2/v2.0/devicecode",
-            "application/x-www-form-urlencoded",
-            &form,
-            None,
-        );
-        let (status, body) = match resp {
-            Ok(v) => v,
-            Err(e) => {
-                if let Ok(mut s) = st_bg.lock() {
-                    s.running = false;
-                    s.error = Some(e);
+        let mut dev_resp: Option<(u16, String)> = None;
+        for sc in [
+            "XboxLive.signin XboxLive.offline_access",
+            "XboxLive.signin offline_access",
+        ] {
+            let form = format!(
+                "client_id={}&scope={}",
+                url_encode(&client_id),
+                url_encode(sc)
+            );
+            match http_post(
+                "login.microsoftonline.com",
+                "/consumers/oauth2/v2.0/devicecode",
+                "application/x-www-form-urlencoded",
+                &form,
+                None,
+            ) {
+                Ok((status, body)) if (200..300).contains(&status) => {
+                    dev_resp = Some((status, body));
+                    break;
                 }
-                return;
+                Ok((status, body)) => {
+                    let retry_scope = body.contains("AADSTS70000")
+                        || body.to_ascii_lowercase().contains("scope");
+                    dev_resp = Some((status, body));
+                    if !retry_scope {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    if let Ok(mut s) = st_bg.lock() {
+                        s.running = false;
+                        s.error = Some(e);
+                    }
+                    return;
+                }
             }
+        }
+        let Some((status, body)) = dev_resp else {
+            return;
         };
         let Ok(dev) = serde_json::from_str::<Value>(&body) else {
             if let Ok(mut s) = st_bg.lock() {
@@ -376,8 +436,8 @@ pub fn start_device_code_login(client_id_input: String) -> Arc<Mutex<DeviceLogin
                 s.error = Some(
                     dev.get("error_description")
                         .and_then(|v| v.as_str())
-                        .unwrap_or("Microsoft device sign-in could not start.")
-                        .to_string(),
+                        .map(clean_ms_error)
+                        .unwrap_or_else(|| "Microsoft device sign-in could not start.".to_string()),
                 );
             }
             return;
@@ -881,4 +941,15 @@ fn md5_bytes(input: &[u8]) -> [u8; 16] {
     out[8..12].copy_from_slice(&c0.to_le_bytes());
     out[12..16].copy_from_slice(&d0.to_le_bytes());
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_ms_error_strips_trace_and_correlation_ids() {
+        let raw = "AADSTS70000: Scope unauthorized. Trace ID: bdf5b391 Correlation ID: f5eda024 Timestamp: 2026-12-09Z";
+        assert_eq!(clean_ms_error(raw), "AADSTS70000: Scope unauthorized.");
+    }
 }
