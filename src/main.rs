@@ -331,6 +331,19 @@ fn bring_window_to_front() {
 #[cfg(not(windows))]
 fn bring_window_to_front() {}
 
+/// Waits for the desktop compositor's next frame. Together with a swap interval of
+/// zero this paces the launcher without stalling inside SwapBuffers.
+#[cfg(windows)]
+fn wait_for_compositor() {
+    use windows_sys::Win32::Graphics::Dwm::DwmFlush;
+    unsafe {
+        DwmFlush();
+    }
+}
+
+#[cfg(not(windows))]
+fn wait_for_compositor() {}
+
 fn window_conf() -> Conf {
     let cli = parse_cli();
     if let Some(id) = &cli.dry_run_launch {
@@ -379,6 +392,13 @@ fn window_conf() -> Conf {
             medium: *include_bytes!("../assets/launcher-icon-32.rgba"),
             big: *include_bytes!("../assets/launcher-icon-64.rgba"),
         }),
+        platform: miniquad::conf::Platform {
+            // Swap without waiting for vblank and pace on the compositor instead.
+            // Waiting inside SwapBuffers lets the driver show the freshly cleared
+            // back buffer right after the next frame starts, which flashes the window.
+            swap_interval: Some(0),
+            ..Default::default()
+        },
         ..Default::default()
     }
 }
@@ -478,6 +498,7 @@ async fn main() {
             }
         }
 
+        wait_for_compositor();
         next_frame().await;
     }
 }
