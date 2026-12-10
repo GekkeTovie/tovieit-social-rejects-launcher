@@ -1,0 +1,31 @@
+{
+  "schema": 2,
+  "links": {
+    "discord_url": "https://dsc.gg/tovieit",
+    "github_url": "https://github.com/GekkeTovie"
+  },
+  "projects": [
+    {
+      "id": "sidetone",
+      "name": "Sidetone",
+      "author": "Dolfijn004",
+      "summary_key": "summary_sidetone",
+      "repo_url": "https://github.com/Dolfijn004/Sidetone",
+      "releases_url": "https://github.com/Dolfijn004/Sidetone/releases",
+      "release_api": "https://api.github.com/repos/Dolfijn004/Sidetone/releases/latest",
+      "logo": "sidetone-logo.png",
+      "install": {
+        "windows": {
+          "label_key": "community_target_windows",
+          "extensions": [".exe"],
+          "must_contain": ["setup", "install"],
+          "avoid": ["uninstall"]
+        },
+        "linux": {
+          "label_key": "community_target_linux",
+          "extensions": [".appimage"]
+        }
+      }
+    }
+  ]
+}

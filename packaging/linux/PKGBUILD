@@ -1,0 +1,37 @@
+# Maintainer: TovieIT
+# Build with: makepkg -si   (place the release binary next to this file first,
+# or point source= to the GitHub release tarball.)
+pkgname=tovieit-social-rejects-launcher
+pkgver=0.6.0
+pkgrel=1
+pkgdesc="Launch and update StillBell, SocialRejectsSMP and Tonebox"
+arch=('x86_64')
+url="https://github.com/GekkeTovie/tovieit-social-rejects-launcher"
+license=('MIT')
+depends=('glibc' 'alsa-lib' 'libx11' 'libxi' 'libxkbcommon' 'mesa' 'xdg-utils' 'ttf-dejavu')
+options=('!strip')
+source=("${pkgname}-${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+    install -Dm755 "${srcdir}/${pkgname}-${pkgver}-linux-x86_64/tovieit-social-rejects-launcher" \
+        "$pkgdir/usr/bin/tovieit-social-rejects-launcher"
+    install -Dm644 "${srcdir}/${pkgname}-${pkgver}-linux-x86_64/assets/launcher-icon-256.png" \
+        "$pkgdir/usr/share/icons/hicolor/256x256/apps/tovieit-social-rejects-launcher.png"
+    install -Dm644 "${srcdir}/${pkgname}-${pkgver}-linux-x86_64/assets/news.json" \
+        "$pkgdir/usr/share/TovieITSocialRejectsLauncher/assets/news.json"
+    install -Dm644 "${srcdir}/${pkgname}-${pkgver}-linux-x86_64/assets/community/sidetone-logo.png" \
+        "$pkgdir/usr/share/TovieITSocialRejectsLauncher/assets/community/sidetone-logo.png"
+
+    cat > "$pkgdir/usr/share/applications/tovieit-social-rejects-launcher.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=TovieIT | Social Rejects Launcher
+Comment=Launch and update StillBell, SocialRejectsSMP and Tonebox
+Exec=/usr/bin/tovieit-social-rejects-launcher
+Icon=/usr/share/icons/hicolor/256x256/apps/tovieit-social-rejects-launcher.png
+Terminal=false
+Categories=Game;Utility;
+StartupWMClass=TovieIT
+EOF
+}

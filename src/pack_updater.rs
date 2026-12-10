@@ -607,7 +607,13 @@ pub fn validate_safe_rel_path(rel: &str) -> Result<PathBuf, String> {
     let mut clean = PathBuf::new();
     for comp in p.components() {
         match comp {
-            Component::Normal(seg) => clean.push(seg),
+            Component::Normal(seg) => {
+                // `C:` is only a prefix on Windows, so reject drive letters here too.
+                if seg.to_string_lossy().contains(':') {
+                    return Err(format!("Unsafe manifest path segment in: {}", rel));
+                }
+                clean.push(seg)
+            }
             _ => return Err(format!("Unsafe manifest path segment in: {}", rel)),
         }
     }

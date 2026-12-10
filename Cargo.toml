@@ -1,6 +1,6 @@
 [package]
 name = "tovieit-social-rejects-launcher"
-version = "0.5.4"
+version = "0.6.0"
 edition = "2021"
 build = "build.rs"
 
@@ -13,11 +13,14 @@ serde_json = "1"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_System_Threading",
     "Win32_Networking_WinHttp",
     "Win32_System_Registry",
+    "Win32_Globalization",
     "Win32_System_DataExchange",
     "Win32_System_Memory",
+    "Win32_Graphics_Dwm",
 ] }
 
 [profile.dev]

@@ -59,17 +59,48 @@ impl Fonts {
             r"C:\Windows\Fonts\segoeui.ttf",
             r"C:\Windows\Fonts\arial.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        ]);
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        ])
+        .or_else(|| {
+            find_font(&[
+                "dejavusans",
+                "notosans",
+                "liberationsans",
+                "freesans",
+                "cantarell",
+            ])
+        });
         let bold = load_system_font(&[
             r"C:\Windows\Fonts\segoeuib.ttf",
             r"C:\Windows\Fonts\arialbd.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        ]);
+            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        ])
+        .or_else(|| {
+            find_font(&[
+                "dejavusans-bold",
+                "notosans-bold",
+                "liberationsans-bold",
+                "freesansbold",
+            ])
+        });
         let mono = load_system_font(&[
             r"C:\Windows\Fonts\consola.ttf",
             r"C:\Windows\Fonts\lucon.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-        ]);
+            "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+        ])
+        .or_else(|| {
+            find_font(&["dejavusansmono", "notosansmono", "liberationmono"])
+        });
         Self {
             regular,
             bold,
@@ -106,6 +137,71 @@ impl Fonts {
     }
 }
 
+/// Walks the Linux font folders for the first file whose name matches one of
+/// `names`. Distros put fonts in different places, so the launcher does not
+/// depend on one hardcoded path.
+#[cfg(unix)]
+fn find_font(names: &[&str]) -> Option<Font> {
+    let mut roots: Vec<std::path::PathBuf> = vec![
+        "/usr/share/fonts".into(),
+        "/usr/local/share/fonts".into(),
+    ];
+    if let Some(home) = std::env::var_os("HOME") {
+        roots.push(std::path::PathBuf::from(home).join(".local/share/fonts"));
+    }
+    for root in roots {
+        if let Some(path) = find_font_file(&root, names, 4) {
+            if let Some(font) = load_system_font(&[path.to_string_lossy().as_ref()]) {
+                return Some(font);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn find_font_file(
+    dir: &std::path::Path,
+    names: &[&str],
+    depth: usize,
+) -> Option<std::path::PathBuf> {
+    if depth == 0 {
+        return None;
+    }
+    let mut subdirs: Vec<std::path::PathBuf> = Vec::new();
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            subdirs.push(path);
+            continue;
+        }
+        let Some(file) = path.file_name().map(|n| n.to_string_lossy().to_lowercase()) else {
+            continue;
+        };
+        if !(file.ends_with(".ttf") || file.ends_with(".otf")) {
+            continue;
+        }
+        let stem: String = file
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect();
+        if names.iter().any(|name| stem.contains(name)) {
+            return Some(path);
+        }
+    }
+    for dir in subdirs {
+        if let Some(found) = find_font_file(&dir, names, depth - 1) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+#[cfg(not(unix))]
+fn find_font(_names: &[&str]) -> Option<Font> {
+    None
+}
+
 fn load_system_font(paths: &[&str]) -> Option<Font> {
     for path in paths {
         if let Ok(bytes) = std::fs::read(path) {
@@ -120,6 +216,23 @@ fn load_system_font(paths: &[&str]) -> Option<Font> {
 
 /// Supersampled crisp text rendering (2x rasterization at 0.5x scale) to avoid blurry glyphs in macroquad.
 fn draw_crisp_text(text: &str, x: f32, y: f32, size: f32, color: Color, font: Option<&Font>) {
+    // The built-in macroquad font is a small bitmap atlas: supersampling it
+    // smears the glyphs, so it is drawn at its own size.
+    if font.is_none() {
+        draw_text_ex(
+            text,
+            x.round(),
+            y.round(),
+            TextParams {
+                font: None,
+                font_size: size.round() as u16,
+                font_scale: 1.0,
+                color,
+                ..Default::default()
+            },
+        );
+        return;
+    }
     let supersample = 2.0_f32;
     let font_size = (size * supersample).round().clamp(12.0, 128.0) as u16;
     draw_text_ex(
@@ -137,6 +250,9 @@ fn draw_crisp_text(text: &str, x: f32, y: f32, size: f32, color: Color, font: Op
 }
 
 fn measure_crisp_text(text: &str, size: f32, font: Option<&Font>) -> TextDimensions {
+    if font.is_none() {
+        return measure_text(text, None, size.round() as u16, 1.0);
+    }
     let supersample = 2.0_f32;
     let font_size = (size * supersample).round().clamp(12.0, 128.0) as u16;
     measure_text(text, font, font_size, 1.0 / supersample)

@@ -1,12 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod artwork;
+mod community;
+mod i18n;
 mod installer;
 mod mc_auth;
 mod mc_engine;
 mod mc_ping;
 mod model;
+mod news;
 mod pack_updater;
+mod paths;
+mod titlebar;
 mod selftest;
 mod theme;
 mod ui;
@@ -36,6 +41,9 @@ struct CliOptions {
     preview_devcode: bool,
     preview_feedback: bool,
     preview_patchnotes: bool,
+    preview_community: bool,
+    preview_settings: bool,
+    lang: Option<String>,
     install_only: bool,
     uninstall: bool,
     no_self_install: bool,
@@ -51,6 +59,9 @@ fn parse_cli() -> CliOptions {
     let mut preview_devcode = false;
     let mut preview_feedback = false;
     let mut preview_patchnotes = false;
+    let mut preview_community = false;
+    let mut preview_settings = false;
+    let mut lang: Option<String> = None;
     let mut install_only = false;
     let mut uninstall = false;
     let mut no_self_install = false;
@@ -88,6 +99,18 @@ fn parse_cli() -> CliOptions {
             "--preview-patchnotes" => {
                 preview_patchnotes = true;
             }
+            "--preview-community" => {
+                preview_community = true;
+            }
+            "--preview-settings" => {
+                preview_settings = true;
+            }
+            "--lang" => {
+                if let Some(val) = args.get(i + 1) {
+                    lang = Some(val.clone());
+                    i += 1;
+                }
+            }
             "--install" | "--install-only" => {
                 install_only = true;
             }
@@ -112,6 +135,9 @@ fn parse_cli() -> CliOptions {
         preview_devcode,
         preview_feedback,
         preview_patchnotes,
+        preview_community,
+        preview_settings,
+        lang,
         install_only,
         uninstall,
         no_self_install,
@@ -189,7 +215,7 @@ fn record_previous_foreground_window() {
 fn record_previous_foreground_window() {}
 
 #[cfg(windows)]
-fn find_miniquad_hwnd() -> windows_sys::Win32::Foundation::HWND {
+pub(crate) fn find_miniquad_hwnd() -> windows_sys::Win32::Foundation::HWND {
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -308,6 +334,19 @@ fn bring_window_to_front() {
 #[cfg(not(windows))]
 fn bring_window_to_front() {}
 
+/// Waits for the desktop compositor's next frame. Together with a swap interval of
+/// zero this paces the launcher without stalling inside SwapBuffers.
+#[cfg(windows)]
+fn wait_for_compositor() {
+    use windows_sys::Win32::Graphics::Dwm::DwmFlush;
+    unsafe {
+        DwmFlush();
+    }
+}
+
+#[cfg(not(windows))]
+fn wait_for_compositor() {}
+
 fn window_conf() -> Conf {
     let cli = parse_cli();
     if let Some(id) = &cli.dry_run_launch {
@@ -356,33 +395,194 @@ fn window_conf() -> Conf {
             medium: *include_bytes!("../assets/launcher-icon-32.rgba"),
             big: *include_bytes!("../assets/launcher-icon-64.rgba"),
         }),
+        platform: miniquad::conf::Platform {
+            // Swap without waiting for vblank and pace on the compositor instead.
+            // Waiting inside SwapBuffers lets the driver show the freshly cleared
+            // back buffer right after the next frame starts, which flashes the window.
+            swap_interval: Some(0),
+            ..Default::default()
+        },
         ..Default::default()
     }
 }
 
-#[macroquad::main(window_conf)]
-async fn main() {
+fn main() {
+    // `--linux-check` must work without a window, so it runs before macroquad starts.
+    if std::env::args().any(|arg| arg == "--linux-check") {
+        std::process::exit(run_linux_check());
+    }
+    #[cfg(target_os = "linux")]
+    if std::env::args().any(|arg| arg == "--install-linux") {
+        let exe = std::env::current_exe().unwrap_or_default();
+        match crate::installer::install_linux_launcher(&exe) {
+            Ok(path) => {
+                println!("Installed launcher: {}", path.display());
+                println!("Desktop entry: {}", crate::paths::desktop_file_on(
+                    crate::paths::Platform::Linux,
+                    &crate::paths::Env::from_process()
+                ).display());
+                std::process::exit(0);
+            }
+            Err(err) => {
+                eprintln!("Install failed: {}", err);
+                std::process::exit(1);
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if std::env::args().any(|arg| arg == "--uninstall-linux") {
+        match crate::installer::uninstall_linux_launcher() {
+            Ok(()) => {
+                println!("Removed the launcher, desktop entry and icon. Game files stay.");
+                std::process::exit(0);
+            }
+            Err(err) => {
+                eprintln!("Uninstall failed: {}", err);
+                std::process::exit(1);
+            }
+        }
+    }
+    macroquad::Window::from_config(window_conf(), app_main());
+}
+
+/// Reports the system, the folders the launcher uses and the libraries it needs.
+/// Exit code 0 means: this machine can run the launcher.
+fn run_linux_check() -> i32 {
+    let platform = crate::paths::Platform::current();
+    println!(
+        "TovieIT | Social Rejects Launcher {}",
+        crate::updater::CURRENT_VERSION
+    );
+    println!(
+        "system: {} / {} / {}",
+        platform.name(),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+
+    #[cfg(unix)]
+    if let Ok(release) = std::fs::read_to_string("/etc/os-release") {
+        for line in release.lines() {
+            if line.starts_with("PRETTY_NAME=") || line.starts_with("ID=") || line.starts_with("VERSION_ID=") || line.starts_with("ID_LIKE=") {
+                println!("{}", line.trim_matches('"'));
+            }
+        }
+    }
+    if let Ok(rustc) = std::process::Command::new("rustc").arg("--version").output() {
+        let text = String::from_utf8_lossy(&rustc.stdout).trim().to_string();
+        if !text.is_empty() {
+            println!("rustc: {}", text);
+        }
+    }
+
+    let data = crate::paths::data_dir();
+    let config = crate::paths::config_dir();
+    let cache = crate::paths::cache_dir();
+    let bin = crate::paths::bin_dir();
+    println!("data dir:   {}", data.display());
+    println!("config dir: {}", config.display());
+    println!("cache dir:  {}", cache.display());
+    println!("bin dir:    {}", bin.display());
+    println!(
+        "desktop file: {}",
+        crate::paths::desktop_file_on(platform, &crate::paths::Env::from_process()).display()
+    );
+
+    let mut ok = true;
+    for (name, dir) in [("data", &data), ("config", &config), ("cache", &cache)] {
+        let writable = std::fs::create_dir_all(dir).is_ok()
+            && std::fs::write(dir.join(".tovieit-write-test"), b"ok").is_ok();
+        let _ = std::fs::remove_file(dir.join(".tovieit-write-test"));
+        println!("{} dir writable: {}", name, writable);
+        ok &= writable;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let libs = [
+            "libGL.so.1",
+            "libX11.so.6",
+            "libXi.so.6",
+            "libxkbcommon.so.0",
+            "libasound.so.2",
+            "libdl.so.2",
+            "libpthread.so.0",
+        ];
+        let mut loaded: Vec<String> = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Ok(out) = std::process::Command::new("ldd").arg(&exe).output() {
+                loaded = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(|line| line.trim().to_string())
+                    .collect();
+            }
+        }
+        for lib in libs {
+            let found = loaded.iter().any(|line| line.contains(lib) && !line.contains("not found"))
+                || ["/usr/lib", "/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu"]
+                    .iter()
+                    .any(|dir| std::path::Path::new(dir).join(lib).exists());
+            println!("library {}: {}", lib, if found { "found" } else { "MISSING" });
+            ok &= found;
+        }
+        let opener = ["xdg-open", "gio"].iter().any(|cmd| {
+            std::process::Command::new("sh")
+                .args(["-c", &format!("command -v {}", cmd)])
+                .output()
+                .map(|out| out.status.success())
+                .unwrap_or(false)
+        });
+        println!("link opener (xdg-open or gio): {}", if opener { "found" } else { "MISSING" });
+        ok &= opener;
+        let graphics = std::env::var("DISPLAY").map(|d| !d.trim().is_empty()).unwrap_or(false)
+            || std::env::var("WAYLAND_DISPLAY")
+                .map(|d| !d.trim().is_empty())
+                .unwrap_or(false);
+        println!("graphics session (DISPLAY or WAYLAND_DISPLAY): {}", if graphics { "yes" } else { "no" });
+    }
+
+    println!("result: {}", if ok { "ok" } else { "missing something" });
+    if ok { 0 } else { 1 }
+}
+
+async fn app_main() {
     let cli = parse_cli();
     let automated = cli.screenshot_path.is_some() || cli.self_test_path.is_some();
     let fonts = Fonts::load();
     let assets = StillBellAssets::load();
     let mut app = LauncherApp::new(!automated);
+    // The saved setting decides the language; "system" follows Windows.
+    crate::i18n::set_language(&crate::i18n::resolve(&app.config.language));
+    app.refresh_language_texts();
+    if let Some(code) = &cli.lang {
+        crate::i18n::set_language(&crate::i18n::resolve(code));
+        app.config.language = code.clone();
+        app.refresh_language_texts();
+    }
     if cli.just_installed {
         app.push_toast(
-            "Installed to Programs & added to Windows Start Menu!",
+            crate::i18n::t("toast_installed_programs"),
             crate::theme::palette::ONLINE,
         );
     }
     if cli.preview_update {
         app.open_preview_update_modal();
     } else if cli.preview_devcode {
-        app.open_dev_code_modal(Some("Enter your Discord Dev Code to unlock StillBell Dev Builds & auto-whitelist on the VPS test server."));
+        app.open_dev_code_modal(Some(crate::i18n::t("devcode_modal_intro")));
     } else if cli.preview_feedback {
         app.open_feedback_modal();
     } else if cli.preview_patchnotes {
         app.open_patch_notes_modal(0);
+    } else if cli.preview_community {
+        app.open_community_tab();
+    } else if cli.preview_settings {
+        app.open_settings_tab();
     }
     let mut self_test = cli.self_test_path.as_ref().map(|_| SelfTestRunner::new(&app));
+    let mut title_bar = titlebar::TitleBar::new();
+    if titlebar::enabled() {
+        title_bar.load_icon();
+    }
 
     let mut frame_count: u32 = 0;
     let mut window_positioned = false;
@@ -400,6 +600,11 @@ async fn main() {
             } else {
                 bring_window_to_front();
             }
+            #[cfg(windows)]
+            if titlebar::enabled() {
+                // Replace the OS caption with our own bar once the window exists.
+                titlebar::install(find_miniquad_hwnd());
+            }
             window_positioned = true;
         }
 
@@ -407,7 +612,15 @@ async fn main() {
         let scripted = self_test.as_mut().map(|st| st.next_input());
 
         app.update_simulation(dt, scripted);
+        if titlebar::enabled() {
+            titlebar::apply_camera();
+        }
         app.draw(&fonts, &assets, !automated);
+        if titlebar::enabled() {
+            // The bar is drawn last, in screen space, so it stays on top.
+            set_default_camera();
+            title_bar.draw(&fonts);
+        }
 
         if let Some(st) = &mut self_test {
             st.observe(&app);
@@ -443,6 +656,7 @@ async fn main() {
             }
         }
 
+        wait_for_compositor();
         next_frame().await;
     }
 }

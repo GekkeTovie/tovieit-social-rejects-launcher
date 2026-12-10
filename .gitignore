@@ -1,5 +1,6 @@
 /target
 /shots
 /dist
+/out
 *.part
 *.bak

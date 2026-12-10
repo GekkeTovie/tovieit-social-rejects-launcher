@@ -377,11 +377,95 @@ fn delete_uninstall_registry() {
 #[cfg(not(windows))]
 fn delete_uninstall_registry() {}
 
+/// Icon that ships with the Linux desktop entry (256x256 PNG).
+#[cfg(any(target_os = "linux", test))]
+const LINUX_ICON_PNG: &[u8] = include_bytes!("../assets/launcher-icon-256.png");
+
+/// Copies the launcher to `~/.local/bin`, writes the desktop entry and the
+/// icon, so the app shows up in the menu without root rights.
+#[cfg(target_os = "linux")]
+pub fn install_linux_launcher(source_exe: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = crate::paths::Env::from_process();
+    let bin_dir = crate::paths::bin_dir_on(crate::paths::Platform::Linux, &env);
+    fs::create_dir_all(&bin_dir)
+        .map_err(|e| format!("Could not create {}: {}", bin_dir.display(), e))?;
+    let target = bin_dir.join(crate::paths::LINUX_BIN_NAME);
+    if !paths_equal_ci(source_exe, &target) {
+        fs::copy(source_exe, &target)
+            .map_err(|e| format!("Could not copy launcher to {}: {}", target.display(), e))?;
+    }
+    let mode = fs::metadata(&target)
+        .map(|m| m.permissions().mode())
+        .unwrap_or(0o644);
+    let _ = fs::set_permissions(&target, fs::Permissions::from_mode(mode | 0o755));
+
+    let icon_dir = crate::paths::data_dir_on(crate::paths::Platform::Linux, &env)
+        .parent()
+        .map(|share| {
+            share
+                .join("icons")
+                .join("hicolor")
+                .join("256x256")
+                .join("apps")
+        })
+        .unwrap_or_else(|| PathBuf::from("icons"));
+    let _ = fs::create_dir_all(&icon_dir);
+    let icon_path = icon_dir.join(format!("{}.png", crate::paths::LINUX_BIN_NAME));
+    let _ = fs::write(&icon_path, LINUX_ICON_PNG);
+
+    let desktop = crate::paths::desktop_file_on(crate::paths::Platform::Linux, &env);
+    if let Some(parent) = desktop.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Could not create {}: {}", parent.display(), e))?;
+    }
+    let entry = format!(
+        "[Desktop Entry]\nType=Application\nName={}\nComment=Launch and update StillBell, SocialRejectsSMP and Tonebox\nExec=\"{}\"\nIcon={}\nTerminal=false\nCategories=Game;Utility;\nStartupWMClass=TovieIT\n",
+        DISPLAY_NAME,
+        target.display(),
+        icon_path.display()
+    );
+    fs::write(&desktop, entry)
+        .map_err(|e| format!("Could not write {}: {}", desktop.display(), e))?;
+    Ok(target)
+}
+
+/// Removes the Linux binary, desktop entry and icon; game data stays.
+#[cfg(target_os = "linux")]
+pub fn uninstall_linux_launcher() -> Result<(), String> {
+    let env = crate::paths::Env::from_process();
+    let bin = crate::paths::bin_dir_on(crate::paths::Platform::Linux, &env)
+        .join(crate::paths::LINUX_BIN_NAME);
+    let desktop = crate::paths::desktop_file_on(crate::paths::Platform::Linux, &env);
+    let icon = crate::paths::data_dir_on(crate::paths::Platform::Linux, &env)
+        .parent()
+        .map(|share| {
+            share
+                .join("icons")
+                .join("hicolor")
+                .join("256x256")
+                .join("apps")
+                .join(format!("{}.png", crate::paths::LINUX_BIN_NAME))
+        });
+    for path in [Some(bin), Some(desktop), icon].into_iter().flatten() {
+        let _ = fs::remove_file(path);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn the_bundled_linux_icon_is_a_png() {
+        assert_eq!(&LINUX_ICON_PNG[..8], b"\x89PNG\r\n\x1a\n");
+        assert!(LINUX_ICON_PNG.len() > 2000);
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn install_paths_are_well_formed_and_windows_safe() {
         let exe = installed_exe_path();
         assert!(exe.to_string_lossy().ends_with("TovieITLauncher\\TovieIT-Social-Rejects-Launcher.exe"));

@@ -18,6 +18,7 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 fn main() {
     println!("cargo:rerun-if-changed=assets/launcher.ico");
     println!("cargo:rerun-if-changed=Cargo.toml");
+    write_language_list();
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
         || std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc")
@@ -81,6 +82,41 @@ fn main() {
     let path = out.join("launcher.res");
     std::fs::write(&path, res).unwrap();
     println!("cargo:rustc-link-arg-bins={}", path.display());
+}
+
+/// Collects `assets/i18n/*.json` into a list for `src/i18n.rs`.
+///
+/// One JSON file per language: adding a language is adding a file, nothing else.
+fn write_language_list() {
+    println!("cargo:rerun-if-changed=assets/i18n");
+
+    let mut files: Vec<PathBuf> = std::fs::read_dir("assets/i18n")
+        .map(|dir| {
+            dir.flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("json"))
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    // English first: it is the fallback that the other files fill in.
+    files.sort_by_key(|path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name != "en.json")
+            .unwrap_or(true)
+    });
+
+    let mut generated = String::from("pub const LANGUAGE_FILES: &[&str] = &[\n");
+    for path in &files {
+        println!("cargo:rerun-if-changed={}", path.display());
+        let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        generated.push_str(&format!("    include_str!(r\"{}\"),\n", abs.display()));
+    }
+    generated.push_str("];\n");
+
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    std::fs::write(out.join("i18n_languages.rs"), generated).unwrap();
 }
 
 fn res_entry(res: &mut Vec<u8>, kind: u16, name: u16, flags: u16, data: &[u8]) {

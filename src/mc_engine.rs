@@ -522,38 +522,23 @@ pub fn diagnose_crash(exit_code: i32, log_text: &str) -> CrashDiagnosis {
     }
 }
 
+/// Game files and runtime; `%LOCALAPPDATA%` on Windows, XDG data on Linux.
 pub fn standalone_root_dir() -> PathBuf {
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        if !local.trim().is_empty() {
-            return PathBuf::from(local).join("TovieITSocialRejectsLauncher");
-        }
-    }
-    if let Ok(home) = std::env::var("USERPROFILE") {
-        if !home.trim().is_empty() {
-            return PathBuf::from(home)
-                .join("AppData")
-                .join("Local")
-                .join("TovieITSocialRejectsLauncher");
-        }
-    }
-    PathBuf::from(r"C:\TovieIT\SocialRejectsLauncher")
+    crate::paths::data_dir()
 }
 
+/// Prism Launcher's own folder, per system.
 pub fn prism_root_dir() -> PathBuf {
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        if !appdata.trim().is_empty() {
-            return PathBuf::from(appdata).join("PrismLauncher");
-        }
+    crate::paths::prism_dir()
+}
+
+/// Name of the Java launcher on this system (`java.exe` on Windows).
+pub const fn java_bin_name() -> &'static str {
+    if cfg!(windows) {
+        "java.exe"
+    } else {
+        "java"
     }
-    if let Ok(home) = std::env::var("USERPROFILE") {
-        if !home.trim().is_empty() {
-            return PathBuf::from(home)
-                .join("AppData")
-                .join("Roaming")
-                .join("PrismLauncher");
-        }
-    }
-    PathBuf::from(r"C:\Users\Public\PrismLauncher")
 }
 
 pub fn prefer_console_java(path: &Path) -> PathBuf {
@@ -574,41 +559,41 @@ pub fn resolve_java25(profile: &MinecraftProfile) -> Option<PathBuf> {
         candidates.push(PathBuf::from(profile.java_path.trim()));
     }
     let standalone_java = standalone_root_dir().join("runtime").join("java-25");
-    candidates.push(standalone_java.join("bin").join("java.exe"));
+    candidates.push(standalone_java.join("bin").join(java_bin_name()));
     if let Ok(entries) = fs::read_dir(&standalone_java) {
         for entry in entries.flatten() {
             if entry.path().is_dir() {
-                candidates.push(entry.path().join("bin").join("java.exe"));
+                candidates.push(entry.path().join("bin").join(java_bin_name()));
             }
         }
     }
     if !profile.runtime_root.trim().is_empty() {
         let rt = PathBuf::from(profile.runtime_root.trim());
-        candidates.push(rt.join("java-25").join("bin").join("java.exe"));
+        candidates.push(rt.join("java-25").join("bin").join(java_bin_name()));
         candidates.push(
             rt.join("java")
                 .join("java-runtime-epsilon")
                 .join("bin")
-                .join("java.exe"),
+                .join(java_bin_name()),
         );
     }
     let prism_eps = prism_root_dir()
         .join("java")
         .join("java-runtime-epsilon")
         .join("bin")
-        .join("java.exe");
+        .join(java_bin_name());
     candidates.push(prism_eps);
 
     if let Ok(jh) = std::env::var("JAVA_HOME") {
         if !jh.trim().is_empty() {
-            candidates.push(PathBuf::from(jh).join("bin").join("java.exe"));
+            candidates.push(PathBuf::from(jh).join("bin").join(java_bin_name()));
         }
     }
     if let Ok(entries) = fs::read_dir(r"C:\Program Files\Eclipse Adoptium") {
         for entry in entries.flatten() {
             let p = entry.path();
             if p.is_dir() && p.file_name().and_then(|s| s.to_str()).unwrap_or("").contains("25") {
-                candidates.push(p.join("bin").join("java.exe"));
+                candidates.push(p.join("bin").join(java_bin_name()));
             }
         }
     }
@@ -649,7 +634,7 @@ pub fn default_stillbell_profile(discover_local: bool) -> MinecraftProfile {
 
     let (game_dir, runtime_root, java_path, standalone_migrated, min_ram, max_ram, jvm_args) =
         if discover_local && standalone_game.is_dir() && standalone_rt.join("libraries").is_dir() {
-            let java = standalone_rt.join("java-25").join("bin").join("java.exe");
+            let java = standalone_rt.join("java-25").join("bin").join(java_bin_name());
             (
                 standalone_game.to_string_lossy().to_string(),
                 standalone_rt.to_string_lossy().to_string(),
@@ -670,7 +655,7 @@ pub fn default_stillbell_profile(discover_local: bool) -> MinecraftProfile {
                     .join("java")
                     .join("java-runtime-epsilon")
                     .join("bin")
-                    .join("java.exe")
+                    .join(java_bin_name())
                     .to_string_lossy()
                     .to_string()
             });
@@ -731,7 +716,7 @@ pub fn default_socialrejects_profile(discover_local: bool) -> MinecraftProfile {
 
     let (game_dir, runtime_root, java_path, standalone_migrated, source_prism) =
         if discover_local && standalone_game.is_dir() && standalone_rt.join("libraries").is_dir() {
-            let java = standalone_rt.join("java-25").join("bin").join("java.exe");
+            let java = standalone_rt.join("java-25").join("bin").join(java_bin_name());
             (
                 standalone_game.to_string_lossy().to_string(),
                 standalone_rt.to_string_lossy().to_string(),
@@ -745,7 +730,7 @@ pub fn default_socialrejects_profile(discover_local: bool) -> MinecraftProfile {
                     .join("java")
                     .join("java-runtime-epsilon")
                     .join("bin")
-                    .join("java.exe");
+                    .join(java_bin_name());
                 (
                     prism
                         .join("instances")
@@ -759,7 +744,7 @@ pub fn default_socialrejects_profile(discover_local: bool) -> MinecraftProfile {
                     Some(name.to_string()),
                 )
             } else {
-                let java = standalone_rt.join("java-25").join("bin").join("java.exe");
+                let java = standalone_rt.join("java-25").join("bin").join(java_bin_name());
                 (
                     standalone_game.to_string_lossy().to_string(),
                     standalone_rt.to_string_lossy().to_string(),
@@ -773,7 +758,7 @@ pub fn default_socialrejects_profile(discover_local: bool) -> MinecraftProfile {
                 .join("java")
                 .join("java-runtime-epsilon")
                 .join("bin")
-                .join("java.exe");
+                .join(java_bin_name());
             (
                 prism
                     .join("instances")
@@ -973,7 +958,7 @@ pub fn discover_prism_instances() -> Vec<DiscoveredPrismInstance> {
                 .join("java")
                 .join("java-runtime-epsilon")
                 .join("bin")
-                .join("java.exe")
+                .join(java_bin_name())
                 .to_string_lossy()
                 .to_string()
         });
@@ -1804,7 +1789,20 @@ fn copy_file_preserving_check(src: &Path, dst: &Path) -> Result<(), String> {
     }
     fs::copy(src, dst)
         .map_err(|e| format!("Could not copy {} -> {}: {}", src.display(), dst.display(), e))?;
+    // Windows keeps the timestamp on copy, Unix does not. Without this the next
+    // sync would see every mirrored file as changed forever.
+    preserve_modified_time(src, dst);
     Ok(())
+}
+
+fn preserve_modified_time(src: &Path, dst: &Path) {
+    let Ok(modified) = fs::metadata(src).and_then(|meta| meta.modified()) else {
+        return;
+    };
+    let Ok(file) = fs::OpenOptions::new().write(true).open(dst) else {
+        return;
+    };
+    let _ = file.set_times(fs::FileTimes::new().set_modified(modified));
 }
 
 /// Mirror-syncs a directory (mods/, resourcepacks/, shaderpacks/, datapacks/):
@@ -2347,7 +2345,7 @@ fn run_standalone_migration(
     updated.runtime_root = dest_rt.to_string_lossy().to_string();
     updated.java_path = dest_java
         .join("bin")
-        .join("java.exe")
+        .join(java_bin_name())
         .to_string_lossy()
         .to_string();
     updated.standalone_migrated = true;
