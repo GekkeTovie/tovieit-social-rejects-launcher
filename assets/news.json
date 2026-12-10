@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "banners": [
+    {
+      "id": "sidetone",
+      "enabled": true,
+      "icon": "sidetone-logo.png",
+      "accent": "#7c6cf0",
+      "link": "https://github.com/Dolfijn004/Sidetone",
+      "title": {
+        "en": "Sidetone is now in the launcher",
+        "nl": "Sidetone staat nu in de launcher"
+      },
+      "text": {
+        "en": "Dolfijn004's audio mixer for Windows and Linux. Install it straight from the Community tab.",
+        "nl": "De audiomixer van Dolfijn004 voor Windows en Linux. Installeer hem direct via de Community-tab."
+      }
+    },
+    {
+      "id": "languages",
+      "enabled": true,
+      "accent": "#e6a96b",
+      "link": "https://github.com/GekkeTovie/tovieit-social-rejects-launcher",
+      "title": {
+        "en": "The launcher speaks Dutch",
+        "nl": "De launcher spreekt Nederlands"
+      },
+      "text": {
+        "en": "Pick English or Dutch in Settings, or let the launcher follow your Windows language.",
+        "nl": "Kies Engels of Nederlands in Instellingen, of laat de launcher je Windows-taal volgen."
+      }
+    },
+    {
+      "id": "stillbell-testhal",
+      "enabled": true,
+      "link": "https://tovie.it.com",
+      "accent": "#5ec27a",
+      "title": {
+        "en": "StillBell Dev Playtest 26.3 — combat, professions and the new Testhal world",
+        "nl": "StillBell Dev Playtest 26.3 — combat, ambachten en de nieuwe Testhal-wereld"
+      },
+      "text": {
+        "en": "Redeem your Discord playtester code and join the dev test server.",
+        "nl": "Wissel je Discord-playtestercode in en kom naar de dev-testserver."
+      }
+    }
+  ]
+}

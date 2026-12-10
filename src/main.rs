@@ -8,6 +8,7 @@ mod mc_auth;
 mod mc_engine;
 mod mc_ping;
 mod model;
+mod news;
 mod pack_updater;
 mod selftest;
 mod theme;

@@ -369,6 +369,11 @@ pub struct LauncherApp {
     pub pack_auto_check_timer: f32,
     pub notified_pack_versions: HashMap<String, String>,
 
+    // Library news strip: banners from assets/news.json
+    news_banners: Vec<crate::news::Banner>,
+    news_icons: HashMap<String, Texture2D>,
+    news_scroll: f32,
+
     // Community tab: partner projects from assets/community.json
     pub community: CommunityContent,
     pub community_releases: HashMap<String, CommunityRelease>,
@@ -498,6 +503,30 @@ impl LauncherApp {
             .map(|s| s.trim().is_empty())
             .unwrap_or(true);
 
+        // Library news strip: enabled banners plus any icon that sits on disk
+        let news_feed = crate::news::load();
+        let news_banners: Vec<crate::news::Banner> = news_feed
+            .visible()
+            .into_iter()
+            .cloned()
+            .collect();
+        let mut news_icons = HashMap::new();
+        for banner in &news_banners {
+            let Some(file) = banner.icon.as_deref() else {
+                continue;
+            };
+            if news_icons.contains_key(file) {
+                continue;
+            }
+            if let Some(path) = crate::news::icon_path(file) {
+                if let Ok(bytes) = std::fs::read(&path) {
+                    let tex = Texture2D::from_file_with_format(&bytes, Some(ImageFormat::Png));
+                    tex.set_filter(FilterMode::Linear);
+                    news_icons.insert(file.to_string(), tex);
+                }
+            }
+        }
+
         // Community tab: partner list plus any author logo that sits on disk
         let community = crate::community::load();
         let mut community_logos = HashMap::new();
@@ -576,6 +605,9 @@ impl LauncherApp {
             stillbell_needs_code,
             pack_auto_check_timer: 300.0,
             notified_pack_versions: HashMap::new(),
+            news_banners,
+            news_icons,
+            news_scroll: 0.0,
             community,
             community_releases: HashMap::new(),
             pending_community_check: None,
@@ -3142,6 +3174,190 @@ impl LauncherApp {
         }
     }
 
+    /// One-row news strip: banners scroll right to left, hover pauses them.
+    fn draw_news_strip(
+        &mut self,
+        fonts: &Fonts,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        mx: f32,
+        my: f32,
+        clicked: bool,
+    ) {
+        let lang = crate::i18n::current();
+        let hovered = point_in_rect(mx, my, x, y, w, h);
+        let view_label = t("news_view");
+        let title_size = 13.0f32;
+        let text_size = 11.5f32;
+        let icon_s = 26.0f32;
+        let title_max = 280.0f32;
+        let text_max = 330.0f32;
+
+        struct Block {
+            width: f32,
+            title: String,
+            text: String,
+            title_w: f32,
+            text_w: f32,
+            link: String,
+            accent: Color,
+            icon: Option<Texture2D>,
+            label_w: f32,
+        }
+
+        // Measured once per frame; the strings do not change between frames.
+        let mut blocks: Vec<Block> = Vec::with_capacity(self.news_banners.len());
+        for banner in &self.news_banners {
+            let title = truncate_text(fonts, banner.title(&lang), title_size, true, title_max);
+            let text = truncate_text(fonts, banner.text(&lang), text_size, false, text_max);
+            let title_w = fonts.measure(&title, title_size, true).width;
+            let text_w = fonts.measure(&text, text_size, false).width;
+            let label_w = fonts.measure(view_label, 11.5, true).width;
+            let icon = banner
+                .icon
+                .as_deref()
+                .and_then(|file| self.news_icons.get(file).cloned());
+            let mut width = 12.0;
+            if icon.is_some() {
+                width += icon_s + 10.0;
+            }
+            width += 12.0 + title_w + 10.0 + text_w + 12.0 + label_w + 22.0 + 18.0;
+            blocks.push(Block {
+                width,
+                title,
+                text,
+                title_w,
+                text_w,
+                link: banner.link.clone(),
+                accent: banner.accent_color().unwrap_or(palette::ACCENT),
+                icon,
+                label_w,
+            });
+        }
+        let total: f32 = blocks.iter().map(|block| block.width).sum();
+        if total <= 1.0 {
+            return;
+        }
+
+        draw_rounded_rect(x, y, w, h, 13.0, with_alpha(palette::SURFACE, 0.92));
+        draw_rounded_rect_lines(
+            x,
+            y,
+            w,
+            h,
+            13.0,
+            1.0,
+            if hovered { palette::LINE2 } else { palette::LINE },
+        );
+
+        if !hovered {
+            let dt = get_frame_time().clamp(0.0, 0.05);
+            self.news_scroll += dt * 26.0;
+        }
+        let mut offset = self.news_scroll % total;
+        if offset < 0.0 {
+            offset += total;
+        }
+
+        // Clip the moving row to the strip so nothing leaks out of the corners.
+        unsafe {
+            let mut gl = macroquad::window::get_internal_gl();
+            gl.flush();
+            gl.quad_gl
+                .scissor(Some((x as i32, y as i32, w as i32, h as i32)));
+        }
+
+        let mut hit: Option<usize> = None;
+        let mid_y = y + h * 0.5;
+        let mut base = -offset;
+        while base < w {
+            let mut bx = base;
+            for (i, block) in blocks.iter().enumerate() {
+                let left = x + bx;
+                let right = left + block.width;
+                if right > x - 2.0 && left < x + w + 2.0 {
+                    let mut cx = left + 12.0;
+                    if let Some(tex) = block.icon.as_ref() {
+                        draw_rounded_rect(
+                            cx,
+                            mid_y - icon_s * 0.5,
+                            icon_s,
+                            icon_s,
+                            8.0,
+                            palette::BG2,
+                        );
+                        draw_texture_ex(
+                            tex,
+                            cx + 2.0,
+                            mid_y - icon_s * 0.5 + 2.0,
+                            WHITE,
+                            DrawTextureParams {
+                                dest_size: Some(vec2(icon_s - 4.0, icon_s - 4.0)),
+                                ..Default::default()
+                            },
+                        );
+                        cx += icon_s + 10.0;
+                    }
+                    draw_rounded_rect(cx, mid_y - 3.0, 6.0, 6.0, 3.0, block.accent);
+                    cx += 12.0;
+                    fonts.draw(&block.title, cx, mid_y - 1.0, title_size, palette::TXT, true);
+                    cx += block.title_w + 10.0;
+                    fonts.draw(&block.text, cx, mid_y + 1.0, text_size, palette::MUTED, false);
+                    cx += block.text_w + 12.0;
+
+                    let chip_w = block.label_w + 22.0;
+                    let chip_h = 26.0;
+                    let chip_y = mid_y - chip_h * 0.5;
+                    let chip_hov = hovered && point_in_rect(mx, my, cx, chip_y, chip_w, chip_h);
+                    draw_rounded_rect(
+                        cx,
+                        chip_y,
+                        chip_w,
+                        chip_h,
+                        8.0,
+                        with_alpha(block.accent, if chip_hov { 0.42 } else { 0.20 }),
+                    );
+                    draw_rounded_rect_lines(
+                        cx,
+                        chip_y,
+                        chip_w,
+                        chip_h,
+                        8.0,
+                        1.0,
+                        with_alpha(block.accent, 0.68),
+                    );
+                    fonts.draw(
+                        view_label,
+                        cx + 11.0,
+                        mid_y + 4.0,
+                        11.5,
+                        palette::TXT,
+                        true,
+                    );
+                    if chip_hov {
+                        hit = Some(i);
+                    }
+                }
+                bx += block.width;
+            }
+            base += total;
+        }
+
+        unsafe {
+            let mut gl = macroquad::window::get_internal_gl();
+            gl.flush();
+            gl.quad_gl.scissor(None);
+        }
+
+        if clicked && hovered {
+            if let Some(i) = hit {
+                open_url(&blocks[i].link);
+            }
+        }
+    }
+
     fn draw_library_view(
         &mut self,
         fonts: &Fonts,
@@ -3166,12 +3382,24 @@ impl LauncherApp {
         let total_cards = visible.len() + 1;
         let rows = (total_cards + cols - 1) / cols;
         let hero_h = 204.0;
-        let total_content_h = 16.0 + hero_h + 50.0 + rows as f32 * (card_h + card_gap) + 14.0;
+        let news_h = if self.active_tab == NavTab::Library && !self.news_banners.is_empty() {
+            58.0
+        } else {
+            0.0
+        };
+        let news_gap = if news_h > 0.0 { 16.0 } else { 0.0 };
+        let total_content_h =
+            16.0 + news_h + news_gap + hero_h + 50.0 + rows as f32 * (card_h + card_gap) + 14.0;
         let max_scroll = (total_content_h - h).max(0.0);
         self.target_scroll_y = self.target_scroll_y.clamp(0.0, max_scroll);
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
 
         let mut cursor_y = y + 16.0 - self.scroll_y;
+
+        if news_h > 0.0 {
+            self.draw_news_strip(fonts, inner_x, cursor_y, inner_w, news_h, mx, my, clicked);
+            cursor_y += news_h + news_gap;
+        }
 
         if let Some(sel_idx) = selected_idx {
             self.draw_hero_card(

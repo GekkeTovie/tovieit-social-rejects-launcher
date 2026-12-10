@@ -37,6 +37,34 @@ How it works:
 
 ---
 
+## News Banner (Library Page)
+
+On top of the **Library** page a single strip scrolls slowly from right to left: an icon, a title, one line of text and a **View** button. Hovering the strip stops it so you can read and click; it starts again when the mouse leaves. At the end the row wraps and comes back in on the other side.
+
+All content lives in **`assets/news.json`**. One object is one banner:
+
+```json
+{
+  "id": "sidetone",
+  "enabled": true,
+  "icon": "sidetone-logo.png",
+  "accent": "#7c6cf0",
+  "link": "https://github.com/Dolfijn004/Sidetone",
+  "title": { "en": "Sidetone is now in the launcher", "nl": "Sidetone staat nu in de launcher" },
+  "text":  { "en": "Dolfijn004's audio mixer.", "nl": "De audiomixer van Dolfijn004." }
+}
+```
+
+- **Adding a banner**: add one object to `banners` and rebuild, or drop a new `assets/news.json` next to the exe (or in `%LOCALAPPDATA%\TovieITSocialRejectsLauncher\assets\`) for an installed launcher.
+- **Turning one off**: set `"enabled": false`. A banner without a link or without a title is skipped too.
+- **Languages**: `title` and `text` hold one text per language code. A code that is missing shows the English text, so a half-translated banner still works. No Rust change is needed for a new banner.
+- **Icon**: a PNG in `assets/news/` or `assets/community/`; `accent` is a `#rgb`, `#rrggbb` or `#rrggbbaa` colour used for the dot and the View button.
+- **Long texts** are cut with `…`: the title at 280 px, the text at 330 px.
+
+A test in `src/news.rs` fails the build when a banner has no title or text in English or Dutch, when two banners share an id, or when a link is not an `http(s)` URL.
+
+---
+
 ## Languages (English & Nederlands)
 
 The launcher UI comes in **English** and **Dutch**. Pick one in **Settings → Taal / Language**, with **System language** as the default: a Dutch Windows shows Dutch, every other or an unreadable system language shows English.
@@ -175,6 +203,8 @@ cargo build --release
 - `src/ui.rs`, `src/theme.rs`, `src/artwork.rs`, `src/model.rs` — `tovie.it.com` night-theme UI, GPU rounded primitives, embedded StillBell & Tonebox artwork, and persistent library state.
 - `src/community.rs`, `assets/community.json` — Community tab data (partner projects), OS detection, GitHub release lookup and per-platform install file picker with a releases-page fallback.
 - `src/i18n.rs`, `assets/i18n/*.json` — Language runtime (`t`, `tf`, `set_language`, `resolve`, `system_language`) and one JSON text file per language; `build.rs` lists them in `LANGUAGE_FILES`.
+- `src/news.rs`, `assets/news.json` — Library news strip: banners with a title and text per language, accent colour, icon and link; loads a file from disk when present.
+- `assets/community/sidetone-logo.png` — The official Sidetone app icon from Dolfijn004's repository, shown on the Community card and in the news strip.
 - `build.rs` — Zero-dependency PE resource generator embedding `assets/launcher.ico` (`16/32/48/64/256px`), version info, and PerMonitorV2 DPI manifest.
 
 ---
