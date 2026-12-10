@@ -348,6 +348,12 @@ fn wait_for_compositor() {
 fn wait_for_compositor() {}
 
 fn window_conf() -> Conf {
+    #[cfg(all(windows, feature = "stillbell-upgrade-fixture"))]
+    if let Some(result) = std::env::var_os("TOVIEIT_STILLBELL_FIXTURE_RESULT") {
+        std::process::exit(crate::ui::stillbell_upgrade_fixture::run_restarted(
+            &PathBuf::from(result),
+        ));
+    }
     let cli = parse_cli();
     if let Some(id) = &cli.dry_run_launch {
         let code = run_dry_run_launch(id);
