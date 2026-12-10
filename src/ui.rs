@@ -386,6 +386,9 @@ impl LauncherApp {
                 entries: default_entries(false),
             }
         };
+        // Pick the language before any text is built, so the first frame is already right.
+        crate::i18n::set_language(&crate::i18n::resolve(&state.config.language));
+
         let selected_id = state
             .entries
             .first()
