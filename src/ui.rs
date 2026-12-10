@@ -2692,8 +2692,10 @@ impl LauncherApp {
 
     pub fn draw(&mut self, fonts: &Fonts, assets: &StillBellAssets, interactive: bool) {
         let sw = screen_width();
-        let sh = screen_height();
-        let (mx, my) = mouse_position();
+        // `inset()` is the height of our own title bar: the scene starts below it.
+        let sh = screen_height() - crate::titlebar::inset();
+        let (mx, mut my) = mouse_position();
+        my -= crate::titlebar::inset();
         let overlay_open = self.has_any_overlay();
         let clicked = interactive && is_mouse_button_pressed(MouseButton::Left) && !overlay_open;
         let overlay_clicked = interactive && is_mouse_button_pressed(MouseButton::Left);
@@ -3262,11 +3264,13 @@ impl LauncherApp {
         }
 
         // Clip the moving row to the strip so nothing leaks out of the corners.
+        // The scissor is in window pixels, so the title bar offset is added here.
+        let clip_y = y + crate::titlebar::inset();
         unsafe {
             let mut gl = macroquad::window::get_internal_gl();
             gl.flush();
             gl.quad_gl
-                .scissor(Some((x as i32, y as i32, w as i32, h as i32)));
+                .scissor(Some((x as i32, clip_y as i32, w as i32, h as i32)));
         }
 
         let mut hit: Option<usize> = None;

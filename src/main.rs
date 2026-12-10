@@ -11,6 +11,7 @@ mod model;
 mod news;
 mod pack_updater;
 mod paths;
+mod titlebar;
 mod selftest;
 mod theme;
 mod ui;
@@ -214,7 +215,7 @@ fn record_previous_foreground_window() {
 fn record_previous_foreground_window() {}
 
 #[cfg(windows)]
-fn find_miniquad_hwnd() -> windows_sys::Win32::Foundation::HWND {
+pub(crate) fn find_miniquad_hwnd() -> windows_sys::Win32::Foundation::HWND {
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -578,6 +579,10 @@ async fn app_main() {
         app.open_settings_tab();
     }
     let mut self_test = cli.self_test_path.as_ref().map(|_| SelfTestRunner::new(&app));
+    let mut title_bar = titlebar::TitleBar::new();
+    if titlebar::enabled() {
+        title_bar.load_icon();
+    }
 
     let mut frame_count: u32 = 0;
     let mut window_positioned = false;
@@ -595,6 +600,11 @@ async fn app_main() {
             } else {
                 bring_window_to_front();
             }
+            #[cfg(windows)]
+            if titlebar::enabled() {
+                // Replace the OS caption with our own bar once the window exists.
+                titlebar::install(find_miniquad_hwnd());
+            }
             window_positioned = true;
         }
 
@@ -602,7 +612,15 @@ async fn app_main() {
         let scripted = self_test.as_mut().map(|st| st.next_input());
 
         app.update_simulation(dt, scripted);
+        if titlebar::enabled() {
+            titlebar::apply_camera();
+        }
         app.draw(&fonts, &assets, !automated);
+        if titlebar::enabled() {
+            // The bar is drawn last, in screen space, so it stays on top.
+            set_default_camera();
+            title_bar.draw(&fonts);
+        }
 
         if let Some(st) = &mut self_test {
             st.observe(&app);

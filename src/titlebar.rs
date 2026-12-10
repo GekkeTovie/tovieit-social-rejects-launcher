@@ -1,0 +1,461 @@
+//! Custom window title bar.
+//!
+//! On Windows the OS caption is removed and this bar is drawn instead: app name
+//! and icon on the left, minimize / maximize / close on the right. The bar has
+//! the same height and colours as the app's top bar.
+//!
+//! The app draws in a world where y=0 is the top of the bar. `set_camera` moves
+//! the whole scene down by `HEIGHT` so the bar has room, and `inset()` tells the
+//! UI how far the mouse is shifted.
+
+use macroquad::miniquad::{window::set_mouse_cursor, CursorIcon};
+use macroquad::prelude::*;
+
+use crate::theme::palette;
+
+/// Height of the bar in pixels; same as the app's top bar.
+pub const HEIGHT: f32 = 66.0;
+
+/// Space between the three buttons.
+const BTN_W: f32 = 46.0;
+const BTN_H: f32 = 30.0;
+const BTN_GAP: f32 = 6.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Button {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+pub struct TitleBar {
+    /// Hot (`true`) state per button, used for the orange/red hover.
+    hovered: Option<Button>,
+    /// Where the last press on the bar happened, for our own double click.
+    last_press: Option<(f64, f32, f32)>,
+    /// Press position waiting for a move; the drag starts only after a move, so
+    /// a double click never enters the system move loop.
+    armed: Option<(f32, f32)>,
+    icon: Option<Texture2D>,
+}
+
+impl Default for TitleBar {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TitleBar {
+    pub fn new() -> Self {
+        Self {
+            hovered: None,
+            last_press: None,
+            armed: None,
+            icon: None,
+        }
+    }
+
+    /// Loads the app icon once; a missing icon only hides the small square.
+    pub fn load_icon(&mut self) {
+        if self.icon.is_none() {
+            let bytes: &[u8] = include_bytes!("../assets/launcher-icon-256.png");
+            self.icon = Some(Texture2D::from_file_with_format(
+                bytes,
+                Some(ImageFormat::Png),
+            ));
+        }
+    }
+
+    /// Draws the bar and handles its mouse input. Call this first in the frame,
+    /// before the app draws itself, and only while `enabled()`.
+    pub fn draw(&mut self, fonts: &crate::theme::Fonts) {
+        let sw = screen_width();
+        let (mx, my) = mouse_position();
+
+        // Bar background, a touch darker than the app surface.
+        draw_rectangle(0.0, 0.0, sw, HEIGHT, palette::BG2);
+        draw_rectangle(0.0, HEIGHT - 1.0, sw, 1.0, palette::LINE);
+
+        // App icon and name, left.
+        let pad = 18.0;
+        let icon_s = 30.0;
+        if let Some(tex) = self.icon_png() {
+            draw_texture_ex(
+                tex,
+                pad,
+                (HEIGHT - icon_s) * 0.5,
+                WHITE,
+                DrawTextureParams {
+                    dest_size: Some(vec2(icon_s, icon_s)),
+                    ..Default::default()
+                },
+            );
+        } else {
+            draw_rounded(
+                pad,
+                (HEIGHT - icon_s) * 0.5,
+                icon_s,
+                icon_s,
+                9.0,
+                palette::ACCENT,
+            );
+        }
+        let name = "TovieIT | Social Rejects Launcher";
+        fonts.draw(
+            name,
+            pad + icon_s + 12.0,
+            HEIGHT * 0.5 + 5.0,
+            13.5,
+            palette::MUTED,
+            true,
+        );
+
+        // Buttons, right to left: close, maximize, minimize.
+        let right = sw - 14.0;
+        let y = (HEIGHT - BTN_H) * 0.5;
+        let close_x = right - BTN_W;
+        let max_x = close_x - BTN_GAP - BTN_W;
+        let min_x = max_x - BTN_GAP - BTN_W;
+
+        let maximized = is_maximized();
+        let over_close = point_in(mx, my, close_x, y, BTN_W, BTN_H);
+        let over_max = point_in(mx, my, max_x, y, BTN_W, BTN_H);
+        let over_min = point_in(mx, my, min_x, y, BTN_W, BTN_H);
+
+        self.hovered = if over_close {
+            Some(Button::Close)
+        } else if over_max {
+            Some(Button::Maximize)
+        } else if over_min {
+            Some(Button::Minimize)
+        } else {
+            None
+        };
+
+        let hover_bg = |b: Button| match b {
+            Button::Close => with_alpha(palette::DESTRUCTIVE, 0.92),
+            _ => with_alpha(palette::ACCENT, 0.26),
+        };
+        let glyph = |b: Button| {
+            if b == Button::Close && self.hovered == Some(b) {
+                WHITE
+            } else if self.hovered == Some(b) {
+                palette::ACCENT
+            } else {
+                palette::TXT
+            }
+        };
+
+        // Minimize: a short line.
+        button_bg(min_x, y, over_min, Button::Minimize, hover_bg);
+        let cy = y + BTN_H * 0.5;
+        let cx_min = min_x + BTN_W * 0.5;
+        draw_line(
+            cx_min - 7.0,
+            cy + 4.0,
+            cx_min + 7.0,
+            cy + 4.0,
+            1.8,
+            glyph(Button::Minimize),
+        );
+
+        // Maximize / restore: one square, or two overlapping squares.
+        button_bg(max_x, y, over_max, Button::Maximize, hover_bg);
+        let cx = max_x + BTN_W * 0.5;
+        let g = glyph(Button::Maximize);
+        if maximized {
+            draw_rect_lines(cx - 6.0, cy - 4.0, 10.0, 9.0, 1.7, g);
+            draw_rect_lines(cx - 3.0, cy - 7.0, 10.0, 9.0, 1.7, g);
+        } else {
+            draw_rect_lines(cx - 6.0, cy - 6.0, 12.0, 12.0, 1.7, g);
+        }
+
+        // Close: a cross.
+        button_bg(close_x, y, over_close, Button::Close, hover_bg);
+        let c_close = close_x + BTN_W * 0.5;
+        let gc = glyph(Button::Close);
+        draw_line(
+            c_close - 6.0,
+            cy - 6.0,
+            c_close + 6.0,
+            cy + 6.0,
+            1.8,
+            gc,
+        );
+        draw_line(
+            c_close - 6.0,
+            cy + 6.0,
+            c_close + 6.0,
+            cy - 6.0,
+            1.8,
+            gc,
+        );
+
+        // Cursor feedback: a hand over the buttons, the normal arrow elsewhere.
+        set_mouse_cursor(if self.hovered.is_some() {
+            CursorIcon::Pointer
+        } else {
+            CursorIcon::Default
+        });
+
+        // A press that turns into a move drags the window; a press without a
+        // move stays a click, so double click keeps working.
+        if let Some((ax, ay)) = self.armed {
+            if !is_mouse_button_down(MouseButton::Left) {
+                self.armed = None;
+            } else if (mx - ax).abs() > 3.0 || (my - ay).abs() > 3.0 {
+                self.armed = None;
+                start_drag();
+            }
+        }
+
+        if !is_mouse_button_pressed(MouseButton::Left) || my > HEIGHT {
+            return;
+        }
+
+        if over_min {
+            minimize();
+            return;
+        }
+        if over_max {
+            toggle_maximize();
+            return;
+        }
+        if over_close {
+            close_window();
+            return;
+        }
+
+        // Empty part of the bar: drag, or maximize on a double click.
+        let now = get_time();
+        let double = self
+            .last_press
+            .map(|(t, px, py)| now - t < 0.45 && (px - mx).abs() < 6.0 && (py - my).abs() < 6.0)
+            .unwrap_or(false);
+        self.last_press = Some((now, mx, my));
+        if double {
+            self.last_press = None;
+            self.armed = None;
+            toggle_maximize();
+        } else {
+            self.armed = Some((mx, my));
+        }
+    }
+
+    fn icon_png(&self) -> Option<&Texture2D> {
+        self.icon.as_ref()
+    }
+}
+
+fn button_bg(x: f32, y: f32, hot: bool, which: Button, hover_bg: impl Fn(Button) -> Color) {
+    if hot {
+        draw_rounded(x, y, BTN_W, BTN_H, 9.0, hover_bg(which));
+    }
+}
+
+fn point_in(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32) -> bool {
+    px >= x && px <= x + w && py >= y && py <= y + h
+}
+
+fn with_alpha(color: Color, alpha: f32) -> Color {
+    Color::new(color.r, color.g, color.b, alpha)
+}
+
+fn draw_rounded(x: f32, y: f32, w: f32, h: f32, r: f32, color: Color) {
+    let r = r.min(w * 0.5).min(h * 0.5);
+    draw_rectangle(x + r, y, w - r * 2.0, h, color);
+    draw_rectangle(x, y + r, r, h - r * 2.0, color);
+    draw_rectangle(x + w - r, y + r, r, h - r * 2.0, color);
+    draw_circle(x + r, y + r, r, color);
+    draw_circle(x + w - r, y + r, r, color);
+    draw_circle(x + r, y + h - r, r, color);
+    draw_circle(x + w - r, y + h - r, r, color);
+}
+
+fn draw_rect_lines(x: f32, y: f32, w: f32, h: f32, t: f32, color: Color) {
+    draw_rectangle(x, y, w, t, color);
+    draw_rectangle(x, y + h - t, w, t, color);
+    draw_rectangle(x, y, t, h, color);
+    draw_rectangle(x + w - t, y, t, h, color);
+}
+
+/// How far the app content is pushed down. Zero when the bar is not drawn.
+pub fn inset() -> f32 {
+    if enabled() {
+        HEIGHT
+    } else {
+        0.0
+    }
+}
+
+/// The bar only replaces the OS caption where we control the window chrome.
+pub fn enabled() -> bool {
+    cfg!(windows)
+}
+
+/// Camera that puts the app scene below the bar.
+///
+/// macroquad flips `zoom.y` for the screen (not for render targets), so the
+/// values here are the opposite sign of `Camera2D::from_display_rect`.
+pub fn apply_camera() {
+    let sw = screen_width();
+    let sh = screen_height();
+    let cam = Camera2D {
+        zoom: vec2(2.0 / sw, 2.0 / sh),
+        // World y = 0 lands on screen y = HEIGHT.
+        target: vec2(sw * 0.5, sh * 0.5 - HEIGHT),
+        ..Default::default()
+    };
+    set_camera(&cam);
+}
+
+/// Removes the OS caption so only our bar shows.
+#[cfg(windows)]
+pub fn install(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
+        WS_SYSMENU, WS_THICKFRAME,
+    };
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        // Drop the caption and the OS maximize box: this bar handles double
+        // click itself, so the system must not maximize on its own.
+        let new_style = (style & !(WS_CAPTION | WS_MAXIMIZEBOX))
+            | WS_POPUP
+            | WS_THICKFRAME
+            | WS_MINIMIZEBOX
+            | WS_SYSMENU;
+        SetWindowLongW(hwnd, GWL_STYLE, new_style as i32);
+        // Windows 11: round the window corners like the rest of the launcher.
+        // Older Windows ignores the attribute, so the call is best effort.
+        use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+        const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+        const DWMWCP_ROUND: i32 = 2;
+        let preference = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &preference as *const i32 as *const core::ffi::c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+        );
+    }
+}
+
+#[cfg(windows)]
+fn hwnd() -> windows_sys::Win32::Foundation::HWND {
+    crate::find_miniquad_hwnd()
+}
+
+#[cfg(windows)]
+fn start_drag() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, HTCAPTION, WM_NCLBUTTONDOWN};
+    let handle = hwnd();
+    if handle.is_null() {
+        return;
+    }
+    unsafe {
+        ReleaseCapture();
+        SendMessageW(handle, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+    }
+}
+
+#[cfg(not(windows))]
+fn start_drag() {}
+
+#[cfg(windows)]
+fn minimize() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_MINIMIZE};
+    let handle = hwnd();
+    if !handle.is_null() {
+        unsafe {
+            ShowWindow(handle, SW_MINIMIZE);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn minimize() {}
+
+#[cfg(windows)]
+fn toggle_maximize() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IsZoomed, ShowWindow, SW_MAXIMIZE, SW_RESTORE,
+    };
+    let handle = hwnd();
+    if handle.is_null() {
+        return;
+    }
+    unsafe {
+        if IsZoomed(handle) != 0 {
+            ShowWindow(handle, SW_RESTORE);
+        } else {
+            ShowWindow(handle, SW_MAXIMIZE);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn toggle_maximize() {}
+
+#[cfg(windows)]
+fn is_maximized() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsZoomed;
+    let handle = hwnd();
+    !handle.is_null() && unsafe { IsZoomed(handle) != 0 }
+}
+
+#[cfg(not(windows))]
+fn is_maximized() -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn close_window() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    let handle = hwnd();
+    if !handle.is_null() {
+        unsafe {
+            PostMessageW(handle, WM_CLOSE, 0, 0);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn close_window() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bar_matches_the_top_bar_height() {
+        // The app draws its own top bar at 66 px; the title bar uses the same.
+        assert_eq!(HEIGHT, 66.0);
+    }
+
+    #[test]
+    fn inset_follows_the_bar() {
+        assert_eq!(inset(), if enabled() { HEIGHT } else { 0.0 });
+    }
+
+    #[test]
+    fn hit_testing_is_inclusive_at_the_edges() {
+        assert!(point_in(10.0, 10.0, 10.0, 10.0, 20.0, 20.0));
+        assert!(point_in(30.0, 30.0, 10.0, 10.0, 20.0, 20.0));
+        assert!(!point_in(9.9, 10.0, 10.0, 10.0, 20.0, 20.0));
+    }
+}
