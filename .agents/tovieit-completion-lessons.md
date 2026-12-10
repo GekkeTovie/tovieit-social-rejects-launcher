@@ -27,3 +27,16 @@ window pixels, not world units, so add the scene offset to the clip rect.
 
 **Evidence:** `src/titlebar.rs`; screenshots `%TEMP%\titlebar-4.png` and `titlebar-final.png`;
 button test with posted Windows messages (minimize, maximize, restore, double click, close).
+
+## 2026-12-10 — Releasing 0.6.0 on the project's own GitHub
+
+**Trigger:** shipping a launcher release with Windows and Linux assets.
+
+**What to do next time:** push the tag first and let `release.yml` build and publish the Windows
+exe, then add the Linux files with `gh release upload` and set the title and notes with
+`gh release edit --notes-file`. A manual release made before the tag gets its body overwritten by
+the workflow. Also: `sed` on a Windows checkout of `Cargo.toml` keeps a trailing `\r`, so every
+script that reads the version needs `| tr -d '\r'` — a stray CR ended up in the asset file names.
+
+**Evidence:** release v0.6.0 (tag and merge commit `750f392`), fix commit `67ada5d`, and the
+downloaded assets match their `.sha256` files.
