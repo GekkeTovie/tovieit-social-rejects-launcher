@@ -16,6 +16,11 @@ fn default_github_repo() -> String {
     crate::updater::DEFAULT_GITHUB_REPO.to_string()
 }
 
+/// Default language setting: follow the operating system.
+fn default_language() -> String {
+    crate::i18n::SYSTEM_LANGUAGE.to_string()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EntryKind {
     Game,
@@ -26,9 +31,9 @@ pub enum EntryKind {
 impl EntryKind {
     pub fn label(self) -> &'static str {
         match self {
-            EntryKind::Game => "GAME",
-            EntryKind::App => "TOVIEIT APP",
-            EntryKind::Server => "SMP SERVER",
+            EntryKind::Game => crate::i18n::t("kind_game"),
+            EntryKind::App => crate::i18n::t("kind_app"),
+            EntryKind::Server => crate::i18n::t("kind_server"),
         }
     }
 }
@@ -133,41 +138,41 @@ impl LibraryEntry {
 
     pub fn primary_action_label(&self, is_running: bool) -> &'static str {
         match self.status(is_running) {
-            InstallStatus::Running => "Stop Game",
+            InstallStatus::Running => crate::i18n::t("action_stop_game"),
             InstallStatus::Updating => {
                 if !self.installed {
-                    "Installing..."
+                    crate::i18n::t("action_installing")
                 } else {
-                    "Updating..."
+                    crate::i18n::t("action_updating_now")
                 }
             }
-            InstallStatus::Launching => "Starting...",
+            InstallStatus::Launching => crate::i18n::t("action_starting"),
             InstallStatus::NotInstalled => {
                 if self.is_tonebox() {
-                    "Install Tonebox"
+                    crate::i18n::t("action_install_tonebox")
                 } else if self.is_minecraft() {
-                    "Install Pack"
+                    crate::i18n::t("action_install_pack")
                 } else {
-                    "Install"
+                    crate::i18n::t("action_install")
                 }
             }
             InstallStatus::UpdateAvailable => {
                 if self.is_tonebox() {
-                    "Update Tonebox"
+                    crate::i18n::t("action_update_tonebox")
                 } else {
-                    "Update Now"
+                    crate::i18n::t("action_update_now")
                 }
             }
             InstallStatus::Ready => match self.kind {
-                EntryKind::Game => "Play",
+                EntryKind::Game => crate::i18n::t("action_play"),
                 EntryKind::App => {
                     if self.is_tonebox() {
-                        "Launch Tonebox"
+                        crate::i18n::t("action_launch_tonebox")
                     } else {
-                        "Launch App"
+                        crate::i18n::t("action_launch_app")
                     }
                 }
-                EntryKind::Server => "Join Server",
+                EntryKind::Server => crate::i18n::t("action_join_server"),
             },
         }
     }
@@ -189,6 +194,9 @@ pub struct LauncherConfig {
     pub stillbell_dev_code: Option<String>,
     #[serde(default)]
     pub stillbell_tester_label: Option<String>,
+    /// "system" to follow the operating system, otherwise a language code such as "en" or "nl".
+    #[serde(default = "default_language")]
+    pub language: String,
 }
 
 impl Default for LauncherConfig {
@@ -203,6 +211,7 @@ impl Default for LauncherConfig {
             skipped_launcher_version: None,
             stillbell_dev_code: None,
             stillbell_tester_label: None,
+            language: default_language(),
         }
     }
 }
@@ -518,5 +527,28 @@ pub fn save_state(state: &SavedState) {
     }
     if let Ok(json) = serde_json::to_string_pretty(state) {
         let _ = std::fs::write(path, json);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn language_setting_survives_a_save_and_load() {
+        let mut config = LauncherConfig::default();
+        assert_eq!(config.language, "system");
+
+        config.language = "nl".to_string();
+        let json = serde_json::to_string(&config).unwrap();
+        let back: LauncherConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.language, "nl");
+
+        // A config written before the language setting existed still loads.
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        value.as_object_mut().unwrap().remove("language");
+        let older: LauncherConfig =
+            serde_json::from_str(&serde_json::to_string(&value).unwrap()).unwrap();
+        assert_eq!(older.language, "system");
     }
 }

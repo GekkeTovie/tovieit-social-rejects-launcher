@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod artwork;
+mod community;
+mod i18n;
 mod installer;
 mod mc_auth;
 mod mc_engine;
@@ -36,6 +38,9 @@ struct CliOptions {
     preview_devcode: bool,
     preview_feedback: bool,
     preview_patchnotes: bool,
+    preview_community: bool,
+    preview_settings: bool,
+    lang: Option<String>,
     install_only: bool,
     uninstall: bool,
     no_self_install: bool,
@@ -51,6 +56,9 @@ fn parse_cli() -> CliOptions {
     let mut preview_devcode = false;
     let mut preview_feedback = false;
     let mut preview_patchnotes = false;
+    let mut preview_community = false;
+    let mut preview_settings = false;
+    let mut lang: Option<String> = None;
     let mut install_only = false;
     let mut uninstall = false;
     let mut no_self_install = false;
@@ -88,6 +96,18 @@ fn parse_cli() -> CliOptions {
             "--preview-patchnotes" => {
                 preview_patchnotes = true;
             }
+            "--preview-community" => {
+                preview_community = true;
+            }
+            "--preview-settings" => {
+                preview_settings = true;
+            }
+            "--lang" => {
+                if let Some(val) = args.get(i + 1) {
+                    lang = Some(val.clone());
+                    i += 1;
+                }
+            }
             "--install" | "--install-only" => {
                 install_only = true;
             }
@@ -112,6 +132,9 @@ fn parse_cli() -> CliOptions {
         preview_devcode,
         preview_feedback,
         preview_patchnotes,
+        preview_community,
+        preview_settings,
+        lang,
         install_only,
         uninstall,
         no_self_install,
@@ -367,20 +390,32 @@ async fn main() {
     let fonts = Fonts::load();
     let assets = StillBellAssets::load();
     let mut app = LauncherApp::new(!automated);
+    // The saved setting decides the language; "system" follows Windows.
+    crate::i18n::set_language(&crate::i18n::resolve(&app.config.language));
+    app.refresh_language_texts();
+    if let Some(code) = &cli.lang {
+        crate::i18n::set_language(&crate::i18n::resolve(code));
+        app.config.language = code.clone();
+        app.refresh_language_texts();
+    }
     if cli.just_installed {
         app.push_toast(
-            "Installed to Programs & added to Windows Start Menu!",
+            crate::i18n::t("toast_installed_programs"),
             crate::theme::palette::ONLINE,
         );
     }
     if cli.preview_update {
         app.open_preview_update_modal();
     } else if cli.preview_devcode {
-        app.open_dev_code_modal(Some("Enter your Discord Dev Code to unlock StillBell Dev Builds & auto-whitelist on the VPS test server."));
+        app.open_dev_code_modal(Some(crate::i18n::t("devcode_modal_intro")));
     } else if cli.preview_feedback {
         app.open_feedback_modal();
     } else if cli.preview_patchnotes {
         app.open_patch_notes_modal(0);
+    } else if cli.preview_community {
+        app.open_community_tab();
+    } else if cli.preview_settings {
+        app.open_settings_tab();
     }
     let mut self_test = cli.self_test_path.as_ref().map(|_| SelfTestRunner::new(&app));
 

@@ -1,6 +1,15 @@
 use crate::artwork::{
     draw_brand_mark, draw_entry_artwork, draw_stillbell_emblem, draw_texture_cover, StillBellAssets,
 };
+use crate::community::{
+    host_os, logo_path, CommunityContent, CommunityDownload, CommunityRelease,
+};
+use crate::i18n::{t, tf};
+
+/// Brand names: shown exactly like this in every language.
+const BRAND: &str = "TovieIT";
+const BRAND_SOCIAL: &str = "Social Rejects";
+const BRAND_SEP: &str = " | ";
 use crate::mc_auth::{
     create_offline_account, demo_placeholder_account, import_prism_account, load_or_import_account,
     refresh_microsoft_session, resolve_client_id, save_account, start_device_code_login, AuthMode,
@@ -47,28 +56,31 @@ pub enum NavTab {
     Games,
     Apps,
     Servers,
+    Community,
     Updates,
     Settings,
 }
 
 impl NavTab {
-    pub const ALL: [NavTab; 6] = [
+    pub const ALL: [NavTab; 7] = [
         NavTab::Library,
         NavTab::Games,
         NavTab::Apps,
         NavTab::Servers,
+        NavTab::Community,
         NavTab::Updates,
         NavTab::Settings,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            NavTab::Library => "Library",
-            NavTab::Games => "Games",
-            NavTab::Apps => "TovieIT Apps",
-            NavTab::Servers => "Servers",
-            NavTab::Updates => "Updates",
-            NavTab::Settings => "Settings",
+            NavTab::Library => t("nav_library"),
+            NavTab::Games => t("nav_games"),
+            NavTab::Apps => t("nav_apps"),
+            NavTab::Servers => t("nav_servers"),
+            NavTab::Community => t("nav_community"),
+            NavTab::Updates => t("nav_updates"),
+            NavTab::Settings => t("nav_settings"),
         }
     }
 }
@@ -219,11 +231,11 @@ impl FeedbackCategory {
 
     pub fn label(self) -> &'static str {
         match self {
-            FeedbackCategory::Combat => "Combat",
-            FeedbackCategory::Professions => "Professions",
+            FeedbackCategory::Combat => t("category_combat"),
+            FeedbackCategory::Professions => t("category_professions"),
             FeedbackCategory::Bug => "Bug / Crash",
-            FeedbackCategory::Visual => "Visual",
-            FeedbackCategory::Balance => "Balance",
+            FeedbackCategory::Visual => t("category_visual"),
+            FeedbackCategory::Balance => t("category_balance"),
         }
     }
 
@@ -356,6 +368,12 @@ pub struct LauncherApp {
     pub stillbell_needs_code: bool,
     pub pack_auto_check_timer: f32,
     pub notified_pack_versions: HashMap<String, String>,
+
+    // Community tab: partner projects from assets/community.json
+    pub community: CommunityContent,
+    pub community_releases: HashMap<String, CommunityRelease>,
+    pub pending_community_check: Option<Arc<Mutex<Option<HashMap<String, CommunityRelease>>>>>,
+    pub community_logos: HashMap<String, Texture2D>,
 }
 
 impl LauncherApp {
@@ -433,10 +451,10 @@ impl LauncherApp {
                     include_pre,
                     false,
                 )),
-                "Checking GitHub for launcher updates...".to_string(),
+                t("update_status_checking_updates").to_string(),
             )
         } else {
-            (None, format!("Launcher v{} • GitHub updater ready", CURRENT_VERSION))
+            (None, t("sidebar_ready").replace("{}", CURRENT_VERSION))
         };
 
         // Automatically check VPS modpack manifests (StillBell + SocialRejectsSMP) and Tonebox GitHub Releases
@@ -477,7 +495,20 @@ impl LauncherApp {
             .map(|s| s.trim().is_empty())
             .unwrap_or(true);
 
-        Self {
+        // Community tab: partner list plus any author logo that sits on disk
+        let community = crate::community::load();
+        let mut community_logos = HashMap::new();
+        for project in &community.projects {
+            if let Some(path) = logo_path(project) {
+                if let Ok(bytes) = std::fs::read(&path) {
+                    let tex = Texture2D::from_file_with_format(&bytes, Some(ImageFormat::Png));
+                    tex.set_filter(FilterMode::Linear);
+                    community_logos.insert(project.id.clone(), tex);
+                }
+            }
+        }
+
+        let mut app = Self {
             entries: state.entries,
             config: state.config,
             active_tab: NavTab::Library,
@@ -542,7 +573,56 @@ impl LauncherApp {
             stillbell_needs_code,
             pack_auto_check_timer: 300.0,
             notified_pack_versions: HashMap::new(),
+            community,
+            community_releases: HashMap::new(),
+            pending_community_check: None,
+            community_logos,
+        };
+        app.ensure_community_check();
+        app
+    }
+
+    /// Starts one background GitHub lookup for the partner projects, once per run.
+    fn ensure_community_check(&mut self) {
+        if self.pending_community_check.is_some() || !self.community_releases.is_empty() {
+            return;
         }
+        let projects: Vec<crate::community::PartnerProject> = self
+            .community
+            .projects
+            .iter()
+            .filter(|p| {
+                p.release_api
+                    .as_deref()
+                    .map(|u| !u.trim().is_empty())
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
+        if !projects.is_empty() {
+            self.pending_community_check = Some(crate::community::spawn_release_checks(projects));
+        }
+    }
+
+    /// Rebuilds texts that were turned into a string before the language was known.
+    pub fn refresh_language_texts(&mut self) {
+        if self.pending_update_check.is_none() && self.available_release.is_none() {
+            self.launcher_update_status = tf("sidebar_ready", &[&(CURRENT_VERSION)]);
+        }
+    }
+
+    pub fn open_settings_tab(&mut self) {
+        self.active_tab = NavTab::Settings;
+        // Scroll to the language card so it is visible without a click.
+        self.target_scroll_y = 150.0;
+        self.scroll_y = 150.0;
+    }
+
+    pub fn open_community_tab(&mut self) {
+        self.active_tab = NavTab::Community;
+        self.target_scroll_y = 0.0;
+        self.scroll_y = 0.0;
+        self.ensure_community_check();
     }
 
     pub fn has_any_overlay(&self) -> bool {
@@ -633,21 +713,21 @@ impl LauncherApp {
         };
         if code.len() < 6 {
             if let Some(m) = &mut self.dev_code_modal {
-                m.status_message = Some("Enter your full StillBell Dev Code (e.g. STILLBELL-XXXX-XXXX).".into());
+                m.status_message = Some(t("devcode_enter_hint").into());
                 m.status_is_error = true;
             }
             return;
         }
         if !self.persist_changes {
             if let Some(m) = &mut self.dev_code_modal {
-                m.status_message = Some("Preview mode: Dev Code verified!".into());
+                m.status_message = Some(t("devcode_preview_ok").into());
                 m.status_is_error = false;
             }
             return;
         }
         if let Some(m) = &mut self.dev_code_modal {
             m.verifying = true;
-            m.status_message = Some("Verifying Dev Code & auto-whitelisting on VPS test server...".into());
+            m.status_message = Some(t("devcode_verifying").into());
             m.status_is_error = false;
         }
         let mc_name = if self.account.mode == AuthMode::Microsoft
@@ -677,28 +757,28 @@ impl LauncherApp {
             .unwrap_or_default();
         if dev_code.trim().is_empty() && self.persist_changes {
             if let Some(m) = &mut self.feedback_modal {
-                m.status_message = Some("Redeem a StillBell Dev Code first to submit GitHub feedback.".into());
+                m.status_message = Some(t("feedback_need_code_toast").into());
                 m.status_is_error = true;
             }
             return;
         }
         if fm.title.trim().len() < 4 {
             if let Some(m) = &mut self.feedback_modal {
-                m.status_message = Some("Add a short title (at least 4 characters).".into());
+                m.status_message = Some(t("error_title_short").into());
                 m.status_is_error = true;
             }
             return;
         }
         if fm.description.trim().len() < 10 {
             if let Some(m) = &mut self.feedback_modal {
-                m.status_message = Some("Describe what happened (at least 10 characters).".into());
+                m.status_message = Some(t("error_details_short").into());
                 m.status_is_error = true;
             }
             return;
         }
         if !self.persist_changes {
             self.feedback_modal = None;
-            self.push_toast("Preview mode: Feedback would open an Issue on GekkeTovie/stillbell", palette::ONLINE);
+            self.push_toast(t("toast_preview_feedback"), palette::ONLINE);
             return;
         }
         let sb = self.entries.iter().find(|e| e.is_stillbell());
@@ -749,8 +829,7 @@ impl LauncherApp {
         let repo = self.config.github_repo.trim().to_string();
         if repo.is_empty() {
             if manual {
-                self.push_toast(
-                    "Set a GitHub repository in Settings first (owner/repo)",
+                self.push_toast(t("error_set_repo"),
                     palette::ACCENT3,
                 );
             }
@@ -763,7 +842,7 @@ impl LauncherApp {
             }
         }
         let include_pre = self.config.release_channel.eq_ignore_ascii_case("Beta");
-        self.launcher_update_status = "Checking GitHub Releases...".to_string();
+        self.launcher_update_status = t("update_status_checking").to_string();
         self.pending_update_check = Some(spawn_github_release_check(
             self.config.github_repo.clone(),
             include_pre,
@@ -826,6 +905,7 @@ impl LauncherApp {
                     NavTab::Apps => e.kind == EntryKind::App,
                     NavTab::Servers => e.kind == EntryKind::Server,
                     NavTab::Updates => true,
+                    NavTab::Community => false,
                     NavTab::Settings => false,
                 };
                 let filter_ok = match self.filter {
@@ -916,7 +996,7 @@ impl LauncherApp {
         });
         self.pending_refresh = Some(slot);
         self.pending_launch_after_refresh = launch_idx_after;
-        self.push_toast("Refreshing Microsoft Minecraft session...", palette::ACCENT3);
+        self.push_toast(t("toast_refreshing_session"), palette::ACCENT3);
     }
 
     pub fn trigger_prism_sync(
@@ -937,7 +1017,7 @@ impl LauncherApp {
         if mc.source_prism_instance.is_none() {
             if !silent_if_unchanged {
                 self.push_toast(
-                    format!("{} is not linked to a Prism profile", entry.name),
+                    tf("toast_not_prism_linked", &[&(entry.name)]),
                     palette::MUTED,
                 );
             }
@@ -949,12 +1029,12 @@ impl LauncherApp {
         self.sync_silent_if_unchanged = silent_if_unchanged;
         if launch_after {
             self.push_toast(
-                format!("Installing Prism update into {} before launch...", entry.name),
+                tf("toast_prism_install_first", &[&(entry.name)]),
                 palette::ACCENT3,
             );
         } else if !silent_if_unchanged {
             self.push_toast(
-                format!("Syncing {} with PrismLauncher profile...", entry.name),
+                tf("toast_syncing_prism", &[&(entry.name)]),
                 palette::ACCENT3,
             );
         }
@@ -1000,7 +1080,7 @@ impl LauncherApp {
         // If this entry is currently running, primary button stops it cleanly
         if self.is_entry_running(&entry_snapshot.id) {
             if self.runner.stop_game() {
-                self.push_toast(format!("Stopped {}", entry_snapshot.name), palette::ACCENT);
+                self.push_toast(tf("toast_stopped", &[&(entry_snapshot.name)]), palette::ACCENT);
             }
             return;
         }
@@ -1015,24 +1095,24 @@ impl LauncherApp {
                 if let Some(entry) = self.entries.get_mut(idx) {
                     entry.updating = true;
                     entry.update_progress = 0.05;
-                    entry.update_phase = "Running Tonebox Setup...".into();
+                    entry.update_phase = t("phase_running_tonebox").into();
                 }
-                self.push_toast("Updating Tonebox via Tonebox Setup...", palette::ACCENT3);
+                self.push_toast(t("toast_updating_tonebox"), palette::ACCENT3);
                 return;
             }
             if self.active_tonebox_job.is_some() {
-                self.push_toast("Tonebox Setup is already running...", palette::ACCENT3);
+                self.push_toast(t("toast_tonebox_running"), palette::ACCENT3);
                 return;
             }
             if let Some((rel, sha_url)) = self.tonebox_release.clone() {
                 if let Some(entry) = self.entries.get_mut(idx) {
                     entry.updating = true;
                     entry.update_progress = 0.02;
-                    entry.update_phase = format!("Downloading Tonebox Setup v{}...", rel.version);
+                    entry.update_phase = tf("phase_downloading_tonebox", &[&(rel.version)]);
                 }
                 self.active_tonebox_job = Some(spawn_tonebox_installer_job(rel.clone(), sha_url));
                 self.push_toast(
-                    format!("Downloading Tonebox Setup v{} (installer will open)...", rel.version),
+                    tf("toast_downloading_tonebox", &[&(rel.version)]),
                     palette::ACCENT3,
                 );
             } else {
@@ -1041,8 +1121,7 @@ impl LauncherApp {
                     .clone()
                     .unwrap_or_else(|| TONEBOX_GITHUB_REPO.to_string());
                 self.pending_tonebox_check = Some(spawn_tonebox_check(repo));
-                self.push_toast(
-                    "Fetching latest Tonebox installer from GitHub — click again in a moment!",
+                self.push_toast(t("toast_fetching_tonebox"),
                     palette::ACCENT3,
                 );
             }
@@ -1057,17 +1136,17 @@ impl LauncherApp {
                 if let Some(entry) = self.entries.get_mut(idx) {
                     entry.updating = true;
                     entry.update_progress = 0.05;
-                    entry.update_phase = "Syncing pack...".into();
+                    entry.update_phase = t("phase_syncing_pack").into();
                 }
                 return;
             }
             if self.active_pack_sync.is_some() {
-                self.push_toast("Another pack install/update is already in progress...", palette::ACCENT3);
+                self.push_toast(t("toast_pack_busy"), palette::ACCENT3);
                 return;
             }
             if entry_snapshot.is_stillbell() && !self.stillbell_has_dev_code() {
                 self.open_dev_code_modal(Some(
-                    "StillBell Dev Builds require a Discord Playtester Code. Enter your code below to unlock downloads & auto-whitelist on the test server.",
+                    t("devcode_modal_intro"),
                 ));
                 return;
             }
@@ -1086,7 +1165,8 @@ impl LauncherApp {
                 if let Some(entry) = self.entries.get_mut(idx) {
                     entry.updating = true;
                     entry.update_progress = 0.02;
-                    entry.update_phase = format!("Preparing {} v{}...", entry.name, manifest.version);
+                    entry.update_phase =
+                        tf("phase_preparing", &[&(entry.name), &(manifest.version)]);
                 }
                 let dev_code = if entry_snapshot.is_stillbell() {
                     self.config.stillbell_dev_code.clone()
@@ -1102,10 +1182,7 @@ impl LauncherApp {
                 );
                 self.active_pack_sync = Some(handle);
                 self.push_toast(
-                    format!(
-                        "Syncing {} v{} from tovie.it.com...",
-                        entry_snapshot.name, manifest.version
-                    ),
+                    tf("toast_syncing_pack", &[&(entry_snapshot.name), &(manifest.version)]),
                     palette::ACCENT3,
                 );
             } else if let Some(url) = entry_snapshot.pack_manifest_url.clone() {
@@ -1125,7 +1202,7 @@ impl LauncherApp {
                     dev_code,
                 ));
                 self.push_toast(
-                    format!("Checking {} manifest on tovie.it.com...", entry_snapshot.name),
+                    tf("toast_checking_pack", &[&(entry_snapshot.name)]),
                     palette::ACCENT3,
                 );
             }
@@ -1140,7 +1217,7 @@ impl LauncherApp {
                 let name = entry.name.clone();
                 let target_ver = entry.latest_version.clone();
                 self.push_toast(
-                    format!("Updating {} to v{}...", name, target_ver),
+                    tf("toast_updating_to", &[&(name), &(target_ver)]),
                     palette::ACCENT3,
                 );
             }
@@ -1160,11 +1237,7 @@ impl LauncherApp {
             if !self.persist_changes {
                 // Automated --screenshot / --self-test: never spawn real Minecraft
                 self.push_toast(
-                    format!(
-                        "Verified direct {} launch for {}",
-                        mc_profile.loader.short_badge(),
-                        entry_snapshot.name
-                    ),
+                    tf("toast_verified_launch", &[&(mc_profile.loader.short_badge()), &(entry_snapshot.name)]),
                     palette::ONLINE,
                 );
                 return;
@@ -1209,12 +1282,12 @@ impl LauncherApp {
             let trimmed = target.trim();
             if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
                 open_url(trimmed);
-                self.push_toast(format!("Opened {} in browser", name), palette::ONLINE);
+                self.push_toast(tf("toast_opened_browser", &[&(name)]), palette::ONLINE);
             } else {
                 match Command::new(trimmed).spawn() {
-                    Ok(_) => self.push_toast(format!("Launched {}", name), palette::ONLINE),
+                    Ok(_) => self.push_toast(tf("toast_launched", &[&(name)]), palette::ONLINE),
                     Err(_) => self.push_toast(
-                        format!("Could not start path for {} — check Configure", name),
+                        tf("toast_could_not_start", &[&(name)]),
                         palette::DESTRUCTIVE,
                     ),
                 }
@@ -1225,15 +1298,15 @@ impl LauncherApp {
                     copy_to_clipboard(&addr);
                 }
                 self.push_toast(
-                    format!("Server address copied: {} — ready to join!", addr),
+                    tf("toast_server_copied", &[&(addr)]),
                     palette::ONLINE,
                 );
             } else {
-                self.push_toast(format!("Connecting to {}...", name), palette::ONLINE);
+                self.push_toast(tf("toast_connecting", &[&(name)]), palette::ONLINE);
             }
         } else {
             self.push_toast(
-                format!("Launching {} (set local .exe via Configure)", name),
+                tf("toast_launching_local", &[&(name)]),
                 palette::ONLINE,
             );
         }
@@ -1265,22 +1338,19 @@ impl LauncherApp {
             Ok(pid) => {
                 self.last_exit_seen = None;
                 self.push_toast(
-                    format!(
-                        "Launched {} directly with Java 25 (PID {})",
-                        entry.name, pid
-                    ),
+                    tf("toast_launched_java", &[&(entry.name), &(pid)]),
                     palette::ONLINE,
                 );
             }
             Err(err) => {
-                self.push_toast(format!("Launch failed: {}", err), palette::DESTRUCTIVE);
+                self.push_toast(tf("error_launch_failed", &[&(err)]), palette::DESTRUCTIVE);
             }
         }
     }
 
     pub fn trigger_standalone_migration(&mut self, idx: usize) {
         if self.active_migration.is_some() {
-            self.push_toast("Migration is already running...", palette::ACCENT3);
+            self.push_toast(t("toast_migration_running"), palette::ACCENT3);
             return;
         }
         let Some(entry) = self.entries.get(idx) else {
@@ -1306,7 +1376,7 @@ impl LauncherApp {
         let handle = start_standalone_migration(entry.id.clone(), folder_name, mc.clone());
         self.active_migration = Some(handle);
         self.push_toast(
-            format!("Copying {} & Java 25 into standalone folder...", entry.name),
+            tf("toast_copying_runtime", &[&(entry.name)]),
             palette::ACCENT3,
         );
     }
@@ -1322,7 +1392,7 @@ impl LauncherApp {
         );
         if self.entries.iter().any(|e| e.id == id) {
             self.push_toast(
-                format!("{} is already in your library", inst.display_name),
+                tf("toast_already_in_library", &[&(inst.display_name)]),
                 palette::ACCENT,
             );
             return;
@@ -1330,15 +1400,8 @@ impl LauncherApp {
         let new_entry = LibraryEntry {
             id: id.clone(),
             name: inst.display_name.clone(),
-            subtitle: format!(
-                "MC {} • {}",
-                inst.profile.mc_version,
-                inst.profile.loader.display_name()
-            ),
-            description: format!(
-                "Imported from PrismLauncher ({} active mods). Launches directly with Java without PrismLauncher.",
-                inst.active_mods
-            ),
+            subtitle: tf("card_mc_loader", &[&(inst.profile.mc_version), &(inst.profile.loader.display_name())]),
+            description: tf("toast_imported_prism_mods", &[&(inst.active_mods)]),
             kind: EntryKind::Game,
             artwork: ArtworkTheme::Custom,
             version: inst.profile.mc_version.clone(),
@@ -1347,7 +1410,7 @@ impl LauncherApp {
             server_address: None,
             players_online: None,
             max_players: None,
-            changelog: format!("Imported profile '{}'.", inst.folder_name),
+            changelog: tf("toast_imported_profile", &[&(inst.folder_name)]),
             last_played: "Imported".into(),
             pinned: false,
             installed: true,
@@ -1366,7 +1429,7 @@ impl LauncherApp {
         self.selected_id = id;
         self.save();
         self.push_toast(
-            format!("Imported {} into your library!", inst.display_name),
+            tf("toast_imported", &[&(inst.display_name)]),
             palette::ONLINE,
         );
     }
@@ -1382,7 +1445,7 @@ impl LauncherApp {
         if let Some(&first_idx) = pending_indices.first() {
             self.trigger_primary_action(first_idx);
         } else {
-            self.push_toast("Everything is already up to date!", palette::ONLINE);
+            self.push_toast(t("toast_all_updated"), palette::ONLINE);
         }
     }
 
@@ -1453,12 +1516,11 @@ impl LauncherApp {
         let pending = self.pending_update_count();
         if pending > 0 {
             self.push_toast(
-                format!("{} update(s) ready • Profiles & servers refreshed", pending),
+                tf("toast_updates_ready", &[&(pending)]),
                 palette::ACCENT3,
             );
         } else {
-            self.push_toast(
-                "All games, StillBell runtime & servers refreshed",
+            self.push_toast(t("toast_all_refreshed"),
                 palette::ONLINE,
             );
         }
@@ -1526,13 +1588,12 @@ impl LauncherApp {
                     }
                     self.save();
                 }
-                self.push_toast(
-                    "Standalone ready — PrismLauncher is no longer needed!",
+                self.push_toast(t("toast_standalone_ready"),
                     palette::ONLINE,
                 );
             } else {
-                let err = done.error.unwrap_or_else(|| "Unknown error".to_string());
-                self.push_toast(format!("Migration failed: {}", err), palette::DESTRUCTIVE);
+                let err = done.error.unwrap_or_else(|| t("error_unknown").to_string());
+                self.push_toast(tf("error_migration_failed", &[&(err)]), palette::DESTRUCTIVE);
             }
         }
 
@@ -1546,12 +1607,12 @@ impl LauncherApp {
                 self.account = acc.clone();
                 self.device_login = None;
                 self.push_toast(
-                    format!("Signed in to Microsoft as {}!", acc.username),
+                    tf("toast_signed_in", &[&(acc.username)]),
                     palette::ONLINE,
                 );
             } else if let Some(err) = done.error {
                 self.device_login = None;
-                self.push_toast(format!("Sign-in failed: {}", err), palette::DESTRUCTIVE);
+                self.push_toast(tf("error_signin_failed", &[&(err)]), palette::DESTRUCTIVE);
             } else if done.cancelled {
                 self.device_login = None;
             }
@@ -1569,7 +1630,7 @@ impl LauncherApp {
                 Ok(acc) => {
                     self.account = acc;
                     self.push_toast(
-                        format!("Refreshed session for {}", self.account.username),
+                        tf("toast_session_refreshed", &[&(self.account.username)]),
                         palette::ONLINE,
                     );
                     if let Some(idx) = launch_idx {
@@ -1582,7 +1643,7 @@ impl LauncherApp {
                 }
                 Err(err) => {
                     self.push_toast(
-                        format!("Token refresh failed ({}) — open Account to re-sign or use Offline Dev", err),
+                        tf("error_token_refresh", &[&(err)]),
                         palette::DESTRUCTIVE,
                     );
                 }
@@ -1637,7 +1698,7 @@ impl LauncherApp {
                 }
                 Err(err) => {
                     if !silent {
-                        self.push_toast(format!("Prism sync failed: {}", err), palette::DESTRUCTIVE);
+                        self.push_toast(tf("error_prism_sync", &[&(err)]), palette::DESTRUCTIVE);
                     }
                     if let Some(idx) = launch_idx {
                         if let Some(entry) = self.entries.get(idx).cloned() {
@@ -1657,7 +1718,7 @@ impl LauncherApp {
                     if code != 0 && self.last_exit_seen != Some(code) {
                         self.last_exit_seen = Some(code);
                         self.push_toast(
-                            format!("{} exited (code {}) — open Logs for Crash Doctor", sess.title, code),
+                            tf("toast_game_exited", &[&(sess.title), &(code)]),
                             palette::DESTRUCTIVE,
                         );
                     }
@@ -1675,7 +1736,7 @@ impl LauncherApp {
             match res.status {
                 UpdateCheckStatus::UpdateAvailable(rel) => {
                     self.launcher_update_status =
-                        format!("Update {} available on GitHub!", rel.tag_name);
+                        tf("toast_update_on_github", &[&(rel.tag_name)]);
                     self.available_release = Some(rel.clone());
                     let is_skipped = self
                         .config
@@ -1688,27 +1749,27 @@ impl LauncherApp {
                 }
                 UpdateCheckStatus::UpToDate { latest_version } => {
                     let note = match latest_version {
-                        Some(v) => format!("Up to date (v{} — GitHub latest v{})", CURRENT_VERSION, v),
-                        None => format!("Up to date (v{})", CURRENT_VERSION),
+                        Some(v) => tf("update_status_uptodate_github", &[&(CURRENT_VERSION), &(v)]),
+                        None => tf("update_status_uptodate", &[&(CURRENT_VERSION)]),
                     };
                     self.launcher_update_status = note;
                     if res.manual {
                         self.push_toast(
-                            format!("Launcher v{} is up to date on GitHub!", CURRENT_VERSION),
+                            tf("toast_launcher_uptodate", &[&(CURRENT_VERSION)]),
                             palette::ONLINE,
                         );
                     }
                 }
                 UpdateCheckStatus::NotPublishedYet(msg) => {
-                    self.launcher_update_status = format!("No release yet on {}", res.repo);
+                    self.launcher_update_status = tf("update_status_no_release", &[&(res.repo)]);
                     if res.manual {
                         self.push_toast(msg, palette::ACCENT3);
                     }
                 }
                 UpdateCheckStatus::Error(err) => {
-                    self.launcher_update_status = format!("GitHub check: {}", err);
+                    self.launcher_update_status = tf("update_status_check", &[&(err)]);
                     if res.manual {
-                        self.push_toast(format!("GitHub update check: {}", err), palette::DESTRUCTIVE);
+                        self.push_toast(tf("update_status_check_failed", &[&(err)]), palette::DESTRUCTIVE);
                     }
                 }
             }
@@ -1724,7 +1785,7 @@ impl LauncherApp {
                 if let Some(slot) = &self.active_update_download {
                     if let Ok(mut g) = slot.lock() {
                         g.installing = true;
-                        g.phase = "Applying update & restarting...".to_string();
+                        g.phase = t("phase_applying_update").to_string();
                     }
                 }
                 if let (Some(kind), Some(path)) = (dl.asset_kind, dl.downloaded_path) {
@@ -1735,14 +1796,14 @@ impl LauncherApp {
                         }
                         Err(err) => {
                             self.active_update_download = None;
-                            self.push_toast(format!("Install failed: {}", err), palette::DESTRUCTIVE);
+                            self.push_toast(tf("error_install_failed", &[&(err)]), palette::DESTRUCTIVE);
                         }
                     }
                 }
             } else if dl.finished && !dl.succeeded {
                 self.active_update_download = None;
                 if let Some(err) = dl.error {
-                    self.push_toast(format!("Update download failed: {}", err), palette::DESTRUCTIVE);
+                    self.push_toast(tf("error_update_download", &[&(err)]), palette::DESTRUCTIVE);
                 }
             }
         }
@@ -1796,7 +1857,7 @@ impl LauncherApp {
                     self.notified_pack_versions
                         .insert(res.entry_id.clone(), ver.clone());
                     self.push_toast(
-                        format!("{} update v{} available! Click Update Now or Patch Notes.", name, ver),
+                        tf("toast_entry_update_available", &[&(name), &(ver)]),
                         palette::ACCENT3,
                     );
                 }
@@ -1841,27 +1902,18 @@ impl LauncherApp {
                 self.dev_code_modal = None;
                 self.save();
                 let wl_msg = if res.whitelisted {
-                    format!(
-                        "StillBell Dev unlocked ({}) • Whitelisted on {}!",
-                        res.tester, res.server_address
-                    )
+                    tf("toast_dev_unlocked_whitelisted", &[&(res.tester), &(res.server_address)])
                 } else if !res.whitelist_note.trim().is_empty() {
-                    format!(
-                        "StillBell Dev unlocked ({}) • {}",
-                        res.tester, res.whitelist_note
-                    )
+                    tf("toast_dev_unlocked", &[&(res.tester), &(res.whitelist_note)])
                 } else {
-                    format!(
-                        "StillBell Dev unlocked ({}) • Test server ready at {}",
-                        res.tester, res.server_address
-                    )
+                    tf("toast_dev_unlocked_server", &[&(res.tester), &(res.server_address)])
                 };
                 self.push_toast(wl_msg, palette::ONLINE);
             } else if let Some(m) = &mut self.dev_code_modal {
                 m.verifying = false;
                 m.status_message = Some(
                     res.error
-                        .unwrap_or_else(|| "Invalid or revoked Dev Code.".to_string()),
+                        .unwrap_or_else(|| t("error_dev_code_invalid").to_string()),
                 );
                 m.status_is_error = true;
             }
@@ -1882,15 +1934,15 @@ impl LauncherApp {
                     }
                 }
                 let msg = match res.issue_number {
-                    Some(n) => format!("Feedback submitted! Created StillBell Issue #{} (link copied)", n),
-                    None => "Feedback submitted to StillBell GitHub repo!".to_string(),
+                    Some(n) => tf("toast_feedback_sent", &[&(n)]),
+                    None => t("feedback_submitted").to_string(),
                 };
                 self.push_toast(msg, palette::ONLINE);
             } else if let Some(m) = &mut self.feedback_modal {
                 m.submitting = false;
                 m.status_message = Some(
                     res.error
-                        .unwrap_or_else(|| "Could not submit feedback right now.".to_string()),
+                        .unwrap_or_else(|| t("error_feedback_submit").to_string()),
                 );
                 m.status_is_error = true;
             }
@@ -1934,8 +1986,8 @@ impl LauncherApp {
                         entry.update_progress = 0.0;
                         entry.update_phase.clear();
                     }
-                    let err = ps.error.unwrap_or_else(|| "Pack sync failed".to_string());
-                    self.push_toast(format!("Pack update failed: {}", err), palette::DESTRUCTIVE);
+                    let err = ps.error.unwrap_or_else(|| t("error_pack_sync").to_string());
+                    self.push_toast(tf("error_pack_update", &[&(err)]), palette::DESTRUCTIVE);
                 }
             }
         }
@@ -2007,8 +2059,8 @@ impl LauncherApp {
                     self.save();
                     self.push_toast(job.phase, palette::ONLINE);
                 } else {
-                    let err = job.error.unwrap_or_else(|| "Tonebox installer failed".to_string());
-                    self.push_toast(format!("Tonebox setup: {}", err), palette::DESTRUCTIVE);
+                    let err = job.error.unwrap_or_else(|| t("error_tonebox_installer").to_string());
+                    self.push_toast(tf("error_tonebox_setup", &[&(err)]), palette::DESTRUCTIVE);
                 }
             }
         }
@@ -2061,8 +2113,18 @@ impl LauncherApp {
         if !completed_names.is_empty() {
             self.total_updates_completed += completed_names.len() as u32;
             let (name, ver) = completed_names.pop().unwrap();
-            self.push_toast(format!("Updated {} to v{}", name, ver), palette::ONLINE);
+            self.push_toast(tf("toast_updated", &[&(name), &(ver)]), palette::ONLINE);
             self.save();
+        }
+
+        // Community tab: pick up the GitHub release links once the lookup is done
+        let community_snapshot = self
+            .pending_community_check
+            .as_ref()
+            .and_then(|s| s.lock().ok().and_then(|mut g| g.take()));
+        if let Some(releases) = community_snapshot {
+            self.community_releases = releases;
+            self.pending_community_check = None;
         }
 
         let input = if let Some(s) = scripted {
@@ -2455,8 +2517,10 @@ impl LauncherApp {
         } else if is_key_pressed(KeyCode::Key4) {
             inp.switch_tab = Some(NavTab::Servers);
         } else if is_key_pressed(KeyCode::Key5) {
-            inp.switch_tab = Some(NavTab::Updates);
+            inp.switch_tab = Some(NavTab::Community);
         } else if is_key_pressed(KeyCode::Key6) {
+            inp.switch_tab = Some(NavTab::Updates);
+        } else if is_key_pressed(KeyCode::Key7) {
             inp.switch_tab = Some(NavTab::Settings);
         }
 
@@ -2480,15 +2544,15 @@ impl LauncherApp {
         };
         let name = m.name.trim().to_string();
         if name.is_empty() {
-            self.push_toast("Enter a title name before saving", palette::DESTRUCTIVE);
+            self.push_toast(t("error_title_required"), palette::DESTRUCTIVE);
             self.modal = Some(m);
             return;
         }
         let subtitle = if m.subtitle.trim().is_empty() {
             match m.kind {
-                EntryKind::Game => "Custom game entry".to_string(),
-                EntryKind::App => "Custom TovieIT app".to_string(),
-                EntryKind::Server => "Multiplayer server".to_string(),
+                EntryKind::Game => t("entry_custom_game").to_string(),
+                EntryKind::App => t("entry_custom_app").to_string(),
+                EntryKind::Server => t("entry_custom_server").to_string(),
             }
         } else {
             m.subtitle.trim().to_string()
@@ -2529,7 +2593,7 @@ impl LauncherApp {
                     e.launch_target = target;
                 }
             }
-            self.push_toast(format!("Saved changes to {}", name), palette::ONLINE);
+            self.push_toast(tf("toast_saved_changes", &[&(name)]), palette::ONLINE);
         } else {
             let id = format!(
                 "custom-{}",
@@ -2545,7 +2609,7 @@ impl LauncherApp {
                 name: name.clone(),
                 subtitle,
                 description:
-                    "Added to TovieIT | Social Rejects Launcher. Configure path or updates anytime.".to_string(),
+                    t("entry_added_desc").to_string(),
                 kind: m.kind,
                 artwork: ArtworkTheme::Custom,
                 version: version.clone(),
@@ -2570,7 +2634,7 @@ impl LauncherApp {
                 } else {
                     None
                 },
-                changelog: "Initial entry added to launcher.".into(),
+                changelog: t("entry_initial_changelog").into(),
                 last_played: "Never".into(),
                 pinned: false,
                 installed: true,
@@ -2586,7 +2650,7 @@ impl LauncherApp {
             };
             self.entries.push(new_entry);
             self.selected_id = id;
-            self.push_toast(format!("Added {} to your library", name), palette::ONLINE);
+            self.push_toast(tf("toast_added_library", &[&(name)]), palette::ONLINE);
         }
         self.save();
     }
@@ -2622,6 +2686,11 @@ impl LauncherApp {
             }
             NavTab::Updates => {
                 self.draw_updates_view(
+                    fonts, content_x, content_y, content_w, content_h, mx, my, clicked,
+                );
+            }
+            NavTab::Community => {
+                self.draw_community_view(
                     fonts, content_x, content_y, content_w, content_h, mx, my, clicked,
                 );
             }
@@ -2684,15 +2753,15 @@ impl LauncherApp {
         // Brand Header: TovieIT | Social Rejects Launcher
         draw_brand_mark(x + 14.0, y + 18.0, 34.0);
         let bx_txt = x + 56.0;
-        fonts.draw("TovieIT", bx_txt, y + 33.0, 12.5, palette::TXT, true);
-        let w_tov = fonts.measure("TovieIT", 12.5, true).width;
-        fonts.draw(" | ", bx_txt + w_tov, y + 33.0, 12.5, palette::ACCENT, true);
-        let w_sep = fonts.measure(" | ", 12.5, true).width;
-        fonts.draw("Social Rejects", bx_txt + w_tov + w_sep, y + 33.0, 12.5, palette::TXT, true);
-        fonts.draw("Launcher", bx_txt, y + 49.0, 11.0, palette::MUTED, false);
+        fonts.draw(BRAND, bx_txt, y + 33.0, 12.5, palette::TXT, true);
+        let w_tov = fonts.measure(BRAND, 12.5, true).width;
+        fonts.draw(BRAND_SEP, bx_txt + w_tov, y + 33.0, 12.5, palette::ACCENT, true);
+        let w_sep = fonts.measure(BRAND_SEP, 12.5, true).width;
+        fonts.draw(BRAND_SOCIAL, bx_txt + w_tov + w_sep, y + 33.0, 12.5, palette::TXT, true);
+        fonts.draw(t("sidebar_launcher"), bx_txt, y + 49.0, 11.0, palette::MUTED, false);
 
         draw_line(x + 18.0, y + 70.0, x + w - 18.0, y + 70.0, 1.0, palette::LINE);
-        fonts.draw("NAVIGATION", x + 20.0, y + 92.0, 10.5, palette::FAINT, true);
+        fonts.draw(t("nav_section"), x + 20.0, y + 92.0, 10.5, palette::FAINT, true);
 
         let pending_updates = self.pending_update_count();
         let mut ny = y + 104.0;
@@ -2818,7 +2887,7 @@ impl LauncherApp {
         fonts.draw(&status_short, card_x + 14.0, acc_y + 46.0, 10.5, palette::MUTED, false);
         // Right subtle "Auth" pill
         draw_rounded_rect(card_x + card_w - 42.0, acc_y + 11.0, 32.0, 19.0, 6.0, palette::BG2);
-        fonts.draw("Auth", card_x + card_w - 37.0, acc_y + 24.0, 9.5, palette::ACCENT3, true);
+        fonts.draw(t("sidebar_auth"), card_x + card_w - 37.0, acc_y + 24.0, 9.5, palette::ACCENT3, true);
         if clicked && acc_hov {
             self.open_account_modal();
         }
@@ -2837,7 +2906,7 @@ impl LauncherApp {
             with_alpha(palette::ONLINE, pulse),
         );
         fonts.draw(
-            if is_game_running { "Game Active" } else { "TovieIT Hub" },
+            if is_game_running { t("sidebar_game_active") } else { "TovieIT Hub" },
             card_x + 28.0,
             card_y + 24.0,
             13.0,
@@ -2849,11 +2918,11 @@ impl LauncherApp {
         let sub = if let Some(s) = sess.filter(|s| s.running) {
             format!("{} • {:02}:{:02}", s.title, s.uptime_secs / 60, s.uptime_secs % 60)
         } else if let Some(rel) = &self.available_release {
-            format!("Launcher {} ready!", rel.tag_name)
+            tf("sidebar_ready", &[&(rel.tag_name)])
         } else if pending_updates > 0 {
-            format!("{} update(s) waiting", pending_updates)
+            tf("sidebar_hub_updates", &[&(pending_updates)])
         } else {
-            "All titles up to date".to_string()
+            t("sidebar_all_up_to_date").to_string()
         };
         let sub_trunc = truncate_text(fonts, &sub, 11.5, false, card_w - 26.0);
         fonts.draw(
@@ -2905,13 +2974,13 @@ impl LauncherApp {
             );
         }
         let check_lbl = if is_game_running {
-            "Open Console"
+            t("sidebar_open_console")
         } else if has_launcher_update {
-            "Update Launcher"
+            t("sidebar_update_launcher")
         } else if self.check_spin_timer > 0.0 || self.pending_update_check.is_some() {
-            "Checking..."
+            t("sidebar_checking")
         } else {
-            "Check Updates"
+            t("sidebar_check_updates")
         };
         let tw = fonts.measure(check_lbl, 12.0, true).width;
         fonts.draw(
@@ -2936,7 +3005,7 @@ impl LauncherApp {
             }
         }
 
-        let ver_footer = format!("v{} • tovie.it.com", CURRENT_VERSION);
+        let ver_footer = tf("sidebar_version", &[&(CURRENT_VERSION)]);
         fonts.draw_mono(
             &ver_footer,
             card_x + 14.0,
@@ -2964,13 +3033,19 @@ impl LauncherApp {
         fonts.draw(title, x + 26.0, y + 39.0, 21.0, palette::TXT, true);
 
         let title_w = fonts.measure(title, 21.0, true).width;
-        let visible_count = if matches!(self.active_tab, NavTab::Settings) {
-            0
-        } else {
-            self.filtered_indices().len()
+        let badge = match self.active_tab {
+            NavTab::Community => {
+                let n = self.community.projects.len();
+                if n == 1 {
+                    t("topbar_partner_one").to_string()
+                } else {
+                    tf("topbar_partners", &[&(n)])
+                }
+            }
+            NavTab::Settings => String::new(),
+            _ => tf("topbar_items", &[&(self.filtered_indices().len())]),
         };
-        if !matches!(self.active_tab, NavTab::Settings) {
-            let badge = format!("{} items", visible_count);
+        if !badge.is_empty() {
             let bw = fonts.measure(&badge, 11.5, false).width + 18.0;
             draw_rounded_rect(x + 38.0 + title_w, y + 21.0, bw, 24.0, 12.0, palette::SURFACE);
             draw_rounded_rect_lines(x + 38.0 + title_w, y + 21.0, bw, 24.0, 12.0, 1.0, palette::LINE);
@@ -2999,7 +3074,7 @@ impl LauncherApp {
             1.0,
             if add_hov { palette::ACCENT } else { palette::LINE2 },
         );
-        let add_lbl = "+ Add App";
+        let add_lbl = t("topbar_add_app");
         let add_tw = fonts.measure(add_lbl, 13.0, true).width;
         fonts.draw(
             add_lbl,
@@ -3035,8 +3110,7 @@ impl LauncherApp {
             },
         );
         if self.search_query.is_empty() {
-            fonts.draw(
-                "Search games & apps...",
+            fonts.draw(t("topbar_search"),
                 search_x + 14.0,
                 search_y + 22.5,
                 12.5,
@@ -3044,7 +3118,7 @@ impl LauncherApp {
                 false,
             );
             draw_rounded_rect(search_x + search_w - 28.0, search_y + 9.0, 18.0, 18.0, 4.0, palette::SURFACE2);
-            fonts.draw_mono("/", search_x + search_w - 22.0, search_y + 22.0, 11.0, palette::MUTED);
+            fonts.draw_mono(t("hint_slash"), search_x + search_w - 22.0, search_y + 22.0, 11.0, palette::MUTED);
         } else {
             let caret = if self.search_focused && ((self.time * 2.0) as i32 % 2 == 0) {
                 "|"
@@ -3105,7 +3179,7 @@ impl LauncherApp {
         }
 
         let section_title = match self.active_tab {
-            NavTab::Library => "Your Library",
+            NavTab::Library => t("library_title"),
             NavTab::Games => "Games",
             NavTab::Apps => "TovieIT Apps",
             NavTab::Servers => "Community Servers",
@@ -3114,9 +3188,9 @@ impl LauncherApp {
         fonts.draw(section_title, inner_x, cursor_y + 18.0, 16.0, palette::TXT, true);
 
         let filters = [
-            (QuickFilter::All, "All"),
-            (QuickFilter::Pinned, "Pinned"),
-            (QuickFilter::Updates, "Has Update"),
+            (QuickFilter::All, t("filter_all")),
+            (QuickFilter::Pinned, t("filter_pinned")),
+            (QuickFilter::Updates, t("filter_updates")),
         ];
         let mut fx = inner_x + fonts.measure(section_title, 16.0, true).width + 18.0;
         for (flt, lbl) in filters {
@@ -3162,7 +3236,7 @@ impl LauncherApp {
             fx += pw + 8.0;
         }
 
-        let hint = "Arrows: select  •  Enter: launch  •  L: console";
+        let hint = t("hint_library_nav");
         let hint_w = fonts.measure(hint, 11.5, false).width;
         if inner_w > 640.0 {
             fonts.draw(
@@ -3256,10 +3330,10 @@ impl LauncherApp {
         draw_circle_lines(plus_cx, plus_cy, 20.0, 1.2, palette::LINE2);
         draw_line(plus_cx - 7.0, plus_cy, plus_cx + 7.0, plus_cy, 2.0, palette::ACCENT3);
         draw_line(plus_cx, plus_cy - 7.0, plus_cx, plus_cy + 7.0, 2.0, palette::ACCENT3);
-        let lbl = "Add Game or TovieIT App";
+        let lbl = t("action_add_entry");
         let tw = fonts.measure(lbl, 13.5, true).width;
         fonts.draw(lbl, ax + (card_w - tw) * 0.5, ay + card_h * 0.68, 13.5, palette::TXT, true);
-        let sub = "Link .exe, URL, SMP or Prism profile";
+        let sub = t("action_add_entry_sub");
         let sw_txt = fonts.measure(sub, 11.5, false).width;
         fonts.draw(sub, ax + (card_w - sw_txt) * 0.5, ay + card_h * 0.79, 11.5, palette::MUTED, false);
 
@@ -3325,7 +3399,7 @@ impl LauncherApp {
 
         // Interactive 3-scene photo switcher pill in top-right corner for StillBell
         if entry.artwork == ArtworkTheme::StillBell {
-            let labels = ["Citadel", "Spire", "Pier"];
+            let labels = [t("scene_citadel"), t("scene_spire"), t("scene_pier")];
             let pill_w = 146.0;
             let pill_h = 22.0;
             let pill_x = x + w - pill_w - 16.0;
@@ -3393,27 +3467,27 @@ impl LauncherApp {
             sx += lw + 8.0;
 
             let (pill_txt, pill_col, pill_bg) = if is_running {
-                ("RUNNING LIVE".to_string(), palette::ONLINE, palette::ONLINE_BG)
+                (t("hero_running_live").to_string(), palette::ONLINE, palette::ONLINE_BG)
             } else if entry.has_update() {
                 (
-                    format!("UPDATE v{} READY", entry.latest_version),
+                    tf("hero_update_ready", &[&(entry.latest_version)]),
                     palette::ACCENT3,
                     palette::UPDATE_BG,
                 )
             } else if entry.is_stillbell() {
                 if self.stillbell_has_dev_code() {
-                    ("DEV BUILD UNLOCKED".to_string(), palette::ONLINE, palette::ONLINE_BG)
+                    (t("hero_dev_unlocked").to_string(), palette::ONLINE, palette::ONLINE_BG)
                 } else {
-                    ("DEV CODE REQUIRED".to_string(), palette::ACCENT3, palette::UPDATE_BG)
+                    (t("hero_dev_required").to_string(), palette::ACCENT3, palette::UPDATE_BG)
                 }
             } else if mc.standalone_migrated && mc.auto_sync_prism {
-                ("STANDALONE • PRISM SYNC".to_string(), palette::ONLINE, palette::ONLINE_BG)
+                (t("hero_standalone_sync").to_string(), palette::ONLINE, palette::ONLINE_BG)
             } else if mc.standalone_migrated {
-                ("STANDALONE • NO PRISM".to_string(), palette::ONLINE, palette::ONLINE_BG)
+                (t("hero_standalone_noprism").to_string(), palette::ONLINE, palette::ONLINE_BG)
             } else if mc.auto_sync_prism {
-                ("DIRECT • PRISM AUTO-SYNC".to_string(), palette::ACCENT3, palette::UPDATE_BG)
+                (t("hero_direct_autosync").to_string(), palette::ACCENT3, palette::UPDATE_BG)
             } else {
-                ("DIRECT LAUNCH • JAVA 25".to_string(), palette::ACCENT3, palette::UPDATE_BG)
+                (t("hero_direct_java").to_string(), palette::ACCENT3, palette::UPDATE_BG)
             };
             let pw = fonts.measure(&pill_txt, 10.0, true).width + 26.0;
             draw_rounded_rect(sx, top_y, pw, 22.0, 11.0, pill_bg);
@@ -3424,7 +3498,7 @@ impl LauncherApp {
 
             if let (Some(online), Some(max_p)) = (entry.players_online, entry.max_players) {
                 if max_p > 0 && sx + 150.0 < x + w - 170.0 {
-                    let s_txt = format!("TEST SERVER • {}/{}", online, max_p);
+                    let s_txt = tf("hero_test_server", &[&(online), &(max_p)]);
                     let sw_p = fonts.measure(&s_txt, 10.0, true).width + 24.0;
                     draw_rounded_rect(sx, top_y, sw_p, 22.0, 11.0, palette::ONLINE_BG);
                     draw_rounded_rect_lines(sx, top_y, sw_p, 22.0, 11.0, 1.0, with_alpha(palette::ONLINE, 0.45));
@@ -3433,20 +3507,20 @@ impl LauncherApp {
                 }
             }
         } else if let (Some(online), Some(max_p)) = (entry.players_online, entry.max_players) {
-            let s_txt = format!("ONLINE  •  {}/{} PLAYERS", online, max_p);
+            let s_txt = tf("hero_online", &[&(online), &(max_p)]);
             let sw_p = fonts.measure(&s_txt, 10.5, true).width + 28.0;
             draw_rounded_rect(sx, top_y, sw_p, 22.0, 11.0, palette::ONLINE_BG);
             draw_rounded_rect_lines(sx, top_y, sw_p, 22.0, 11.0, 1.0, with_alpha(palette::ONLINE, 0.45));
             draw_circle(sx + 11.0, top_y + 11.0, 3.5, palette::ONLINE);
             fonts.draw(&s_txt, sx + 20.0, top_y + 15.0, 10.5, palette::ONLINE, true);
         } else if entry.has_update() {
-            let s_txt = format!("UPDATE AVAILABLE  v{}", entry.latest_version);
+            let s_txt = tf("hero_update_available", &[&(entry.latest_version)]);
             let sw_p = fonts.measure(&s_txt, 10.5, true).width + 20.0;
             draw_rounded_rect(sx, top_y, sw_p, 22.0, 11.0, palette::UPDATE_BG);
             draw_rounded_rect_lines(sx, top_y, sw_p, 22.0, 11.0, 1.0, with_alpha(palette::ACCENT3, 0.5));
             fonts.draw(&s_txt, sx + 10.0, top_y + 15.0, 10.5, palette::ACCENT3, true);
         } else {
-            let s_txt = format!("UP TO DATE  •  v{}", entry.version);
+            let s_txt = tf("hero_up_to_date", &[&(entry.version)]);
             let sw_p = fonts.measure(&s_txt, 10.5, true).width + 20.0;
             draw_rounded_rect(sx, top_y, sw_p, 22.0, 11.0, with_alpha(palette::SURFACE2, 0.9));
             draw_rounded_rect_lines(sx, top_y, sw_p, 22.0, 11.0, 1.0, palette::LINE2);
@@ -3517,7 +3591,7 @@ impl LauncherApp {
                 palette::ACCENT2,
             );
             draw_rounded_rect_lines(left_x, btn_y, primary_w, btn_h, 10.0, 1.0, palette::ACCENT);
-            let pct = format!("Migrating {}%", (m.ratio() * 100.0) as u32);
+            let pct = tf("progress_migrating", &[&((m.ratio() * 100.0) as u32)]);
             let tw = fonts.measure(&pct, 12.5, true).width;
             fonts.draw(&pct, left_x + (primary_w - tw) * 0.5, btn_y + 23.5, 12.5, palette::TXT, true);
         } else if entry.updating {
@@ -3534,7 +3608,7 @@ impl LauncherApp {
                 palette::ACCENT2,
             );
             draw_rounded_rect_lines(left_x, btn_y, primary_w, btn_h, 10.0, 1.0, palette::ACCENT);
-            let pct = format!("Updating {}%", (entry.update_progress * 100.0) as u32);
+            let pct = tf("progress_updating", &[&((entry.update_progress * 100.0) as u32)]);
             let tw = fonts.measure(&pct, 13.0, true).width;
             fonts.draw(&pct, left_x + (primary_w - tw) * 0.5, btn_y + 24.0, 13.0, palette::TXT, true);
         } else if is_running {
@@ -3551,7 +3625,7 @@ impl LauncherApp {
                 },
             );
             draw_rounded_rect_lines(left_x, btn_y, primary_w, btn_h, 10.0, 1.2, palette::DESTRUCTIVE);
-            let lbl = "Stop Game";
+            let lbl = t("action_stop_game");
             let tw = fonts.measure(lbl, 14.0, true).width;
             fonts.draw(lbl, left_x + (primary_w - tw) * 0.5, btn_y + 24.0, 14.0, palette::DESTRUCTIVE, true);
             if clicked && primary_hov {
@@ -3607,7 +3681,7 @@ impl LauncherApp {
                 if has_upd { 1.3 } else { 1.0 },
                 if has_upd || pn_hov { palette::ACCENT3 } else { palette::LINE2 },
             );
-            let pnlbl = "Patch Notes";
+            let pnlbl = t("action_patch_notes");
             let tw = fonts.measure(pnlbl, 12.0, true).width;
             fonts.draw(
                 pnlbl,
@@ -3653,7 +3727,7 @@ impl LauncherApp {
                     palette::ACCENT3
                 },
             );
-            let clbl = if unlocked { "Dev Active" } else { "Dev Code" };
+            let clbl = if unlocked { t("badge_dev_active") } else { t("badge_dev_code") };
             let tw = fonts.measure(clbl, 12.0, true).width;
             fonts.draw(
                 clbl,
@@ -3692,7 +3766,7 @@ impl LauncherApp {
                 1.2,
                 if fb_hov { palette::ACCENT3 } else { palette::ACCENT },
             );
-            let flbl = "Feedback";
+            let flbl = t("action_feedback");
             let tw = fonts.measure(flbl, 12.0, true).width;
             fonts.draw(
                 flbl,
@@ -3729,7 +3803,7 @@ impl LauncherApp {
                 1.0,
                 if prof_hov { palette::ACCENT } else { palette::LINE2 },
             );
-            let plbl = "Profile";
+            let plbl = t("action_profile");
             let tw = fonts.measure(plbl, 12.0, true).width;
             fonts.draw(plbl, sx_btn + (prof_w - tw) * 0.5, btn_y + 23.5, 12.0, palette::TXT, true);
             if clicked && prof_hov {
@@ -3757,7 +3831,7 @@ impl LauncherApp {
                 1.0,
                 if log_hov { palette::ACCENT } else { palette::LINE2 },
             );
-            let llbl = "Logs";
+            let llbl = t("action_logs");
             let tw = fonts.measure(llbl, 12.0, false).width;
             fonts.draw(llbl, sx_btn + (log_w - tw) * 0.5, btn_y + 23.5, 12.0, palette::MUTED, false);
             if clicked && log_hov {
@@ -3787,14 +3861,14 @@ impl LauncherApp {
                 1.0,
                 if copy_hov { palette::ACCENT } else { palette::LINE2 },
             );
-            let clbl = "Copy IP";
+            let clbl = t("action_copy_ip");
             let tw = fonts.measure(clbl, 12.0, true).width;
             fonts.draw(clbl, sx_btn + (copy_w - tw) * 0.5, btn_y + 23.5, 12.0, palette::TXT, true);
             if clicked && copy_hov {
                 if self.persist_changes {
                     copy_to_clipboard(addr);
                 }
-                self.push_toast(format!("Copied server IP: {}", addr), palette::ONLINE);
+                self.push_toast(tf("toast_copied_ip", &[&(addr)]), palette::ONLINE);
             }
             sx_btn += copy_w + 7.0;
         } else {
@@ -3818,7 +3892,7 @@ impl LauncherApp {
                 1.0,
                 if chg_hov { palette::ACCENT } else { palette::LINE2 },
             );
-            let clbl = "Patch Notes";
+            let clbl = t("action_patch_notes");
             let tw = fonts.measure(clbl, 12.5, false).width;
             fonts.draw(clbl, sx_btn + (chg_w - tw) * 0.5, btn_y + 23.5, 12.5, palette::TXT, false);
             if clicked && chg_hov {
@@ -3848,7 +3922,7 @@ impl LauncherApp {
                 1.0,
                 if cfg_hov { palette::ACCENT } else { palette::LINE2 },
             );
-            let cfglbl = "Configure";
+            let cfglbl = t("action_configure");
             let tw = fonts.measure(cfglbl, 12.5, false).width;
             fonts.draw(cfglbl, sx_btn + (cfg_w - tw) * 0.5, btn_y + 24.0, 12.5, palette::MUTED, false);
             if clicked && cfg_hov {
@@ -3860,21 +3934,21 @@ impl LauncherApp {
         let meta = if let Some(mc) = &entry.minecraft {
             if let Some(r) = self.readiness_cache.get(&entry.id) {
                 if r.ready_to_launch() {
-                    format!("{} mods  •  {} GB RAM", r.active_mods, mc.max_ram_mb / 1024)
+                    tf("card_mods_ram", &[&(r.active_mods), &(mc.max_ram_mb / 1024)])
                 } else {
-                    format!("MC {}  •  {} GB RAM", mc.mc_version, mc.max_ram_mb / 1024)
+                    tf("card_mc_ram", &[&(mc.mc_version), &(mc.max_ram_mb / 1024)])
                 }
             } else {
-                format!("MC {}  •  {} GB RAM  •  Java 25", mc.mc_version, mc.max_ram_mb / 1024)
+                tf("card_mc_ram_java", &[&(mc.mc_version), &(mc.max_ram_mb / 1024)])
             }
         } else if let Some(addr) = &entry.server_address {
             if let Some(ms) = entry.latency_ms {
-                format!("{}  •  {} ms", addr, ms)
+                tf("card_players_latency", &[&(addr), &(ms)])
             } else {
-                format!("{}  •  Last: {}", addr, entry.last_played)
+                tf("card_last_played", &[&(addr), &(entry.last_played)])
             }
         } else {
-            format!("v{}  •  Last: {}", entry.version, entry.last_played)
+            tf("card_version_last", &[&(entry.version), &(entry.last_played)])
         };
         let meta_w = fonts.measure_mono(&meta, 11.0).width;
         if w > 720.0 {
@@ -3940,14 +4014,14 @@ impl LauncherApp {
         // Top-right status pill
         match entry.status(is_running) {
             InstallStatus::Running => {
-                let lbl = "RUNNING";
+                let lbl = t("status_running_word");
                 let rw = fonts.measure(lbl, 9.5, true).width + 20.0;
                 draw_rounded_rect(x + w - rw - 10.0, y + 10.0, rw, 19.0, 9.5, with_alpha(palette::BG, 0.86));
                 draw_circle(x + w - rw - 2.0, y + 19.5, 3.0, palette::ONLINE);
                 fonts.draw(lbl, x + w - rw + 5.0, y + 23.0, 9.5, palette::ONLINE, true);
             }
             InstallStatus::NotInstalled => {
-                let u_lbl = "INSTALL";
+                let u_lbl = t("status_install_word");
                 let uw = fonts.measure(u_lbl, 9.5, true).width + 14.0;
                 draw_rounded_rect(
                     x + w - uw - 10.0,
@@ -3969,7 +4043,7 @@ impl LauncherApp {
                 fonts.draw(u_lbl, x + w - uw - 3.0, y + 23.0, 9.5, palette::ACCENT3, true);
             }
             InstallStatus::UpdateAvailable => {
-                let u_lbl = "UPDATE";
+                let u_lbl = t("status_update_word");
                 let uw = fonts.measure(u_lbl, 9.5, true).width + 14.0;
                 draw_rounded_rect_gradient(
                     x + w - uw - 10.0,
@@ -3984,7 +4058,7 @@ impl LauncherApp {
                 fonts.draw(u_lbl, x + w - uw - 3.0, y + 23.0, 9.5, palette::BTN_INK, true);
             }
             InstallStatus::Updating => {
-                let pct = format!("{}%", (entry.update_progress * 100.0) as u32);
+                let pct = tf("card_percent", &[&((entry.update_progress * 100.0) as u32)]);
                 let uw = fonts.measure_mono(&pct, 10.0).width + 14.0;
                 draw_rounded_rect(x + w - uw - 10.0, y + 10.0, uw, 19.0, 9.5, with_alpha(palette::BG, 0.85));
                 fonts.draw_mono(&pct, x + w - uw - 3.0, y + 23.0, 10.0, palette::ACCENT3);
@@ -3994,7 +4068,7 @@ impl LauncherApp {
                     let s = if entry.max_players == Some(0) {
                         "offline".to_string()
                     } else {
-                        format!("{} online", online)
+                        tf("card_online_count", &[&(online)])
                     };
                     let col = if entry.max_players == Some(0) {
                         palette::MUTED
@@ -4007,9 +4081,9 @@ impl LauncherApp {
                     fonts.draw(&s, x + w - sw_p + 5.0, y + 23.0, 9.5, col, true);
                 } else if let Some(mc) = &entry.minecraft {
                     let tag = if mc.standalone_migrated {
-                        "STANDALONE"
+                        t("badge_standalone")
                     } else {
-                        "DIRECT"
+                        t("badge_direct")
                     };
                     let col = if mc.standalone_migrated {
                         palette::ONLINE
@@ -4027,7 +4101,7 @@ impl LauncherApp {
         // Body text (with miniature StillBell emblem next to title on the StillBell card)
         let bx = x + 14.0;
         let by = y + art_h + 21.0;
-        let ver_str = format!("v{}", entry.version);
+        let ver_str = tf("card_version", &[&(entry.version)]);
         let ver_w = fonts.measure_mono(&ver_str, 10.5).width;
         let card_title_x = if entry.artwork == ArtworkTheme::StillBell {
             draw_stillbell_emblem(assets, bx, by - 15.0, 20.0, 1.0);
@@ -4064,7 +4138,8 @@ impl LauncherApp {
                 palette::ACCENT2,
             );
         } else {
-            fonts.draw(&entry.last_played, bx, foot_y + 18.0, 11.0, palette::FAINT, false);
+            let last_played = localized_state_text(&entry.last_played);
+            fonts.draw(&last_played, bx, foot_y + 18.0, 11.0, palette::FAINT, false);
 
             let act_lbl = entry.primary_action_label(is_running);
             let act_w = fonts.measure(act_lbl, 11.5, true).width + 22.0;
@@ -4119,6 +4194,301 @@ impl LauncherApp {
         }
     }
 
+    /// Community tab: partner projects straight from `assets/community.json`, plus
+    /// the SocialRejects community links. Each card links to the author's own
+    /// GitHub release; the releases page is the fallback when no file matches.
+    fn draw_community_view(
+        &mut self,
+        fonts: &Fonts,
+        x: f32,
+        y: f32,
+        w: f32,
+        _h: f32,
+        mx: f32,
+        my: f32,
+        clicked: bool,
+    ) {
+        self.ensure_community_check();
+        let os = host_os();
+        let content = self.community.clone();
+
+        let pad = 26.0;
+        let ix = x + pad;
+        let iw = (w - pad * 2.0).max(320.0);
+        let mut cy = y + 24.0;
+        let mut open_target: Option<String> = None;
+
+        // Header: what this tab is, and which install file this PC gets
+        draw_rounded_rect(ix, cy, iw, 82.0, 16.0, palette::SURFACE);
+        draw_rounded_rect_lines(ix, cy, iw, 82.0, 16.0, 1.0, palette::LINE2);
+        fonts.draw(t("community_title"), ix + 22.0, cy + 34.0, 18.0, palette::TXT, true);
+
+        let platform = tf("community_downloads_for", &[&(os.label())]);
+        let plat_w = fonts.measure_mono(&platform, 11.5).width + 24.0;
+        let plat_x = ix + iw - plat_w - 18.0;
+        let intro_w = (plat_x - (ix + 22.0) - 24.0).max(120.0);
+        let intro = truncate_text(fonts, t("community_intro"), 12.5, false, intro_w);
+        fonts.draw(&intro, ix + 22.0, cy + 58.0, 12.5, palette::MUTED, false);
+        draw_rounded_rect(plat_x, cy + 24.0, plat_w, 26.0, 8.0, palette::SURFACE2);
+        draw_rounded_rect_lines(plat_x, cy + 24.0, plat_w, 26.0, 8.0, 1.0, palette::LINE2);
+        fonts.draw_mono(&platform, plat_x + 12.0, cy + 41.0, 11.5, palette::ACCENT3);
+
+        self.hud.hero_drawn = true;
+        cy += 106.0;
+
+        let left_w = ((iw - 24.0) * 0.63).max(320.0);
+        let right_x = ix + left_w + 24.0;
+        let right_w = (iw - left_w - 24.0).max(200.0);
+
+        let card_h = 152.0;
+        let card_gap = 14.0;
+        let mut py = cy;
+        for project in &content.projects {
+            draw_rounded_rect(ix, py, left_w, card_h, 16.0, palette::SURFACE);
+            draw_rounded_rect_lines(ix, py, left_w, card_h, 16.0, 1.0, palette::LINE2);
+
+            // Author logo when the file is on disk, otherwise a neutral mark
+            let logo_s = 58.0;
+            let logo_x = ix + 18.0;
+            let logo_y = py + 18.0;
+            if let Some(tex) = self.community_logos.get(&project.id) {
+                draw_rounded_rect(logo_x, logo_y, logo_s, logo_s, 14.0, palette::BG2);
+                draw_texture_ex(
+                    tex,
+                    logo_x + 6.0,
+                    logo_y + 6.0,
+                    WHITE,
+                    DrawTextureParams {
+                        dest_size: Some(vec2(logo_s - 12.0, logo_s - 12.0)),
+                        ..Default::default()
+                    },
+                );
+            } else {
+                draw_rounded_rect(logo_x, logo_y, logo_s, logo_s, 14.0, palette::SURFACE2);
+                draw_rounded_rect_lines(logo_x, logo_y, logo_s, logo_s, 14.0, 1.0, palette::LINE2);
+                let gx = logo_x + logo_s * 0.5;
+                let gy = logo_y + logo_s * 0.5;
+                draw_rectangle(gx - 13.0, gy - 4.5, 7.0, 9.0, palette::ACCENT);
+                draw_triangle(
+                    vec2(gx - 6.0, gy - 4.5),
+                    vec2(gx + 3.0, gy - 12.0),
+                    vec2(gx + 3.0, gy + 12.0),
+                    palette::ACCENT,
+                );
+                draw_circle_lines(gx + 8.0, gy, 6.0, 1.4, with_alpha(palette::ACCENT, 0.75));
+            }
+
+            let tx = logo_x + logo_s + 16.0;
+            let by_line = tf("community_by_line", &[&(project.name), &(project.author)]);
+            fonts.draw(&by_line, tx, py + 33.0, 16.0, palette::TXT, true);
+
+            let release: Option<CommunityRelease> =
+                self.community_releases.get(&project.id).cloned();
+            let version_text = match &release {
+                Some(r) => match &r.version {
+                    Some(v) => tf("card_version", &[&(v)]),
+                    None => t("community_version").to_string(),
+                },
+                None => t("community_checking").to_string(),
+            };
+            let vw = fonts.measure_mono(&version_text, 11.5).width;
+            fonts.draw_mono(
+                &version_text,
+                ix + left_w - vw - 18.0,
+                py + 31.0,
+                11.5,
+                palette::FAINT,
+            );
+
+            let source = tf("community_source", &[&(project.repo_slug())]);
+            let source = truncate_text(fonts, &source, 10.5, false, left_w - (tx - ix) - 24.0);
+            fonts.draw(&source, tx, py + 51.0, 10.5, palette::FAINT, false);
+
+            let summary_w = left_w - (tx - ix) - 24.0;
+            let summary = project.summary_text();
+            for (i, line) in wrap_lines(fonts, &summary, 12.5, summary_w, 2)
+                .iter()
+                .enumerate()
+            {
+                fonts.draw(line, tx, py + 72.0 + i as f32 * 17.0, 12.5, palette::MUTED, false);
+            }
+
+            // Buttons: the platform install file first, then repo and releases page
+            let btn_y = py + card_h - 46.0;
+            let btn_h = 34.0;
+            let download: Option<CommunityDownload> =
+                release.as_ref().and_then(|r| r.download.clone());
+            let (primary_label, primary_url) = match &download {
+                Some(d) => {
+                    let tag = release
+                        .as_ref()
+                        .and_then(|r| r.version.clone())
+                        .map(|v| format!(" (v{})", v))
+                        .unwrap_or_default();
+                    let target_label = d.label(os);
+                    (
+                        tf("community_get", &[&(target_label), &(tag)]),
+                        d.url.clone(),
+                    )
+                }
+                None => (
+                    t("community_open_releases").to_string(),
+                    project.releases_url.clone(),
+                ),
+            };
+            let primary_w = (fonts.measure(&primary_label, 12.5, true).width + 34.0).max(170.0);
+            let primary_hov = point_in_rect(mx, my, tx, btn_y, primary_w, btn_h);
+            draw_rounded_rect_gradient(
+                tx,
+                btn_y,
+                primary_w,
+                btn_h,
+                9.0,
+                palette::ACCENT3,
+                palette::ACCENT,
+                palette::ACCENT2,
+            );
+            let tw = fonts.measure(&primary_label, 12.5, true).width;
+            fonts.draw(
+                &primary_label,
+                tx + (primary_w - tw) * 0.5,
+                btn_y + 21.5,
+                12.5,
+                palette::BTN_INK,
+                true,
+            );
+            if clicked && primary_hov && !primary_url.trim().is_empty() {
+                open_target = Some(primary_url);
+            }
+
+            let mut bx = tx + primary_w + 10.0;
+            for (label, url, width) in [
+                (t("action_github"), project.repo_url.clone(), 88.0),
+                (t("community_releases"), project.releases_url.clone(), 108.0),
+            ] {
+                let hov = point_in_rect(mx, my, bx, btn_y, width, btn_h);
+                draw_rounded_rect(
+                    bx,
+                    btn_y,
+                    width,
+                    btn_h,
+                    9.0,
+                    if hov {
+                        palette::SURFACE_ELEVATED
+                    } else {
+                        palette::SURFACE2
+                    },
+                );
+                draw_rounded_rect_lines(
+                    bx,
+                    btn_y,
+                    width,
+                    btn_h,
+                    9.0,
+                    1.0,
+                    if hov { palette::ACCENT } else { palette::LINE2 },
+                );
+                let lw = fonts.measure(label, 12.0, true).width;
+                fonts.draw(label, bx + (width - lw) * 0.5, btn_y + 21.5, 12.0, palette::TXT, true);
+                if clicked && hov && !url.trim().is_empty() {
+                    open_target = Some(url);
+                }
+                bx += width + 8.0;
+            }
+
+            self.hud.cards_drawn += 1;
+            py += card_h + card_gap;
+        }
+
+        let left_bottom = if content.projects.is_empty() {
+            cy
+        } else {
+            py - card_gap
+        };
+        let note = truncate_text(fonts, t("community_note"),
+            11.5,
+            false,
+            left_w,
+        );
+        fonts.draw(&note, ix, left_bottom + 24.0, 11.5, palette::FAINT, false);
+
+        // Right: the SocialRejects community block
+        let right_h = ((left_bottom - cy) + 36.0).max(240.0);
+        draw_rounded_rect(right_x, cy, right_w, right_h, 16.0, palette::SURFACE2);
+        draw_rounded_rect_lines(right_x, cy, right_w, right_h, 16.0, 1.0, palette::LINE2);
+
+        let rx = right_x + 20.0;
+        let rw = right_w - 40.0;
+        fonts.draw(
+            t("community_heading"),
+            rx,
+            cy + 34.0,
+            16.0,
+            palette::TXT,
+            true,
+        );
+        for (i, line) in wrap_lines(fonts, t("community_body"), 12.5, rw, 4)
+            .iter()
+            .enumerate()
+        {
+            fonts.draw(line, rx, cy + 60.0 + i as f32 * 17.0, 12.5, palette::MUTED, false);
+        }
+
+        let link_h = 40.0;
+        let first_y = cy + right_h - 106.0;
+        let discord_hov = point_in_rect(mx, my, rx, first_y, rw, link_h);
+        draw_rounded_rect_gradient(
+            rx,
+            first_y,
+            rw,
+            link_h,
+            10.0,
+            palette::ACCENT3,
+            palette::ACCENT,
+            palette::ACCENT2,
+        );
+        let dl = t("community_discord");
+        let dlw = fonts.measure(dl, 13.0, true).width;
+        fonts.draw(dl, rx + (rw - dlw) * 0.5, first_y + 25.0, 13.0, palette::BTN_INK, true);
+        if clicked && discord_hov && !content.links.discord_url.trim().is_empty() {
+            open_target = Some(content.links.discord_url.clone());
+        }
+
+        let second_y = first_y + link_h + 10.0;
+        let gh_hov = point_in_rect(mx, my, rx, second_y, rw, link_h);
+        draw_rounded_rect(
+            rx,
+            second_y,
+            rw,
+            link_h,
+            10.0,
+            if gh_hov {
+                palette::SURFACE_ELEVATED
+            } else {
+                palette::SURFACE
+            },
+        );
+        draw_rounded_rect_lines(
+            rx,
+            second_y,
+            rw,
+            link_h,
+            10.0,
+            1.0,
+            if gh_hov { palette::ACCENT } else { palette::LINE2 },
+        );
+        let gl = t("community_github");
+        let glw = fonts.measure(gl, 13.0, true).width;
+        fonts.draw(gl, rx + (rw - glw) * 0.5, second_y + 25.0, 13.0, palette::TXT, true);
+        if clicked && gh_hov && !content.links.github_url.trim().is_empty() {
+            open_target = Some(content.links.github_url.clone());
+        }
+
+        if let Some(url) = open_target {
+            open_url(&url);
+        }
+    }
+
     fn draw_updates_view(
         &mut self,
         fonts: &Fonts,
@@ -4147,16 +4517,12 @@ impl LauncherApp {
         draw_rounded_rect_lines(ix, cy, iw, 82.0, 16.0, 1.0, palette::LINE2);
 
         let headline = if pending.is_empty() {
-            "Everything is up to date"
+            t("updates_headline_ok")
         } else {
-            "Updates available for your TovieIT apps & games"
+            t("updates_headline_available")
         };
         fonts.draw(headline, ix + 22.0, cy + 34.0, 18.0, palette::TXT, true);
-        let sub = format!(
-            "{} pending update(s) • Channel: {}",
-            self.pending_update_count(),
-            self.config.release_channel
-        );
+        let sub = tf("updates_pending_line", &[&(self.pending_update_count()), &(self.config.release_channel)]);
         fonts.draw(&sub, ix + 22.0, cy + 58.0, 13.0, palette::MUTED, false);
 
         let btn_w = 136.0;
@@ -4175,7 +4541,7 @@ impl LauncherApp {
                 palette::ACCENT,
                 palette::ACCENT2,
             );
-            let lbl = "Update All";
+            let lbl = t("action_update_all");
             let tw = fonts.measure(lbl, 13.5, true).width;
             fonts.draw(lbl, btn_x + (btn_w - tw) * 0.5, btn_y + 24.0, 13.5, palette::BTN_INK, true);
             if clicked && btn_hov {
@@ -4184,7 +4550,7 @@ impl LauncherApp {
         } else {
             draw_rounded_rect(btn_x, btn_y, btn_w, btn_h, 10.0, palette::SURFACE2);
             draw_rounded_rect_lines(btn_x, btn_y, btn_w, btn_h, 10.0, 1.0, palette::LINE2);
-            let lbl = "Check Again";
+            let lbl = t("action_check_again");
             let tw = fonts.measure(lbl, 13.5, true).width;
             fonts.draw(lbl, btn_x + (btn_w - tw) * 0.5, btn_y + 24.0, 13.5, palette::TXT, true);
             if clicked && btn_hov {
@@ -4207,7 +4573,7 @@ impl LauncherApp {
                 palette::TXT,
                 true,
             );
-            let ver = format!("v{}  ->  v{}  (GitHub)", CURRENT_VERSION, rel.version);
+            let ver = tf("updates_jump_github", &[&(CURRENT_VERSION), &(rel.version)]);
             fonts.draw_mono(
                 &ver,
                 ix + 20.0 + fonts.measure("TovieIT | Social Rejects Launcher", 16.0, true).width + 14.0,
@@ -4233,7 +4599,7 @@ impl LauncherApp {
                 palette::ACCENT,
                 palette::ACCENT2,
             );
-            let lbl = "View Changelog";
+            let lbl = t("action_view_changelog");
             let tw = fonts.measure(lbl, 12.5, true).width;
             fonts.draw(lbl, act_x + (act_w - tw) * 0.5, act_y + 21.5, 12.5, palette::BTN_INK, true);
             if clicked && act_hov {
@@ -4249,7 +4615,7 @@ impl LauncherApp {
             draw_rounded_rect_lines(ix, cy, iw, row_h, 14.0, 1.0, palette::LINE2);
 
             fonts.draw(&e.name, ix + 20.0, cy + 30.0, 16.0, palette::TXT, true);
-            let ver = format!("v{}  ->  v{}", e.version, e.latest_version);
+            let ver = tf("updates_jump", &[&(e.version), &(e.latest_version)]);
             fonts.draw_mono(
                 &ver,
                 ix + 20.0 + fonts.measure(&e.name, 16.0, true).width + 14.0,
@@ -4295,7 +4661,7 @@ impl LauncherApp {
                 1.0,
                 if pn_hov { palette::ACCENT } else { palette::LINE2 },
             );
-            let pnlbl = "Patch Notes";
+            let pnlbl = t("action_patch_notes");
             let pntw = fonts.measure(pnlbl, 12.0, true).width;
             fonts.draw(pnlbl, pn_x + (pn_w - pntw) * 0.5, act_y + 21.5, 12.0, palette::TXT, true);
             if clicked && pn_hov {
@@ -4314,7 +4680,7 @@ impl LauncherApp {
                     palette::ACCENT,
                     palette::ACCENT2,
                 );
-                let pct = format!("{}%", (e.update_progress * 100.0) as u32);
+                let pct = tf("card_percent", &[&((e.update_progress * 100.0) as u32)]);
                 let tw = fonts.measure(&pct, 12.0, true).width;
                 fonts.draw(&pct, act_x + (act_w - tw) * 0.5, act_y + 21.0, 12.0, palette::TXT, true);
             } else {
@@ -4328,7 +4694,7 @@ impl LauncherApp {
                     palette::ACCENT,
                     palette::ACCENT2,
                 );
-                let lbl = "Update Now";
+                let lbl = t("action_update_now");
                 let tw = fonts.measure(lbl, 12.5, true).width;
                 fonts.draw(lbl, act_x + (act_w - tw) * 0.5, act_y + 21.5, 12.5, palette::BTN_INK, true);
                 if clicked && act_hov {
@@ -4340,7 +4706,7 @@ impl LauncherApp {
         }
 
         cy += 8.0;
-        fonts.draw("Up to Date", ix, cy + 16.0, 14.5, palette::MUTED, true);
+        fonts.draw(t("updates_up_to_date"), ix, cy + 16.0, 14.5, palette::MUTED, true);
         cy += 28.0;
         let up_to_date_indices: Vec<usize> = self
             .entries
@@ -4378,14 +4744,14 @@ impl LauncherApp {
                 1.0,
                 if pn_hov { palette::ACCENT } else { palette::LINE2 },
             );
-            let pnlbl = "Patch Notes";
+            let pnlbl = t("action_patch_notes");
             let pntw = fonts.measure(pnlbl, 11.5, false).width;
             fonts.draw(pnlbl, pn_x + (pn_w - pntw) * 0.5, pn_y + 18.5, 11.5, palette::TXT, false);
             if clicked && pn_hov {
                 self.open_patch_notes_modal(idx);
             }
 
-            let v = format!("v{} • Current", entry.version);
+            let v = tf("updates_current", &[&(entry.version)]);
             let vw = fonts.measure_mono(&v, 11.5).width;
             fonts.draw_mono(&v, pn_x - vw - 14.0, cy + 28.0, 11.5, palette::FAINT);
             self.hud.cards_drawn += 1;
@@ -4446,8 +4812,7 @@ impl LauncherApp {
         // Card 0: PrismLauncher Auto-Sync, Independence & Profile Importer
         draw_rounded_rect(ix, cy, iw, prism_card_h, 16.0, palette::SURFACE);
         draw_rounded_rect_lines(ix, cy, iw, prism_card_h, 16.0, 1.0, palette::LINE2);
-        fonts.draw(
-            "StillBell & PrismLauncher Auto-Sync",
+        fonts.draw(t("settings_prism_title"),
             ix + 22.0,
             cy + 32.0,
             17.0,
@@ -4464,17 +4829,16 @@ impl LauncherApp {
         let sb_desc = if let Some(note) = &self.last_prism_sync_note {
             note.as_str()
         } else if is_sb_standalone {
-            "StillBell runs standalone & automatically installs Prism profile updates as soon as you make them."
+            t("prism_desc_standalone")
         } else {
-            "StillBell launches directly with Java 25 and automatically syncs any Prism profile updates."
+            t("prism_desc_direct")
         };
         let sb_desc_t = truncate_text(fonts, sb_desc, 12.0, false, iw - 240.0);
         fonts.draw(&sb_desc_t, ix + 22.0, cy + 54.0, 12.0, palette::MUTED, false);
 
         // Auto-sync Prism toggle row inside Card 0
         let as_y = cy + 72.0;
-        fonts.draw(
-            "Auto-install Prism profile updates (mods, packs, config, JVM)",
+        fonts.draw(t("settings_prism_auto"),
             ix + 22.0,
             as_y + 18.0,
             13.0,
@@ -4505,9 +4869,9 @@ impl LauncherApp {
             if sync_hov { palette::ACCENT } else { palette::LINE2 },
         );
         let sn_lbl = if self.pending_prism_sync.is_some() {
-            "Syncing..."
+            t("prism_syncing")
         } else {
-            "Sync Prism Now"
+            t("prism_sync_now")
         };
         let sn_tw = fonts.measure(sn_lbl, 11.5, true).width;
         fonts.draw(sn_lbl, sync_now_x + (114.0 - sn_tw) * 0.5, as_y + 20.0, 11.5, palette::ACCENT3, true);
@@ -4537,14 +4901,14 @@ impl LauncherApp {
                 palette::ACCENT,
                 palette::ACCENT2,
             );
-            let lbl = format!("Copying {}%", (m.ratio() * 100.0) as u32);
+            let lbl = tf("progress_copying", &[&((m.ratio() * 100.0) as u32)]);
             let tw = fonts.measure(&lbl, 12.0, true).width;
             fonts.draw(&lbl, mbtn_x + (mbtn_w - tw) * 0.5, mbtn_y + 21.5, 12.0, palette::TXT, true);
         } else {
             if is_sb_standalone {
                 draw_rounded_rect(mbtn_x, mbtn_y, mbtn_w, mbtn_h, 9.0, palette::ONLINE_BG);
                 draw_rounded_rect_lines(mbtn_x, mbtn_y, mbtn_w, mbtn_h, 9.0, 1.0, palette::ONLINE);
-                let lbl = "Re-Sync Standalone";
+                let lbl = t("action_re_sync");
                 let tw = fonts.measure(lbl, 12.5, true).width;
                 fonts.draw(lbl, mbtn_x + (mbtn_w - tw) * 0.5, mbtn_y + 21.5, 12.5, palette::ONLINE, true);
             } else {
@@ -4558,7 +4922,7 @@ impl LauncherApp {
                     palette::ACCENT,
                     palette::ACCENT2,
                 );
-                let lbl = "Make StillBell Standalone";
+                let lbl = t("action_make_standalone");
                 let tw = fonts.measure(lbl, 12.5, true).width;
                 fonts.draw(lbl, mbtn_x + (mbtn_w - tw) * 0.5, mbtn_y + 21.5, 12.5, palette::BTN_INK, true);
             }
@@ -4573,8 +4937,7 @@ impl LauncherApp {
         let mut py = cy + 120.0;
         draw_line(ix + 22.0, py - 8.0, ix + iw - 22.0, py - 8.0, 1.0, palette::LINE);
         if prism_importable.is_empty() {
-            fonts.draw(
-                "No additional unimported PrismLauncher profiles found.",
+            fonts.draw(t("settings_prism_none"),
                 ix + 22.0,
                 py + 16.0,
                 12.0,
@@ -4582,8 +4945,7 @@ impl LauncherApp {
                 false,
             );
         } else {
-            fonts.draw(
-                "Detected PrismLauncher Profiles (1-click direct import):",
+            fonts.draw(t("settings_prism_detected"),
                 ix + 22.0,
                 py + 14.0,
                 12.0,
@@ -4622,7 +4984,7 @@ impl LauncherApp {
                     1.0,
                     if imp_hov { palette::ACCENT } else { palette::LINE2 },
                 );
-                fonts.draw("+ Import", imp_x + 12.0, py + 19.5, 11.0, palette::ACCENT3, true);
+                fonts.draw(t("action_import"), imp_x + 12.0, py + 19.5, 11.0, palette::ACCENT3, true);
                 if clicked && imp_hov {
                     to_import = Some(inst.clone());
                 }
@@ -4638,17 +5000,16 @@ impl LauncherApp {
         // Card 1: GitHub Self-Updater
         draw_rounded_rect(ix, cy, iw, updater_card_h, 16.0, palette::SURFACE);
         draw_rounded_rect_lines(ix, cy, iw, updater_card_h, 16.0, 1.0, palette::LINE2);
-        fonts.draw(
-            "GitHub Launcher Self-Updater",
+        fonts.draw(t("settings_github_title"),
             ix + 22.0,
             cy + 32.0,
             17.0,
             palette::TXT,
             true,
         );
-        let ver_badge = format!("Installed v{}", CURRENT_VERSION);
+        let ver_badge = tf("updater_installed", &[&(CURRENT_VERSION)]);
         let vb_w = fonts.measure_mono(&ver_badge, 10.5).width + 16.0;
-        let vb_x = ix + 22.0 + fonts.measure("GitHub Launcher Self-Updater", 17.0, true).width + 12.0;
+        let vb_x = ix + 22.0 + fonts.measure(t("settings_github_title"), 17.0, true).width + 12.0;
         draw_rounded_rect(vb_x, cy + 16.0, vb_w, 20.0, 10.0, palette::SURFACE2);
         draw_rounded_rect_lines(vb_x, cy + 16.0, vb_w, 20.0, 10.0, 1.0, palette::LINE2);
         fonts.draw_mono(&ver_badge, vb_x + 8.0, cy + 30.0, 10.5, palette::ACCENT3);
@@ -4673,9 +5034,9 @@ impl LauncherApp {
             palette::ACCENT2,
         );
         let chk_lbl = if self.pending_update_check.is_some() {
-            "Checking GitHub..."
+            t("updater_checking")
         } else {
-            "Check GitHub Now"
+            t("updater_check_now")
         };
         let chk_tw = fonts.measure(chk_lbl, 12.0, true).width;
         fonts.draw(
@@ -4712,9 +5073,9 @@ impl LauncherApp {
             if prev_hov { palette::ACCENT } else { palette::LINE2 },
         );
         let prev_lbl = if self.available_release.is_some() {
-            "View Update"
+            t("updater_view_update")
         } else {
-            "Preview Prompt"
+            t("updater_preview")
         };
         let prev_tw = fonts.measure(prev_lbl, 11.5, true).width;
         fonts.draw(
@@ -4735,8 +5096,7 @@ impl LauncherApp {
 
         // Editable GitHub Repository input
         let repo_lbl_y = cy + 84.0;
-        fonts.draw(
-            "GitHub Repository (owner/repo) — checks Releases on startup and asks before downloading",
+        fonts.draw(t("settings_github_repo"),
             ix + 22.0,
             repo_lbl_y,
             12.0,
@@ -4802,8 +5162,7 @@ impl LauncherApp {
                 self.save();
             }
         }
-        fonts.draw(
-            "Tip: publish a tagged GitHub Release (e.g. v0.4.0) with the Windows .exe or .zip attached.",
+        fonts.draw(t("settings_github_tip"),
             ix + 22.0,
             rbox_y + 52.0,
             11.0,
@@ -4817,11 +5176,11 @@ impl LauncherApp {
         let card1_h = 216.0;
         draw_rounded_rect(ix, cy, iw, card1_h, 16.0, palette::SURFACE);
         draw_rounded_rect_lines(ix, cy, iw, card1_h, 16.0, 1.0, palette::LINE2);
-        fonts.draw("Launcher Preferences", ix + 22.0, cy + 32.0, 17.0, palette::TXT, true);
+        fonts.draw(t("settings_title"), ix + 22.0, cy + 32.0, 17.0, palette::TXT, true);
 
         let t1_y = cy + 56.0;
-        fonts.draw("Check for TovieIT updates on startup", ix + 22.0, t1_y + 18.0, 14.0, palette::TXT, false);
-        fonts.draw("Automatically look for new releases when opening the launcher", ix + 22.0, t1_y + 36.0, 12.0, palette::MUTED, false);
+        fonts.draw(t("settings_updates_title"), ix + 22.0, t1_y + 18.0, 14.0, palette::TXT, false);
+        fonts.draw(t("settings_updates_desc"), ix + 22.0, t1_y + 36.0, 12.0, palette::MUTED, false);
         if draw_toggle(ix + iw - 70.0, t1_y + 10.0, self.config.auto_check_updates, mx, my, clicked) {
             self.config.auto_check_updates = !self.config.auto_check_updates;
             self.save();
@@ -4830,8 +5189,8 @@ impl LauncherApp {
         draw_line(ix + 22.0, t1_y + 52.0, ix + iw - 22.0, t1_y + 52.0, 1.0, palette::LINE);
 
         let t2_y = t1_y + 62.0;
-        fonts.draw("Minimize launcher when a game starts", ix + 22.0, t2_y + 18.0, 14.0, palette::TXT, false);
-        fonts.draw("Keep system resources focused on your active game or server", ix + 22.0, t2_y + 36.0, 12.0, palette::MUTED, false);
+        fonts.draw(t("settings_minimize_title"), ix + 22.0, t2_y + 18.0, 14.0, palette::TXT, false);
+        fonts.draw(t("settings_minimize_desc"), ix + 22.0, t2_y + 36.0, 12.0, palette::MUTED, false);
         if draw_toggle(ix + iw - 70.0, t2_y + 10.0, self.config.minimize_on_launch, mx, my, clicked) {
             self.config.minimize_on_launch = !self.config.minimize_on_launch;
             self.save();
@@ -4840,12 +5199,12 @@ impl LauncherApp {
         draw_line(ix + 22.0, t2_y + 52.0, ix + iw - 22.0, t2_y + 52.0, 1.0, palette::LINE);
 
         let t3_y = t2_y + 62.0;
-        fonts.draw("Release Channel", ix + 22.0, t3_y + 18.0, 14.0, palette::TXT, false);
+        fonts.draw(t("settings_channel"), ix + 22.0, t3_y + 18.0, 14.0, palette::TXT, false);
         let ch_btn_x = ix + iw - 144.0;
         let ch_hov = point_in_rect(mx, my, ch_btn_x, t3_y, 122.0, 30.0);
         draw_rounded_rect(ch_btn_x, t3_y, 122.0, 30.0, 8.0, palette::SURFACE2);
         draw_rounded_rect_lines(ch_btn_x, t3_y, 122.0, 30.0, 8.0, 1.0, if ch_hov { palette::ACCENT } else { palette::LINE2 });
-        let ch_lbl = format!("Channel: {}", self.config.release_channel);
+        let ch_lbl = tf("updates_channel", &[&(self.config.release_channel)]);
         let tw = fonts.measure(&ch_lbl, 12.0, true).width;
         fonts.draw(&ch_lbl, ch_btn_x + (122.0 - tw) * 0.5, t3_y + 19.5, 12.0, palette::ACCENT3, true);
         if clicked && ch_hov {
@@ -4859,12 +5218,89 @@ impl LauncherApp {
 
         cy += card1_h + 18.0;
 
+        // Language card: the languages come from the files in assets/i18n
+        let lang_card_h = 122.0;
+        draw_rounded_rect(ix, cy, iw, lang_card_h, 16.0, palette::SURFACE);
+        draw_rounded_rect_lines(ix, cy, iw, lang_card_h, 16.0, 1.0, palette::LINE2);
+        fonts.draw(t("settings_language_title"), ix + 22.0, cy + 32.0, 17.0, palette::TXT, true);
+        fonts.draw(t("settings_language_desc"), ix + 22.0, cy + 54.0, 12.0, palette::MUTED, false);
+
+        let mut language_options: Vec<(String, String)> = vec![(
+            crate::i18n::SYSTEM_LANGUAGE.to_string(),
+            t("settings_language_system").to_string(),
+        )];
+        language_options.extend(crate::i18n::languages());
+
+        let mut picked_language: Option<(String, String)> = None;
+        let mut lang_x = ix + 22.0;
+        let lang_y = cy + 74.0;
+        for (code, label) in &language_options {
+            let chip_w = fonts.measure(label, 12.5, true).width + 30.0;
+            let selected = if code == crate::i18n::SYSTEM_LANGUAGE {
+                self.config
+                    .language
+                    .eq_ignore_ascii_case(crate::i18n::SYSTEM_LANGUAGE)
+            } else {
+                crate::i18n::current() == *code
+            };
+            let chip_hov = point_in_rect(mx, my, lang_x, lang_y, chip_w, 32.0);
+            if selected {
+                draw_rounded_rect_gradient(
+                    lang_x,
+                    lang_y,
+                    chip_w,
+                    32.0,
+                    9.0,
+                    palette::ACCENT3,
+                    palette::ACCENT,
+                    palette::ACCENT2,
+                );
+            } else {
+                draw_rounded_rect(lang_x, lang_y, chip_w, 32.0, 9.0, palette::SURFACE2);
+                draw_rounded_rect_lines(
+                    lang_x,
+                    lang_y,
+                    chip_w,
+                    32.0,
+                    9.0,
+                    1.0,
+                    if chip_hov { palette::ACCENT } else { palette::LINE2 },
+                );
+            }
+            let tw = fonts.measure(label, 12.5, true).width;
+            fonts.draw(
+                label,
+                lang_x + (chip_w - tw) * 0.5,
+                lang_y + 21.0,
+                12.5,
+                if selected {
+                    palette::BTN_INK
+                } else {
+                    palette::TXT
+                },
+                true,
+            );
+            if clicked && chip_hov && !selected {
+                picked_language = Some((code.clone(), label.clone()));
+            }
+            lang_x += chip_w + 10.0;
+        }
+        if let Some((code, label)) = picked_language {
+            self.config.language = code;
+            crate::i18n::set_language(&crate::i18n::resolve(&self.config.language));
+            self.refresh_language_texts();
+            self.save();
+            self.push_toast(tf("toast_language_changed", &[&(label)]), palette::ONLINE);
+        }
+
+        cy += lang_card_h + 18.0;
+
         // Card 2: Tovie.it.com Night Theme Showcase
         let card2_h = 152.0;
         draw_rounded_rect(ix, cy, iw, card2_h, 16.0, palette::SURFACE);
         draw_rounded_rect_lines(ix, cy, iw, card2_h, 16.0, 1.0, palette::LINE2);
-        fonts.draw("Tovie.it.com Night Theme", ix + 22.0, cy + 32.0, 17.0, palette::TXT, true);
-        fonts.draw("Warm obsidian surfaces with amber-gold highlights from tovie.it.com", ix + 22.0, cy + 54.0, 12.5, palette::MUTED, false);
+        fonts.draw(t("settings_theme_title"), ix + 22.0, cy + 32.0, 17.0, palette::TXT, true);
+        fonts.draw(t("settings_theme_desc"), ix + 22.0, cy + 54.0, 12.5, palette::MUTED, false);
 
         let swatches = [
             ("BG", "#0e0b08", palette::BG),
@@ -4890,8 +5326,8 @@ impl LauncherApp {
         let card3_h = 74.0;
         draw_rounded_rect(ix, cy, iw, card3_h, 16.0, palette::SURFACE);
         draw_rounded_rect_lines(ix, cy, iw, card3_h, 16.0, 1.0, palette::LINE2);
-        fonts.draw("Library Storage", ix + 22.0, cy + 30.0, 15.0, palette::TXT, true);
-        fonts.draw("Restore default StillBell, SocialRejectsSMP & TovieIT starter entries", ix + 22.0, cy + 50.0, 12.0, palette::MUTED, false);
+        fonts.draw(t("settings_storage_title"), ix + 22.0, cy + 30.0, 15.0, palette::TXT, true);
+        fonts.draw(t("settings_storage_desc"), ix + 22.0, cy + 50.0, 12.0, palette::MUTED, false);
         let rst_x = ix + iw - 148.0;
         let rst_y = cy + 20.0;
         let rst_hov = point_in_rect(mx, my, rst_x, rst_y, 126.0, 34.0);
@@ -4905,14 +5341,14 @@ impl LauncherApp {
             1.0,
             if rst_hov { palette::DESTRUCTIVE } else { palette::LINE2 },
         );
-        let rlbl = "Reset Defaults";
+        let rlbl = t("action_reset_defaults");
         let tw = fonts.measure(rlbl, 12.5, true).width;
         fonts.draw(rlbl, rst_x + (126.0 - tw) * 0.5, rst_y + 21.5, 12.5, palette::DESTRUCTIVE, true);
         if clicked && rst_hov {
             self.entries = default_entries(self.persist_changes);
             self.selected_id = self.entries[0].id.clone();
             self.save();
-            self.push_toast("Restored default starter library", palette::ACCENT3);
+            self.push_toast(t("toast_restored_defaults"), palette::ACCENT3);
         }
 
         self.hud.hero_drawn = true;
@@ -4923,19 +5359,15 @@ impl LauncherApp {
         draw_rectangle(x, y, w, h, palette::BG2);
         draw_line(x, y, x + w, y, 1.0, palette::LINE);
 
-        let left = "Shortcuts: 1-6 Tabs  •  / Search  •  N Add App  •  L Console  •  U Refresh";
+        let left = t("status_shortcuts");
         fonts.draw(left, x + 22.0, y + 19.0, 11.0, palette::FAINT, false);
 
         let right = if let Some(m) = self.migration_snapshot().filter(|m| m.running) {
-            format!("{} ({}%)", m.phase, (m.ratio() * 100.0) as u32)
+            tf("status_phase", &[&(m.phase), &((m.ratio() * 100.0) as u32)])
         } else if let Some(s) = self.runner.snapshot().filter(|s| s.running) {
-            format!("Running {} • PID {}", s.title, s.pid)
+            tf("status_running", &[&(s.title), &(s.pid)])
         } else {
-            format!(
-                "{} titles  •  {} updates available",
-                self.entries.len(),
-                self.pending_update_count()
-            )
+            tf("status_totals", &[&(self.entries.len()), &(self.pending_update_count())])
         };
         let rw = fonts.measure(&right, 11.0, false).width;
         fonts.draw(&right, x + w - rw - 22.0, y + 19.0, 11.0, palette::MUTED, false);
@@ -5011,9 +5443,9 @@ impl LauncherApp {
             // Top badges row
             let top_y = my0 + 20.0;
             let badge_lbl = if rel.is_preview {
-                "PREVIEW  •  GITHUB UPDATER"
+                t("updater_preview_badge")
             } else {
-                "LAUNCHER UPDATE AVAILABLE"
+                t("update_modal_available")
             };
             let bw = fonts.measure(badge_lbl, 10.5, true).width + 20.0;
             draw_rounded_rect_gradient(
@@ -5032,11 +5464,11 @@ impl LauncherApp {
                 let px = mx0 + 24.0 + bw + 8.0;
                 draw_rounded_rect(px, top_y, 78.0, 22.0, 11.0, palette::UPDATE_BG);
                 draw_rounded_rect_lines(px, top_y, 78.0, 22.0, 11.0, 1.0, palette::ACCENT);
-                fonts.draw("BETA", px + 22.0, top_y + 15.0, 10.0, palette::ACCENT3, true);
+                fonts.draw(t("settings_beta"), px + 22.0, top_y + 15.0, 10.0, palette::ACCENT3, true);
             }
 
             // Version jump pill top-right
-            let ver_pill = format!("v{}  ->  v{}", CURRENT_VERSION, rel.version);
+            let ver_pill = tf("updates_jump", &[&(CURRENT_VERSION), &(rel.version)]);
             let vp_w = fonts.measure_mono(&ver_pill, 11.5).width + 22.0;
             let vp_x = mx0 + mw - vp_w - 24.0;
             draw_rounded_rect(vp_x, top_y, vp_w, 24.0, 12.0, palette::BG2);
@@ -5048,16 +5480,15 @@ impl LauncherApp {
             fonts.draw(&title_t, mx0 + 24.0, my0 + 70.0, 20.0, palette::TXT, true);
 
             let meta = if rel.published_at.is_empty() {
-                format!("github.com/{}", rel.repo)
+                tf("update_source", &[&(rel.repo)])
             } else {
-                format!("github.com/{}  •  Released {}", rel.repo, rel.published_at)
+                tf("update_source_released", &[&(rel.repo), &(rel.published_at)])
             };
             let meta_t = truncate_text(fonts, &meta, 12.0, false, mw - 48.0);
             fonts.draw(&meta_t, mx0 + 24.0, my0 + 91.0, 12.0, palette::MUTED, false);
 
             // Changelog section header & recessed scrollable box
-            fonts.draw(
-                "What's New — Changelog",
+            fonts.draw(t("updates_changelog_title"),
                 mx0 + 24.0,
                 my0 + 118.0,
                 12.5,
@@ -5189,16 +5620,14 @@ impl LauncherApp {
                         false,
                     );
                 } else {
-                    fonts.draw(
-                        "No Windows binary attached to this release yet",
+                    fonts.draw(t("updates_no_windows_binary"),
                         mx0 + 36.0,
                         pkg_y + 18.0,
                         12.0,
                         palette::ACCENT3,
                         true,
                     );
-                    fonts.draw(
-                        "Click Yes to open the GitHub Release page in your browser.",
+                    fonts.draw(t("update_yes_hint"),
                         mx0 + 36.0,
                         pkg_y + 34.0,
                         11.0,
@@ -5209,8 +5638,7 @@ impl LauncherApp {
             }
 
             // Explicit Yes / No confirmation question & action buttons
-            fonts.draw(
-                "Do you want to download and install this update now?",
+            fonts.draw(t("update_question"),
                 mx0 + 24.0,
                 my0 + 422.0,
                 13.0,
@@ -5239,7 +5667,7 @@ impl LauncherApp {
                     },
                 );
                 draw_rounded_rect_lines(yes_x, btn_y, yes_w, btn_h, 10.0, 1.2, palette::DESTRUCTIVE);
-                let lbl = "Cancel Download";
+                let lbl = t("action_cancel_download");
                 let tw = fonts.measure(lbl, 13.0, true).width;
                 fonts.draw(lbl, yes_x + (yes_w - tw) * 0.5, btn_y + 24.0, 13.0, palette::DESTRUCTIVE, true);
                 if clicked && yes_hov {
@@ -5259,7 +5687,7 @@ impl LauncherApp {
                 let lbl = if let Some(asset) = &rel.asset {
                     asset.kind.action_label()
                 } else {
-                    "Yes, Open on GitHub"
+                    t("action_yes_github")
                 };
                 let tw = fonts.measure(lbl, 13.0, true).width;
                 fonts.draw(lbl, yes_x + (yes_w - tw) * 0.5, btn_y + 24.0, 13.0, palette::BTN_INK, true);
@@ -5295,7 +5723,7 @@ impl LauncherApp {
                 1.0,
                 if no_hov { palette::ACCENT } else { palette::LINE2 },
             );
-            let no_lbl = "No, Later";
+            let no_lbl = t("action_no_later");
             let no_tw = fonts.measure(no_lbl, 13.0, true).width;
             fonts.draw(no_lbl, no_x + (no_w - no_tw) * 0.5, btn_y + 24.0, 13.0, palette::TXT, true);
             if clicked && no_hov && !is_downloading {
@@ -5323,8 +5751,8 @@ impl LauncherApp {
                 1.0,
                 if gh_hov { palette::ACCENT } else { palette::LINE },
             );
-            let gh_tw = fonts.measure("GitHub", 12.0, false).width;
-            fonts.draw("GitHub", gh_x + (gh_w - gh_tw) * 0.5, btn_y + 23.5, 12.0, palette::MUTED, false);
+            let gh_tw = fonts.measure(t("action_github"), 12.0, false).width;
+            fonts.draw(t("action_github"), gh_x + (gh_w - gh_tw) * 0.5, btn_y + 23.5, 12.0, palette::MUTED, false);
             if clicked && gh_hov {
                 open_github_url = Some(rel.html_url.clone());
             }
@@ -5350,7 +5778,7 @@ impl LauncherApp {
                     1.0,
                     if sk_hov { palette::ACCENT } else { palette::LINE },
                 );
-                let sk_lbl = format!("Skip v{}", rel.version);
+                let sk_lbl = tf("action_skip_version", &[&(rel.version)]);
                 let sk_t = truncate_text(fonts, &sk_lbl, 11.5, false, sk_w - 12.0);
                 let sk_tw = fonts.measure(&sk_t, 11.5, false).width;
                 fonts.draw(&sk_t, sk_x + (sk_w - sk_tw) * 0.5, btn_y + 23.5, 11.5, palette::FAINT, false);
@@ -5367,12 +5795,11 @@ impl LauncherApp {
                 }
             }
             self.active_update_download = None;
-            self.push_toast("Update download cancelled", palette::MUTED);
+            self.push_toast(t("toast_download_cancelled"), palette::MUTED);
         }
         if preview_confirmed {
             self.update_modal = None;
-            self.push_toast(
-                "Preview mode — publish a real GitHub Release (e.g. v0.4.0) to download & auto-install!",
+            self.push_toast(t("toast_preview_release"),
                 palette::ACCENT3,
             );
         }
@@ -5383,21 +5810,20 @@ impl LauncherApp {
             if self.persist_changes {
                 open_url(&url);
             }
-            self.push_toast("Opened GitHub Release in browser", palette::ACCENT3);
+            self.push_toast(t("toast_opened_release"), palette::ACCENT3);
         }
         if let Some(ver) = skip_version {
             self.config.skipped_launcher_version = Some(ver.clone());
             self.save();
             self.update_modal = None;
             self.push_toast(
-                format!("Skipped launcher v{} (you can still update from Settings)", ver),
+                tf("toast_skipped_version", &[&(ver)]),
                 palette::MUTED,
             );
         }
         if close_later {
             self.update_modal = None;
-            self.push_toast(
-                "Update postponed — you'll be asked again next time you open the launcher",
+            self.push_toast(t("toast_update_postponed"),
                 palette::MUTED,
             );
         }
@@ -5482,33 +5908,28 @@ impl LauncherApp {
                 mx0 + 24.0
             };
             fonts.draw(
-                &format!("{} — Profile & Runtime", pm.entry_name),
+                &tf("profile_title", &[&(pm.entry_name)]),
                 head_x,
                 my0 + 36.0,
                 19.0,
                 palette::TXT,
                 true,
             );
-            let sub = format!(
-                "Minecraft {}  •  {}  •  {}",
-                pm.profile.mc_version,
-                pm.profile.loader.display_name(),
-                if pm.readiness.summary_line.is_empty() {
+            let sub = tf("profile_mc_line", &[&(pm.profile.mc_version), &(pm.profile.loader.display_name()), &(if pm.readiness.summary_line.is_empty() {
                     "Ready".to_string()
                 } else {
                     pm.readiness.summary_line.clone()
-                }
-            );
+                })]);
             let sub_t = truncate_text(fonts, &sub, 11.5, false, mw - (head_x - mx0) - 24.0);
             fonts.draw(&sub_t, head_x, my0 + 56.0, 11.5, palette::ACCENT3, false);
 
             // 1. RAM Allocation Presets
             let ry = my0 + 78.0;
-            fonts.draw("Memory Allocation (Max RAM)", mx0 + 24.0, ry + 14.0, 12.0, palette::MUTED, false);
+            fonts.draw(t("profile_ram"), mx0 + 24.0, ry + 14.0, 12.0, palette::MUTED, false);
             let ram_opts = [4096u32, 6144, 8192, 12288, 16384];
             let mut rx = mx0 + 24.0;
             for mb in ram_opts {
-                let lbl = format!("{} GB", mb / 1024);
+                let lbl = tf("profile_gb", &[&(mb / 1024)]);
                 let bw = 72.0;
                 let active = pm.profile.max_ram_mb == mb;
                 let hov = point_in_rect(mx, my, rx, ry + 22.0, bw, 30.0);
@@ -5530,7 +5951,7 @@ impl LauncherApp {
 
             // 2. GC Mode selector
             let gy = my0 + 144.0;
-            fonts.draw("Java Garbage Collector", mx0 + 24.0, gy + 14.0, 12.0, palette::MUTED, false);
+            fonts.draw(t("profile_gc"), mx0 + 24.0, gy + 14.0, 12.0, palette::MUTED, false);
             let mut gx = mx0 + 24.0;
             for mode in [GcMode::G1Gc, GcMode::Zgc, GcMode::LowMemory] {
                 let lbl = mode.label();
@@ -5553,7 +5974,7 @@ impl LauncherApp {
 
             // 3. JVM Arguments input
             let jy = my0 + 210.0;
-            fonts.draw("Custom JVM Arguments (StillBell uses -Daetherfall.headbasis.helmet=true)", mx0 + 24.0, jy + 14.0, 12.0, palette::MUTED, false);
+            fonts.draw(t("profile_jvm"), mx0 + 24.0, jy + 14.0, 12.0, palette::MUTED, false);
             let jbox_y = jy + 22.0;
             let jbox_w = mw - 48.0;
             let jhov = point_in_rect(mx, my, mx0 + 24.0, jbox_y, jbox_w, 34.0);
@@ -5569,7 +5990,7 @@ impl LauncherApp {
             );
             let caret = if pm.jvm_focused && ((self.time * 2.2) as i32 % 2 == 0) { "|" } else { "" };
             let jtext = if pm.profile.custom_jvm_args.is_empty() && !pm.jvm_focused {
-                "None (click to edit JVM args)".to_string()
+                t("profile_jvm_none").to_string()
             } else {
                 truncate_text(fonts, &format!("{}{}", pm.profile.custom_jvm_args, caret), 12.0, false, jbox_w - 24.0)
             };
@@ -5587,13 +6008,13 @@ impl LauncherApp {
             // 4. Quick-Play World (for Game) or Quick-Join Server (for Server)
             let wy = my0 + 276.0;
             if pm.entry_kind == EntryKind::Game {
-                fonts.draw("Quick-Play World on Launch (optional)", mx0 + 24.0, wy + 14.0, 12.0, palette::MUTED, false);
+                fonts.draw(t("profile_quickplay"), mx0 + 24.0, wy + 14.0, 12.0, palette::MUTED, false);
                 let cur_world = pm
                     .profile
                     .quick_play_world
                     .as_deref()
                     .filter(|s| !s.is_empty())
-                    .unwrap_or("Main Menu (Default)");
+                    .unwrap_or(t("profile_world_default"));
                 let wbtn_w = mw - 180.0;
                 let whov = point_in_rect(mx, my, mx0 + 24.0, wy + 22.0, wbtn_w, 32.0);
                 draw_rounded_rect(mx0 + 24.0, wy + 22.0, wbtn_w, 32.0, 8.0, palette::BG2);
@@ -5606,7 +6027,7 @@ impl LauncherApp {
                 let cyc_hov = point_in_rect(mx, my, cyc_x, wy + 22.0, cyc_w, 32.0);
                 draw_rounded_rect(cyc_x, wy + 22.0, cyc_w, 32.0, 8.0, if cyc_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 });
                 draw_rounded_rect_lines(cyc_x, wy + 22.0, cyc_w, 32.0, 8.0, 1.0, if cyc_hov { palette::ACCENT } else { palette::LINE2 });
-                let clbl = "Next World >";
+                let clbl = t("action_next_world");
                 let tw = fonts.measure(clbl, 12.0, true).width;
                 fonts.draw(clbl, cyc_x + (cyc_w - tw) * 0.5, wy + 42.0, 12.0, palette::ACCENT3, true);
                 if clicked && (whov || cyc_hov) {
@@ -5628,8 +6049,8 @@ impl LauncherApp {
                     }
                 }
             } else {
-                fonts.draw("Quick-Join Multiplayer Server", mx0 + 24.0, wy + 14.0, 12.0, palette::MUTED, false);
-                let addr = pm.profile.quick_play_server.as_deref().unwrap_or("Disabled");
+                fonts.draw(t("profile_quickjoin"), mx0 + 24.0, wy + 14.0, 12.0, palette::MUTED, false);
+                let addr = pm.profile.quick_play_server.as_deref().unwrap_or(t("profile_disabled"));
                 draw_rounded_rect(mx0 + 24.0, wy + 22.0, mw - 48.0, 32.0, 8.0, palette::BG2);
                 fonts.draw_mono(addr, mx0 + 36.0, wy + 42.0, 12.0, palette::ONLINE);
             }
@@ -5649,9 +6070,9 @@ impl LauncherApp {
             );
 
             let mode_title = if pm.profile.standalone_migrated {
-                "Standalone Mode Active — Prism Updates Auto-Install"
+                t("profile_standalone_active")
             } else {
-                "Direct Launch Active (Live Prism Folder + Auto-Sync)"
+                t("profile_direct_active")
             };
             fonts.draw(
                 mode_title,
@@ -5667,8 +6088,7 @@ impl LauncherApp {
 
             // Auto-sync Prism toggle row
             let tr_y = py + 56.0;
-            fonts.draw(
-                "Auto-install updates made in Prism profile",
+            fonts.draw(t("profile_autosync"),
                 mx0 + 38.0,
                 tr_y + 16.0,
                 12.0,
@@ -5709,9 +6129,9 @@ impl LauncherApp {
                     palette::ACCENT2,
                 );
                 let mlbl = if pm.profile.standalone_migrated {
-                    "Re-Copy Full Standalone"
+                    t("profile_recopy")
                 } else {
-                    "Make Standalone (Copy off Prism)"
+                    t("profile_make_standalone_copy")
                 };
                 let tw = fonts.measure(mlbl, 12.0, true).width;
                 fonts.draw(mlbl, mx0 + 38.0 + (act_w - tw) * 0.5, act_y + 20.0, 12.0, palette::BTN_INK, true);
@@ -5726,9 +6146,9 @@ impl LauncherApp {
                 draw_rounded_rect(sy_x, act_y, sy_w, 32.0, 8.0, if sy_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 });
                 draw_rounded_rect_lines(sy_x, act_y, sy_w, 32.0, 8.0, 1.0, if sy_hov { palette::ACCENT } else { palette::LINE2 });
                 let sylbl = if self.pending_prism_sync.is_some() {
-                    "Syncing..."
+                    t("prism_syncing")
                 } else {
-                    "Sync Prism Now"
+                    t("prism_sync_now")
                 };
                 let tw = fonts.measure(sylbl, 11.5, true).width;
                 fonts.draw(sylbl, sy_x + (sy_w - tw) * 0.5, act_y + 20.0, 11.5, palette::ACCENT3, true);
@@ -5742,7 +6162,7 @@ impl LauncherApp {
                     let sw_hov = point_in_rect(mx, my, sw_x, act_y, sw_w, 32.0);
                     draw_rounded_rect(sw_x, act_y, sw_w, 32.0, 8.0, palette::SURFACE2);
                     draw_rounded_rect_lines(sw_x, act_y, sw_w, 32.0, 8.0, 1.0, if sw_hov { palette::ACCENT } else { palette::LINE2 });
-                    let slbl = "Use Live Prism Folder";
+                    let slbl = t("action_use_live_prism");
                     let tw = fonts.measure(slbl, 11.0, false).width;
                     fonts.draw(slbl, sw_x + (sw_w - tw) * 0.5, act_y + 20.0, 11.0, palette::MUTED, false);
                     if clicked && sw_hov {
@@ -5757,7 +6177,7 @@ impl LauncherApp {
             let open_hov = point_in_rect(mx, my, mx0 + 24.0, by, open_w, 34.0);
             draw_rounded_rect(mx0 + 24.0, by, open_w, 34.0, 9.0, palette::SURFACE2);
             draw_rounded_rect_lines(mx0 + 24.0, by, open_w, 34.0, 9.0, 1.0, if open_hov { palette::ACCENT } else { palette::LINE2 });
-            let olbl = "Open Game Folder";
+            let olbl = t("action_open_game_folder");
             let tw = fonts.measure(olbl, 12.5, false).width;
             fonts.draw(olbl, mx0 + 24.0 + (open_w - tw) * 0.5, by + 21.5, 12.5, palette::TXT, false);
             if clicked && open_hov {
@@ -5767,7 +6187,7 @@ impl LauncherApp {
             let save_x = mx0 + mw - 134.0;
             let save_hov = point_in_rect(mx, my, save_x, by, 110.0, 34.0);
             draw_rounded_rect_gradient(save_x, by, 110.0, 34.0, 9.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
-            let slbl = "Save";
+            let slbl = t("action_save");
             let tw = fonts.measure(slbl, 13.0, true).width;
             fonts.draw(slbl, save_x + (110.0 - tw) * 0.5, by + 22.0, 13.0, palette::BTN_INK, true);
             if clicked && save_hov {
@@ -5778,7 +6198,7 @@ impl LauncherApp {
             let cancel_hov = point_in_rect(mx, my, cancel_x, by, 92.0, 34.0);
             draw_rounded_rect(cancel_x, by, 92.0, 34.0, 9.0, palette::SURFACE2);
             draw_rounded_rect_lines(cancel_x, by, 92.0, 34.0, 9.0, 1.0, palette::LINE2);
-            let clbl = "Close";
+            let clbl = t("action_close");
             let tw = fonts.measure(clbl, 12.5, false).width;
             fonts.draw(clbl, cancel_x + (92.0 - tw) * 0.5, by + 21.5, 12.5, palette::MUTED, false);
             if clicked && cancel_hov {
@@ -5828,7 +6248,7 @@ impl LauncherApp {
                 }
                 self.refresh_readiness_for(&pm.entry_id);
                 self.save();
-                self.push_toast(format!("Saved {} runtime profile", pm.entry_name), palette::ONLINE);
+                self.push_toast(tf("toast_saved_runtime", &[&(pm.entry_name)]), palette::ONLINE);
             }
         } else if close_it {
             self.profile_modal = None;
@@ -5868,7 +6288,7 @@ impl LauncherApp {
             palette::ACCENT2,
         );
 
-        fonts.draw("Minecraft Account & Authentication", mx0 + 24.0, my0 + 36.0, 18.5, palette::TXT, true);
+        fonts.draw(t("account_title"), mx0 + 24.0, my0 + 36.0, 18.5, palette::TXT, true);
 
         // Current account summary box
         draw_rounded_rect(mx0 + 24.0, my0 + 52.0, mw - 48.0, 62.0, 12.0, palette::BG2);
@@ -5899,7 +6319,7 @@ impl LauncherApp {
         if let Some(am) = &mut self.account_modal {
             // Microsoft Sign-in Section
             let sy = my0 + 132.0;
-            fonts.draw("Microsoft Account (Standalone — no Prism needed)", mx0 + 24.0, sy + 12.0, 12.5, palette::ACCENT, true);
+            fonts.draw(t("account_ms_title"), mx0 + 24.0, sy + 12.0, 12.5, palette::ACCENT, true);
 
             if let Some(dev) = dev_snap {
                 draw_rounded_rect(mx0 + 24.0, sy + 22.0, mw - 48.0, 108.0, 12.0, palette::BG2);
@@ -5913,7 +6333,7 @@ impl LauncherApp {
                     let b_x = mx0 + mw - 220.0;
                     let b_hov = point_in_rect(mx, my, b_x, sy + 36.0, 180.0, 34.0);
                     draw_rounded_rect_gradient(b_x, sy + 36.0, 180.0, 34.0, 8.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
-                    fonts.draw("Copy Code & Open Link", b_x + 16.0, sy + 57.0, 12.0, palette::BTN_INK, true);
+                    fonts.draw(t("action_copy_code"), b_x + 16.0, sy + 57.0, 12.0, palette::BTN_INK, true);
                     if clicked && b_hov {
                         copy_and_open = Some((code.clone(), uri));
                     }
@@ -5924,12 +6344,12 @@ impl LauncherApp {
                 let cx = mx0 + 40.0;
                 let cy_b = sy + 98.0;
                 let chov = point_in_rect(mx, my, cx, cy_b, 110.0, 22.0);
-                fonts.draw("Cancel sign-in", cx, cy_b + 15.0, 11.5, if chov { palette::DESTRUCTIVE } else { palette::MUTED }, true);
+                fonts.draw(t("action_cancel_signin"), cx, cy_b + 15.0, 11.5, if chov { palette::DESTRUCTIVE } else { palette::MUTED }, true);
                 if clicked && chov {
                     cancel_device_flow = true;
                 }
             } else {
-                fonts.draw("Azure Client ID (auto-filled from existing session if available)", mx0 + 24.0, sy + 34.0, 11.5, palette::MUTED, false);
+                fonts.draw(t("account_client_id"), mx0 + 24.0, sy + 34.0, 11.5, palette::MUTED, false);
                 let box_y = sy + 42.0;
                 let box_w = mw - 48.0;
                 let active = am.active_field == 0;
@@ -5938,7 +6358,7 @@ impl LauncherApp {
                 draw_rounded_rect_lines(mx0 + 24.0, box_y, box_w, 32.0, 8.0, if active { 1.5 } else { 1.0 }, if active { palette::ACCENT } else { palette::LINE2 });
                 let caret = if active && ((self.time * 2.2) as i32 % 2 == 0) { "|" } else { "" };
                 let shown = if am.client_id.is_empty() && !active {
-                    "Optional Microsoft Azure App Client ID".to_string()
+                    t("account_client_id_optional").to_string()
                 } else {
                     truncate_text(fonts, &format!("{}{}", am.client_id, caret), 12.0, false, box_w - 20.0)
                 };
@@ -5952,7 +6372,7 @@ impl LauncherApp {
                 let b1_w = 176.0;
                 let b1_hov = point_in_rect(mx, my, mx0 + 24.0, by, b1_w, 34.0);
                 draw_rounded_rect_gradient(mx0 + 24.0, by, b1_w, 34.0, 9.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
-                fonts.draw("Sign in with Microsoft", mx0 + 40.0, by + 21.5, 12.5, palette::BTN_INK, true);
+                fonts.draw(t("action_signin_ms"), mx0 + 40.0, by + 21.5, 12.5, palette::BTN_INK, true);
                 if clicked && b1_hov {
                     start_device_flow = Some(am.client_id.clone());
                 }
@@ -5962,7 +6382,7 @@ impl LauncherApp {
                 let b2_hov = point_in_rect(mx, my, b2_x, by, b2_w, 34.0);
                 draw_rounded_rect(b2_x, by, b2_w, 34.0, 9.0, if b2_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 });
                 draw_rounded_rect_lines(b2_x, by, b2_w, 34.0, 9.0, 1.0, if b2_hov { palette::ACCENT } else { palette::LINE2 });
-                fonts.draw("Refresh Session", b2_x + 22.0, by + 21.5, 12.0, palette::TXT, true);
+                fonts.draw(t("action_refresh_session"), b2_x + 22.0, by + 21.5, 12.0, palette::TXT, true);
                 if clicked && b2_hov {
                     do_refresh = true;
                 }
@@ -5972,7 +6392,7 @@ impl LauncherApp {
                 let b3_hov = point_in_rect(mx, my, b3_x, by, b3_w, 34.0);
                 draw_rounded_rect(b3_x, by, b3_w, 34.0, 9.0, if b3_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 });
                 draw_rounded_rect_lines(b3_x, by, b3_w, 34.0, 9.0, 1.0, if b3_hov { palette::ACCENT } else { palette::LINE2 });
-                fonts.draw("Import from Prism", b3_x + 24.0, by + 21.5, 12.0, palette::ACCENT3, true);
+                fonts.draw(t("action_import_prism"), b3_x + 24.0, by + 21.5, 12.0, palette::ACCENT3, true);
                 if clicked && b3_hov {
                     do_prism_import = true;
                 }
@@ -5981,8 +6401,8 @@ impl LauncherApp {
             // Offline Dev Section
             let oy = my0 + 286.0;
             draw_line(mx0 + 24.0, oy - 10.0, mx0 + mw - 24.0, oy - 10.0, 1.0, palette::LINE);
-            fonts.draw("Offline / Local Test Mode (Instant solo StillBell testing)", mx0 + 24.0, oy + 12.0, 12.5, palette::ACCENT, true);
-            fonts.draw("Player Username", mx0 + 24.0, oy + 34.0, 11.5, palette::MUTED, false);
+            fonts.draw(t("account_offline_title"), mx0 + 24.0, oy + 12.0, 12.5, palette::ACCENT, true);
+            fonts.draw(t("account_username"), mx0 + 24.0, oy + 34.0, 11.5, palette::MUTED, false);
 
             let ob_y = oy + 42.0;
             let ob_w = mw - 220.0;
@@ -6001,7 +6421,7 @@ impl LauncherApp {
             let obtn_hov = point_in_rect(mx, my, obtn_x, ob_y, obtn_w, 34.0);
             draw_rounded_rect(obtn_x, ob_y, obtn_w, 34.0, 9.0, if obtn_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 });
             draw_rounded_rect_lines(obtn_x, ob_y, obtn_w, 34.0, 9.0, 1.0, if obtn_hov { palette::ACCENT } else { palette::LINE2 });
-            fonts.draw("Use Offline Dev", obtn_x + 28.0, ob_y + 21.5, 12.5, palette::TXT, true);
+            fonts.draw(t("action_use_offline"), obtn_x + 28.0, ob_y + 21.5, 12.5, palette::TXT, true);
             if clicked && obtn_hov {
                 switch_offline = Some(am.offline_name.clone());
             }
@@ -6012,8 +6432,8 @@ impl LauncherApp {
             let c_hov = point_in_rect(mx, my, c_x, c_y, 94.0, 34.0);
             draw_rounded_rect(c_x, c_y, 94.0, 34.0, 9.0, palette::SURFACE2);
             draw_rounded_rect_lines(c_x, c_y, 94.0, 34.0, 9.0, 1.0, if c_hov { palette::ACCENT } else { palette::LINE2 });
-            let tw = fonts.measure("Done", 13.0, true).width;
-            fonts.draw("Done", c_x + (94.0 - tw) * 0.5, c_y + 22.0, 13.0, palette::TXT, true);
+            let tw = fonts.measure(t("action_done"), 13.0, true).width;
+            fonts.draw(t("action_done"), c_x + (94.0 - tw) * 0.5, c_y + 22.0, 13.0, palette::TXT, true);
             if clicked && c_hov {
                 close_it = true;
             }
@@ -6022,7 +6442,7 @@ impl LauncherApp {
         if let Some((code, uri)) = copy_and_open {
             copy_to_clipboard(&code);
             open_url(&uri);
-            self.push_toast(format!("Copied code {} and opened Microsoft link", code), palette::ONLINE);
+            self.push_toast(tf("toast_copied_code", &[&(code)]), palette::ONLINE);
         }
         if cancel_device_flow {
             if let Some(d) = &self.device_login {
@@ -6047,11 +6467,11 @@ impl LauncherApp {
                     am.offline_name = acc.username.clone();
                 }
                 self.push_toast(
-                    format!("Imported Microsoft account '{}' into standalone store", acc.username),
+                    tf("toast_imported_ms_account", &[&(acc.username)]),
                     palette::ONLINE,
                 );
             } else {
-                self.push_toast("No Microsoft account found in PrismLauncher", palette::DESTRUCTIVE);
+                self.push_toast(t("error_no_prism_account"), palette::DESTRUCTIVE);
             }
         }
         if let Some(name) = switch_offline {
@@ -6060,7 +6480,7 @@ impl LauncherApp {
                 save_account(&acc);
             }
             self.account = acc.clone();
-            self.push_toast(format!("Switched to Offline Dev ({})", acc.username), palette::ACCENT3);
+            self.push_toast(tf("toast_switched_offline", &[&(acc.username)]), palette::ACCENT3);
         }
         if close_it {
             self.account_modal = None;
@@ -6091,18 +6511,12 @@ impl LauncherApp {
         draw_rounded_rect_lines(mx0, my0, mw, mh, 16.0, 1.2, palette::LINE2);
 
         let sess = self.runner.snapshot();
-        fonts.draw("Live Minecraft Console & Crash Doctor", mx0 + 24.0, my0 + 34.0, 18.0, palette::TXT, true);
+        fonts.draw(t("console_title"), mx0 + 24.0, my0 + 34.0, 18.0, palette::TXT, true);
 
         let status_str = match &sess {
-            Some(s) if s.running => format!(
-                "{}  •  Running (PID {})  •  {:02}:{:02}",
-                s.title,
-                s.pid,
-                s.uptime_secs / 60,
-                s.uptime_secs % 60
-            ),
+            Some(s) if s.running => tf("console_line", &[&(s.title), &(s.pid), &(s.uptime_secs / 60), &(s.uptime_secs % 60)]),
             Some(s) => format!("{}  •  {}", s.title, s.status_text),
-            None => "No Minecraft session launched yet. Click Play on StillBell to stream live FML logs here.".to_string(),
+            None => t("console_empty").to_string(),
         };
         fonts.draw(
             &status_str,
@@ -6125,7 +6539,7 @@ impl LauncherApp {
             draw_rounded_rect(mx0 + 24.0, log_y, mw - 48.0, bh, 10.0, with_alpha(palette::DESTRUCTIVE, 0.16));
             draw_rounded_rect_lines(mx0 + 24.0, log_y, mw - 48.0, bh, 10.0, 1.2, palette::DESTRUCTIVE);
             fonts.draw(
-                &format!("Crash Doctor [{}]: {}", crash.code, crash.title),
+                &tf("console_crash", &[&(crash.code), &(crash.title)]),
                 mx0 + 36.0,
                 log_y + 22.0,
                 13.0,
@@ -6133,7 +6547,7 @@ impl LauncherApp {
                 true,
             );
             fonts.draw(&crash.summary, mx0 + 36.0, log_y + 40.0, 11.5, palette::TXT, false);
-            fonts.draw(&format!("Tip: {}", crash.advice), mx0 + 36.0, log_y + 56.0, 11.5, palette::ACCENT3, false);
+            fonts.draw(&tf("console_tip", &[&(crash.advice)]), mx0 + 36.0, log_y + 56.0, 11.5, palette::ACCENT3, false);
             log_y += bh + 12.0;
         }
 
@@ -6160,8 +6574,7 @@ impl LauncherApp {
                 fonts.draw_mono(&shown, mx0 + 36.0, log_y + 20.0 + i as f32 * line_h, 11.0, col);
             }
         } else {
-            fonts.draw_mono(
-                "Ready — StillBell launches net.neoforged.fml.startup.Client directly via Java 25.",
+            fonts.draw_mono(t("console_ready"),
                 mx0 + 36.0,
                 log_y + 24.0,
                 11.5,
@@ -6175,10 +6588,10 @@ impl LauncherApp {
             let stop_hov = point_in_rect(mx, my, mx0 + 24.0, by, 118.0, 34.0);
             draw_rounded_rect(mx0 + 24.0, by, 118.0, 34.0, 9.0, with_alpha(palette::DESTRUCTIVE, 0.20));
             draw_rounded_rect_lines(mx0 + 24.0, by, 118.0, 34.0, 9.0, 1.0, palette::DESTRUCTIVE);
-            fonts.draw("Stop Game", mx0 + 47.0, by + 21.5, 12.5, palette::DESTRUCTIVE, true);
+            fonts.draw(t("action_stop_game"), mx0 + 47.0, by + 21.5, 12.5, palette::DESTRUCTIVE, true);
             if clicked && stop_hov {
                 self.runner.stop_game();
-                self.push_toast("Stopped running Minecraft process", palette::ACCENT);
+                self.push_toast(t("toast_process_stopped"), palette::ACCENT);
             }
         }
 
@@ -6186,19 +6599,19 @@ impl LauncherApp {
         let cp_hov = point_in_rect(mx, my, cp_x, by, 102.0, 34.0);
         draw_rounded_rect(cp_x, by, 102.0, 34.0, 9.0, palette::SURFACE2);
         draw_rounded_rect_lines(cp_x, by, 102.0, 34.0, 9.0, 1.0, if cp_hov { palette::ACCENT } else { palette::LINE2 });
-        fonts.draw("Copy Logs", cp_x + 18.0, by + 21.5, 12.5, palette::TXT, false);
+        fonts.draw(t("action_copy_logs"), cp_x + 18.0, by + 21.5, 12.5, palette::TXT, false);
         if clicked && cp_hov {
             if let Some(s) = &sess {
                 copy_to_clipboard(&s.logs.join("\n"));
-                self.push_toast("Copied console logs to clipboard", palette::ONLINE);
+                self.push_toast(t("toast_logs_copied"), palette::ONLINE);
             }
         }
 
         let cl_x = mx0 + mw - 118.0;
         let cl_hov = point_in_rect(mx, my, cl_x, by, 94.0, 34.0);
         draw_rounded_rect_gradient(cl_x, by, 94.0, 34.0, 9.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
-        let tw = fonts.measure("Close", 13.0, true).width;
-        fonts.draw("Close", cl_x + (94.0 - tw) * 0.5, by + 22.0, 13.0, palette::BTN_INK, true);
+        let tw = fonts.measure(t("action_close"), 13.0, true).width;
+        fonts.draw(t("action_close"), cl_x + (94.0 - tw) * 0.5, by + 22.0, 13.0, palette::BTN_INK, true);
         if clicked && cl_hov {
             self.show_console = false;
         }
@@ -6240,9 +6653,9 @@ impl LauncherApp {
 
         let is_edit = self.modal.as_ref().and_then(|m| m.editing_index).is_some();
         let heading = if is_edit {
-            "Configure Entry"
+            t("modal_configure_entry")
         } else {
-            "Add Game, Server, or TovieIT App"
+            t("modal_add_entry")
         };
         fonts.draw(heading, mx0 + 24.0, my0 + 38.0, 19.0, palette::TXT, true);
 
@@ -6252,7 +6665,7 @@ impl LauncherApp {
 
         if let Some(m) = &mut self.modal {
             let ky = my0 + 54.0;
-            fonts.draw("Type", mx0 + 24.0, ky + 16.0, 12.0, palette::MUTED, false);
+            fonts.draw(t("console_type"), mx0 + 24.0, ky + 16.0, 12.0, palette::MUTED, false);
             let mut kx = mx0 + 82.0;
             for k in [EntryKind::Game, EntryKind::App, EntryKind::Server] {
                 let lbl = k.label();
@@ -6274,18 +6687,18 @@ impl LauncherApp {
             }
 
             let fields = [
-                ("Title Name", m.name.clone(), "e.g. StillBell or My TovieIT App"),
-                ("Subtitle", m.subtitle.clone(), "Short one-line description"),
-                ("Version", m.version.clone(), "e.g. 26.3 or 1.0.0"),
+                (t("modal_title_name"), m.name.clone(), t("modal_title_placeholder")),
+                (t("modal_subtitle"), m.subtitle.clone(), t("modal_subtitle_placeholder")),
+                (t("modal_version"), m.version.clone(), t("modal_version_placeholder")),
                 (
                     if m.kind == EntryKind::Server {
-                        "Server Address or Local Path"
+                        t("modal_target")
                     } else {
                         "Game Directory, Local .exe Path or Web URL"
                     },
                     m.target.clone(),
                     if m.kind == EntryKind::Server {
-                        "e.g. smp.socialrejects.xyz"
+                        t("modal_target_placeholder")
                     } else {
                         r"e.g. C:\Games\StillBell\StillBell.exe"
                     },
@@ -6333,7 +6746,7 @@ impl LauncherApp {
             let save_x = mx0 + mw - 134.0;
             let save_hov = point_in_rect(mx, my, save_x, by, 110.0, 36.0);
             draw_rounded_rect_gradient(save_x, by, 110.0, 36.0, 9.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
-            let slbl = "Save";
+            let slbl = t("action_save");
             let tw = fonts.measure(slbl, 13.5, true).width;
             fonts.draw(slbl, save_x + (110.0 - tw) * 0.5, by + 23.0, 13.5, palette::BTN_INK, true);
             if clicked && save_hov {
@@ -6344,7 +6757,7 @@ impl LauncherApp {
             let cancel_hov = point_in_rect(mx, my, cancel_x, by, 94.0, 36.0);
             draw_rounded_rect(cancel_x, by, 94.0, 36.0, 9.0, palette::SURFACE2);
             draw_rounded_rect_lines(cancel_x, by, 94.0, 36.0, 9.0, 1.0, palette::LINE2);
-            let clbl = "Cancel";
+            let clbl = t("action_cancel");
             let tw = fonts.measure(clbl, 13.0, false).width;
             fonts.draw(clbl, cancel_x + (94.0 - tw) * 0.5, by + 23.0, 13.0, palette::MUTED, false);
             if clicked && cancel_hov {
@@ -6364,7 +6777,7 @@ impl LauncherApp {
                     1.0,
                     if del_hov { palette::DESTRUCTIVE } else { palette::LINE2 },
                 );
-                let dlbl = "Remove";
+                let dlbl = t("action_remove");
                 let tw = fonts.measure(dlbl, 12.5, true).width;
                 fonts.draw(dlbl, del_x + (96.0 - tw) * 0.5, by + 23.0, 12.5, palette::DESTRUCTIVE, true);
                 if clicked && del_hov {
@@ -6383,9 +6796,9 @@ impl LauncherApp {
                 self.selected_id = self.entries[0].id.clone();
                 self.modal = None;
                 self.save();
-                self.push_toast(format!("Removed {}", removed.name), palette::ACCENT);
+                self.push_toast(tf("toast_removed", &[&(removed.name)]), palette::ACCENT);
             } else {
-                self.push_toast("Keep at least one item in your library", palette::DESTRUCTIVE);
+                self.push_toast(t("error_keep_one"), palette::DESTRUCTIVE);
             }
         }
     }
@@ -6423,8 +6836,7 @@ impl LauncherApp {
             palette::ACCENT2,
         );
 
-        fonts.draw(
-            "StillBell Dev Build Access",
+        fonts.draw(t("devcode_title"),
             mx0 + 24.0,
             my0 + 38.0,
             20.0,
@@ -6434,15 +6846,12 @@ impl LauncherApp {
 
         let unlocked = self.stillbell_has_dev_code();
         let badge_txt = if unlocked {
-            format!(
-                "UNLOCKED • {}",
-                self.config
+            tf("devcode_unlocked", &[&(self.config
                     .stillbell_tester_label
                     .as_deref()
-                    .unwrap_or("Playtester")
-            )
+                    .unwrap_or(t("badge_playtester")))])
         } else {
-            "LOCKED • DEV CODE REQUIRED".to_string()
+            t("devcode_locked").to_string()
         };
         let bw = fonts.measure(&badge_txt, 10.5, true).width + 22.0;
         let bx = mx0 + mw - 24.0 - bw;
@@ -6472,24 +6881,21 @@ impl LauncherApp {
             true,
         );
 
-        fonts.draw(
-            "Redeem a Discord Playtester Code to unlock private StillBell Dev Builds,",
+        fonts.draw(t("devcode_body_1"),
             mx0 + 24.0,
             my0 + 66.0,
             12.5,
             palette::MUTED,
             false,
         );
-        fonts.draw(
-            "auto-whitelist your Minecraft account on tovie.it.com:40025 (Combat & Professions),",
+        fonts.draw(t("devcode_body_2"),
             mx0 + 24.0,
             my0 + 84.0,
             12.5,
             palette::MUTED,
             false,
         );
-        fonts.draw(
-            "and enable direct GitHub Feedback reporting.",
+        fonts.draw(t("devcode_body_3"),
             mx0 + 24.0,
             my0 + 102.0,
             12.5,
@@ -6501,10 +6907,7 @@ impl LauncherApp {
         let info_y = my0 + 118.0;
         draw_rounded_rect(mx0 + 24.0, info_y, mw - 48.0, 34.0, 9.0, palette::BG2);
         draw_rounded_rect_lines(mx0 + 24.0, info_y, mw - 48.0, 34.0, 9.0, 1.0, palette::LINE);
-        let acct_line = format!(
-            "Auto-Whitelist Account: {}   •   VPS Server: {}",
-            self.account.username, STILLBELL_TEST_SERVER_ADDR
-        );
+        let acct_line = tf("account_whitelist_line", &[&(self.account.username), &(STILLBELL_TEST_SERVER_ADDR)]);
         fonts.draw(&acct_line, mx0 + 36.0, info_y + 21.5, 11.5, palette::ACCENT3, false);
 
         let mut do_verify = false;
@@ -6513,7 +6916,7 @@ impl LauncherApp {
 
         if let Some(m) = &mut self.dev_code_modal {
             let fy = my0 + 170.0;
-            fonts.draw("Dev Build Code (Ctrl+V or Paste)", mx0 + 24.0, fy, 12.0, palette::MUTED, false);
+            fonts.draw(t("devcode_label"), mx0 + 24.0, fy, 12.0, palette::MUTED, false);
 
             let box_y = fy + 10.0;
             let paste_w = 78.0;
@@ -6522,7 +6925,7 @@ impl LauncherApp {
             draw_rounded_rect_lines(mx0 + 24.0, box_y, box_w, 38.0, 9.0, 1.5, palette::ACCENT);
 
             if m.code_input.is_empty() {
-                fonts.draw("STILLBELL-XXXX-XXXX", mx0 + 36.0, box_y + 24.0, 13.5, palette::FAINT, false);
+                fonts.draw(t("devcode_placeholder"), mx0 + 36.0, box_y + 24.0, 13.5, palette::FAINT, false);
             } else {
                 let caret = if !m.verifying && ((self.time * 2.2) as i32 % 2 == 0) { "|" } else { "" };
                 fonts.draw_mono(
@@ -6553,7 +6956,7 @@ impl LauncherApp {
                 1.0,
                 if p_hov { palette::ACCENT } else { palette::LINE2 },
             );
-            let plbl = "Paste";
+            let plbl = t("action_paste");
             let tw = fonts.measure(plbl, 12.5, true).width;
             fonts.draw(plbl, px + (paste_w - tw) * 0.5, box_y + 24.0, 12.5, palette::TXT, true);
             if clicked && p_hov && !m.verifying {
@@ -6593,7 +6996,7 @@ impl LauncherApp {
                     1.0,
                     if clr_hov { palette::DESTRUCTIVE } else { palette::LINE2 },
                 );
-                let lbl = "Remove Code";
+                let lbl = t("action_remove_code");
                 let tw = fonts.measure(lbl, 12.0, true).width;
                 fonts.draw(lbl, mx0 + 24.0 + (112.0 - tw) * 0.5, by + 23.0, 12.0, palette::DESTRUCTIVE, true);
                 if clicked && clr_hov && !m.verifying {
@@ -6614,7 +7017,7 @@ impl LauncherApp {
                 palette::ACCENT,
                 palette::ACCENT2,
             );
-            let ok_lbl = if m.verifying { "Verifying..." } else { "Verify & Unlock" };
+            let ok_lbl = if m.verifying { t("devcode_verifying_btn") } else { t("devcode_verify") };
             let tw = fonts.measure(ok_lbl, 13.0, true).width;
             fonts.draw(ok_lbl, ok_x + (ok_w - tw) * 0.5, by + 23.0, 13.0, palette::BTN_INK, true);
             if clicked && ok_hov && !m.verifying {
@@ -6625,8 +7028,8 @@ impl LauncherApp {
             let cancel_hov = point_in_rect(mx, my, cancel_x, by, 92.0, 36.0);
             draw_rounded_rect(cancel_x, by, 92.0, 36.0, 9.0, palette::SURFACE2);
             draw_rounded_rect_lines(cancel_x, by, 92.0, 36.0, 9.0, 1.0, palette::LINE2);
-            let tw = fonts.measure("Cancel", 13.0, false).width;
-            fonts.draw("Cancel", cancel_x + (92.0 - tw) * 0.5, by + 23.0, 13.0, palette::MUTED, false);
+            let tw = fonts.measure(t("action_cancel"), 13.0, false).width;
+            fonts.draw(t("action_cancel"), cancel_x + (92.0 - tw) * 0.5, by + 23.0, 13.0, palette::MUTED, false);
             if clicked && cancel_hov {
                 do_close = true;
             }
@@ -6641,7 +7044,7 @@ impl LauncherApp {
             self.remote_manifests.remove("stillbell");
             self.dev_code_modal = None;
             self.save();
-            self.push_toast("Removed StillBell Dev Code from this PC", palette::ACCENT);
+            self.push_toast(t("toast_dev_code_removed"), palette::ACCENT);
         } else if do_verify {
             self.submit_dev_code_modal();
         }
@@ -6680,9 +7083,8 @@ impl LauncherApp {
             palette::ACCENT2,
         );
 
-        fonts.draw("Send StillBell Feedback", mx0 + 24.0, my0 + 38.0, 20.0, palette::TXT, true);
-        fonts.draw(
-            "Opens a tracked GitHub Issue on GekkeTovie/stillbell for Tovie, Claude, Antigravity & ChatGPT.",
+        fonts.draw(t("action_send_feedback"), mx0 + 24.0, my0 + 38.0, 20.0, palette::TXT, true);
+        fonts.draw(t("feedback_sub"),
             mx0 + 24.0,
             my0 + 58.0,
             12.0,
@@ -6698,7 +7100,7 @@ impl LauncherApp {
         if let Some(m) = &mut self.feedback_modal {
             // Category pills
             let cy = my0 + 74.0;
-            fonts.draw("Category", mx0 + 24.0, cy + 16.0, 12.0, palette::MUTED, false);
+            fonts.draw(t("feedback_category"), mx0 + 24.0, cy + 16.0, 12.0, palette::MUTED, false);
             let mut cx = mx0 + 96.0;
             for cat in FeedbackCategory::ALL {
                 let lbl = cat.label();
@@ -6721,7 +7123,7 @@ impl LauncherApp {
 
             // Title field (active_field == 0)
             let t_y = my0 + 114.0;
-            fonts.draw("Short Title", mx0 + 24.0, t_y + 12.0, 12.0, palette::MUTED, false);
+            fonts.draw(t("feedback_short_title"), mx0 + 24.0, t_y + 12.0, 12.0, palette::MUTED, false);
             let t_box = t_y + 18.0;
             let bw = mw - 48.0;
             let t_active = m.active_field == 0;
@@ -6737,7 +7139,7 @@ impl LauncherApp {
                 if t_active { palette::ACCENT } else if t_hov { palette::LINE_STRONG } else { palette::LINE2 },
             );
             if m.title.is_empty() && !t_active {
-                fonts.draw("e.g. Wardblade parry timing feels too late against Duelist", mx0 + 36.0, t_box + 23.0, 12.5, palette::FAINT, false);
+                fonts.draw(t("feedback_title_example"), mx0 + 36.0, t_box + 23.0, 12.5, palette::FAINT, false);
             } else {
                 let caret = if t_active && ((self.time * 2.2) as i32 % 2 == 0) { "|" } else { "" };
                 let shown = truncate_text(fonts, &format!("{}{}", m.title, caret), 13.0, false, bw - 24.0);
@@ -6749,7 +7151,7 @@ impl LauncherApp {
 
             // Description multi-line field (active_field == 1)
             let d_y = my0 + 180.0;
-            fonts.draw("Details / Steps to Reproduce (Enter = new line, Ctrl+V = paste)", mx0 + 24.0, d_y + 12.0, 12.0, palette::MUTED, false);
+            fonts.draw(t("feedback_details"), mx0 + 24.0, d_y + 12.0, 12.0, palette::MUTED, false);
             let d_box = d_y + 18.0;
             let d_h = 128.0;
             let d_active = m.active_field == 1;
@@ -6765,7 +7167,7 @@ impl LauncherApp {
                 if d_active { palette::ACCENT } else if d_hov { palette::LINE_STRONG } else { palette::LINE2 },
             );
             if m.description.is_empty() && !d_active {
-                fonts.draw("Describe what happened in Combat Arena or Professions Testhal...", mx0 + 36.0, d_box + 24.0, 12.5, palette::FAINT, false);
+                fonts.draw(t("feedback_details_example"), mx0 + 36.0, d_box + 24.0, 12.5, palette::FAINT, false);
             } else {
                 let caret = if d_active && ((self.time * 2.2) as i32 % 2 == 0) { "|" } else { "" };
                 let display = format!("{}{}", m.description, caret);
@@ -6788,7 +7190,7 @@ impl LauncherApp {
 
             // Tester name field (active_field == 2)
             let n_y = my0 + 338.0;
-            fonts.draw("Minecraft / Discord Name", mx0 + 24.0, n_y + 12.0, 12.0, palette::MUTED, false);
+            fonts.draw(t("feedback_name"), mx0 + 24.0, n_y + 12.0, 12.0, palette::MUTED, false);
             let n_box = n_y + 18.0;
             let n_w = 240.0;
             let n_active = m.active_field == 2;
@@ -6812,7 +7214,7 @@ impl LauncherApp {
 
             // Attach sanitized logs toggle on the right of Tester Name
             let tog_x = mx0 + 284.0;
-            fonts.draw("Attach sanitized recent game log & version", tog_x + 54.0, n_box + 21.5, 11.5, palette::TXT, false);
+            fonts.draw(t("feedback_attach"), tog_x + 54.0, n_box + 21.5, 11.5, palette::TXT, false);
             if draw_toggle(tog_x, n_box + 5.0, m.attach_logs, mx, my, clicked) && !m.submitting {
                 m.attach_logs = !m.attach_logs;
             }
@@ -6820,8 +7222,7 @@ impl LauncherApp {
             // Status / warning banner
             let st_y = my0 + 412.0;
             if !has_code {
-                fonts.draw(
-                    "Redeem a StillBell Dev Code first to submit Issues directly from the launcher.",
+                fonts.draw(t("feedback_need_code"),
                     mx0 + 24.0,
                     st_y + 12.0,
                     12.0,
@@ -6837,8 +7238,7 @@ impl LauncherApp {
                 let shown = truncate_text(fonts, msg, 12.0, false, bw);
                 fonts.draw(&shown, mx0 + 24.0, st_y + 12.0, 12.0, col, false);
             } else {
-                fonts.draw(
-                    "Sensitive tokens & local Windows usernames are automatically redacted before sending.",
+                fonts.draw(t("feedback_privacy"),
                     mx0 + 24.0,
                     st_y + 12.0,
                     11.0,
@@ -6854,11 +7254,11 @@ impl LauncherApp {
             let sub_hov = point_in_rect(mx, my, sub_x, by, sub_w, 36.0);
             draw_rounded_rect_gradient(sub_x, by, sub_w, 36.0, 9.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
             let slbl = if !has_code {
-                "Enter Dev Code"
+                t("feedback_enter_devcode")
             } else if m.submitting {
-                "Submitting..."
+                t("feedback_submitting")
             } else {
-                "Submit to GitHub"
+                t("feedback_submit")
             };
             let tw = fonts.measure(slbl, 13.0, true).width;
             fonts.draw(slbl, sub_x + (sub_w - tw) * 0.5, by + 23.0, 13.0, palette::BTN_INK, true);
@@ -6874,8 +7274,8 @@ impl LauncherApp {
             let cancel_hov = point_in_rect(mx, my, cancel_x, by, 92.0, 36.0);
             draw_rounded_rect(cancel_x, by, 92.0, 36.0, 9.0, palette::SURFACE2);
             draw_rounded_rect_lines(cancel_x, by, 92.0, 36.0, 9.0, 1.0, palette::LINE2);
-            let tw = fonts.measure("Cancel", 13.0, false).width;
-            fonts.draw("Cancel", cancel_x + (92.0 - tw) * 0.5, by + 23.0, 13.0, palette::MUTED, false);
+            let tw = fonts.measure(t("action_cancel"), 13.0, false).width;
+            fonts.draw(t("action_cancel"), cancel_x + (92.0 - tw) * 0.5, by + 23.0, 13.0, palette::MUTED, false);
             if clicked && cancel_hov {
                 do_close = true;
             }
@@ -6885,7 +7285,7 @@ impl LauncherApp {
             self.feedback_modal = None;
         } else if open_code_instead {
             self.feedback_modal = None;
-            self.open_dev_code_modal(Some("Enter your Dev Code to unlock StillBell downloads & GitHub Feedback."));
+            self.open_dev_code_modal(Some(t("devcode_modal_short")));
         } else if do_submit {
             self.submit_feedback_modal();
         }
@@ -6932,16 +7332,16 @@ impl LauncherApp {
             palette::ACCENT2,
         );
 
-        let heading = format!("{} — Patch Notes", entry.name);
+        let heading = tf("patchnotes_title", &[&(entry.name)]);
         fonts.draw(&heading, mx0 + 24.0, my0 + 38.0, 20.0, palette::TXT, true);
 
         let has_update = entry.has_update();
         let pill_txt = if !entry.installed {
-            format!("AVAILABLE • v{}", entry.latest_version)
+            tf("patchnotes_available", &[&(entry.latest_version)])
         } else if has_update {
-            format!("UPDATE READY • v{} -> v{}", entry.version, entry.latest_version)
+            tf("patchnotes_ready", &[&(entry.version), &(entry.latest_version)])
         } else {
-            format!("UP TO DATE • v{}", entry.version)
+            tf("patchnotes_current", &[&(entry.version)])
         };
         let pw = fonts.measure(&pill_txt, 10.5, true).width + 22.0;
         let px = mx0 + mw - 24.0 - pw;
@@ -6977,16 +7377,11 @@ impl LauncherApp {
             } else {
                 man.published_at.chars().take(10).collect()
             };
-            format!(
-                "Remote manifest v{}  •  Published {}  •  {} pack files  •  Delta updates enabled",
-                man.version,
-                pub_str,
-                man.files.len()
-            )
+            tf("patchnotes_manifest", &[&(man.version), &(pub_str), &(man.files.len())])
         } else if entry.is_stillbell() && !self.stillbell_has_dev_code() && self.persist_changes {
-            "Redeem a StillBell Dev Code to pull live private Dev Build updates & patch notes.".to_string()
+            t("patchnotes_dev_hint").to_string()
         } else {
-            format!("{}  •  Auto-checks on startup & every 5 minutes", entry.subtitle)
+            tf("patchnotes_auto", &[&(entry.subtitle)])
         };
         let meta_t = truncate_text(fonts, &meta_line, 12.0, false, mw - 48.0);
         fonts.draw(&meta_t, mx0 + 24.0, my0 + 62.0, 12.0, palette::MUTED, false);
@@ -7111,7 +7506,7 @@ impl LauncherApp {
             1.0,
             if chk_hov { palette::ACCENT } else { palette::LINE2 },
         );
-        let chklbl = "Check for Update";
+        let chklbl = t("action_check_update");
         let tw = fonts.measure(chklbl, 12.5, true).width;
         fonts.draw(chklbl, mx0 + 24.0 + (chk_w - tw) * 0.5, by + 23.0, 12.5, palette::TXT, true);
         if clicked && chk_hov {
@@ -7124,8 +7519,8 @@ impl LauncherApp {
         let cl_hov = point_in_rect(mx, my, cl_x, by, cl_w, 36.0);
         draw_rounded_rect(cl_x, by, cl_w, 36.0, 9.0, palette::SURFACE2);
         draw_rounded_rect_lines(cl_x, by, cl_w, 36.0, 9.0, 1.0, if cl_hov { palette::ACCENT } else { palette::LINE2 });
-        let tw = fonts.measure("Close", 13.0, false).width;
-        fonts.draw("Close", cl_x + (cl_w - tw) * 0.5, by + 23.0, 13.0, palette::MUTED, false);
+        let tw = fonts.measure(t("action_close"), 13.0, false).width;
+        fonts.draw(t("action_close"), cl_x + (cl_w - tw) * 0.5, by + 23.0, 13.0, palette::MUTED, false);
         if clicked && cl_hov {
             do_close = true;
         }
@@ -7145,7 +7540,7 @@ impl LauncherApp {
                 palette::ACCENT,
                 palette::ACCENT2,
             );
-            let uplbl = if !entry.installed { "Install Now" } else { "Update Now" };
+            let uplbl = if !entry.installed { t("action_install_now") } else { "Update Now" };
             let tw = fonts.measure(uplbl, 13.0, true).width;
             fonts.draw(uplbl, up_x + (up_w - tw) * 0.5, by + 23.0, 13.0, palette::BTN_INK, true);
             if clicked && up_hov {
@@ -7194,6 +7589,10 @@ fn draw_nav_icon(tab: NavTab, cx: f32, cy: f32, color: Color) {
             draw_line(cx, cy - 3.0, cx, cy + 3.0, 1.5, color);
             draw_line(cx - 2.5, cy - 0.5, cx, cy - 3.0, 1.5, color);
             draw_line(cx + 2.5, cy - 0.5, cx, cy - 3.0, 1.5, color);
+        }
+        NavTab::Community => {
+            draw_circle_lines(cx - 2.6, cy, 4.6, 1.5, color);
+            draw_circle_lines(cx + 2.6, cy, 4.6, 1.5, color);
         }
         NavTab::Settings => {
             draw_circle_lines(cx, cy, 5.2, 1.8, color);
@@ -7249,6 +7648,21 @@ fn wrap_lines(fonts: &Fonts, text: &str, size: f32, max_w: f32, max_lines: usize
         lines.push(current);
     }
     lines
+}
+
+/// Stored entry states are kept in English in `library.json`; show them translated.
+fn localized_state_text(text: &str) -> String {
+    let key = match text {
+        "Ready" => "state_ready",
+        "Installed" => "state_installed",
+        "Not installed" => "state_not_installed",
+        "Not Installed" => "state_not_installed",
+        "Just now" => "state_just_now",
+        "Never" => "state_never",
+        "Imported" => "state_imported",
+        other => return other.to_string(),
+    };
+    t(key).to_string()
 }
 
 fn is_ctrl_v_pressed() -> bool {

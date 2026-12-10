@@ -19,6 +19,46 @@ A native **Rust + macroquad** desktop launcher styled in the warm dark obsidian 
 
 ---
 
+## Community Tab (Partner Projects)
+
+The **Community** tab (`5`) shows projects from other people that TovieIT and SocialRejects work with. Each project stays the author's own: the launcher shows the name, the author, one line about the project and links to their repository. Nothing is re-hosted, mirrored or bundled.
+
+| Project | Author | Install file this launcher offers |
+|---|---|---|
+| **Sidetone** | Dolfijn004 ([repo](https://github.com/Dolfijn004/Sidetone)) | Windows → `Sidetone-Setup-<version>.exe`, Linux → `Sidetone-<version>.AppImage`, both from the author's own GitHub release |
+
+How it works:
+
+- The list lives in **`assets/community.json`**. Add one object to `projects` (name, author, summary, repo, releases page, release API URL and accepted file endings per platform) and the tab shows it — no page code changes.
+- The launcher reads its own OS (`std::env::consts::OS`) and asks the GitHub API for `releases/latest`. It picks the matching asset: the Windows installer on Windows, the AppImage on Linux. No version number is hard-coded.
+- No matching file, a failed API call or an unknown platform shows a plain **All releases** / **Open releases page** link to `https://github.com/Dolfijn004/Sidetone/releases`, so a button is never dead.
+- Next to the project cards: the SocialRejects community block with the Discord (`https://dsc.gg/tovieit`) and the TovieIT GitHub (`https://github.com/GekkeTovie`).
+- An author logo is optional. Put a square PNG at `assets/community/<logo file from community.json>` and it is shown; without it the tab draws a neutral mark. See `assets/community/README.md`.
+
+---
+
+## Languages (English & Nederlands)
+
+The launcher UI comes in **English** and **Dutch**. Pick one in **Settings → Taal / Language**, with **System language** as the default: a Dutch Windows shows Dutch, every other or an unreadable system language shows English.
+
+The choice is saved in the normal config file (`%LOCALAPPDATA%\TovieITSocialRejectsLauncher\library.json`, field `"language"`: `"system"`, `"en"` or `"nl"`), so it survives a restart. No other file is written.
+
+How it works:
+
+- Each language is one file: **`assets/i18n/en.json`** and **`assets/i18n/nl.json`**. A file holds `code`, `name` (the language as it calls itself) and a `strings` block of flat `snake_case` keys.
+- **`build.rs`** collects every `assets/i18n/*.json` into `LANGUAGE_FILES`, so the app, the Settings chips and the tests all follow the folder.
+- **`src/i18n.rs`** is the runtime: `t("key")` for plain text, `tf("key", &[&args])` for texts with `{}` placeholders, `set_language`, `resolve` (saved setting → language) and `system_language` (`GetUserDefaultUILanguage` on Windows, `LC_ALL`/`LANG` elsewhere). A key that is missing in the chosen language shows the English text; an unknown or unreadable language falls back to English.
+- Tests in `src/i18n.rs` fail the build when a language misses a key, has an empty text, or when `src/ui.rs` draws a hard-coded literal.
+
+**Adding a third language** needs no Rust change:
+
+1. Copy `assets/i18n/en.json` to `assets/i18n/de.json` and set `"code": "de"`, `"name": "Deutsch"`.
+2. Translate the values in `strings` (keep the keys exactly as they are).
+3. Run `cargo build`: the file is picked up, the language appears in Settings, and `cargo test` checks that it is complete.
+4. Optional: map the system language id to the new code in `system_locale_code()` in `src/i18n.rs` so "System language" can pick it automatically.
+
+---
+
 ## Quick Start (For Players & Friends)
 
 1. Download **`tovieit-social-rejects-launcher.exe`** from the [Releases page](https://github.com/GekkeTovie/tovieit-social-rejects-launcher/releases/latest) (you can optionally verify its checksum with `tovieit-social-rejects-launcher.exe.sha256`).
@@ -40,7 +80,8 @@ A native **Rust + macroquad** desktop launcher styled in the warm dark obsidian 
 - **Official Tonebox Setup Integration**: Always runs the real Tonebox Setup executable when installing or updating Tonebox, then automatically detects the updated version from Windows Registry.
 - **Live Console & Crash Doctor**: Streams live Minecraft stdout/stderr inside the launcher (`L` shortcut) with automatic diagnosis for OOM, GPU/shader issues, Java 25 mismatches, and corrupt mod configs.
 - **Optional PrismLauncher Read-Only Auto-Sync**: Developers who also keep a local PrismLauncher profile can optionally import or live-sync Prism profiles without the launcher ever writing to Prism's folder.
-- **Keyboard Navigation & Polish**: Arrow keys to browse, `Enter` to launch, `1–6` to switch tabs, `/` to search, `L` for console, `U` to refresh updates, `Ctrl+V` paste in inputs, and embedded multi-resolution Windows icon (`16/32/48/64/256px`).
+- **Community Tab for Partner Projects**: A dedicated **Community** tab lists projects from people TovieIT works with — starting with **Sidetone by Dolfijn004** — with the correct official install file per OS, fetched from the author's GitHub release, plus the SocialRejects Discord and GitHub.
+- **Keyboard Navigation & Polish**: Arrow keys to browse, `Enter` to launch, `1–7` to switch tabs, `/` to search, `L` for console, `U` to refresh updates, `Ctrl+V` paste in inputs, and embedded multi-resolution Windows icon (`16/32/48/64/256px`).
 
 ---
 
@@ -111,6 +152,12 @@ cargo build --release
 .\target\debug\tovieit-social-rejects-launcher.exe --preview-devcode --screenshot shots\devcode-modal.png
 .\target\debug\tovieit-social-rejects-launcher.exe --preview-feedback --screenshot shots\feedback-modal.png
 .\target\debug\tovieit-social-rejects-launcher.exe --preview-patchnotes --screenshot shots\patchnotes-modal.png
+.\target\debug\tovieit-social-rejects-launcher.exe --preview-community --screenshot shots\community.png
+.\target\debug\tovieit-social-rejects-launcher.exe --preview-settings --screenshot shots\settings.png
+
+# Same page in both languages (--lang forces the language for that run)
+.\target\debug\tovieit-social-rejects-launcher.exe --preview-community --lang en --screenshot shots\community-en.png
+.\target\debug\tovieit-social-rejects-launcher.exe --preview-community --lang nl --screenshot shots\community-nl.png
 .\target\debug\tovieit-social-rejects-launcher.exe --dry-run-launch stillbell
 .\target\debug\tovieit-social-rejects-launcher.exe --dry-run-launch socialrejectssmp
 ```
@@ -126,6 +173,8 @@ cargo build --release
 - `src/mc_auth.rs` — Microsoft OAuth2 Device-Code sign-in, token refresh, one-time Prism account import, and Offline Dev mode.
 - `src/mc_ping.rs` — Native TCP Minecraft Server List Ping (SLP) for `smp.socialrejects.xyz`.
 - `src/ui.rs`, `src/theme.rs`, `src/artwork.rs`, `src/model.rs` — `tovie.it.com` night-theme UI, GPU rounded primitives, embedded StillBell & Tonebox artwork, and persistent library state.
+- `src/community.rs`, `assets/community.json` — Community tab data (partner projects), OS detection, GitHub release lookup and per-platform install file picker with a releases-page fallback.
+- `src/i18n.rs`, `assets/i18n/*.json` — Language runtime (`t`, `tf`, `set_language`, `resolve`, `system_language`) and one JSON text file per language; `build.rs` lists them in `LANGUAGE_FILES`.
 - `build.rs` — Zero-dependency PE resource generator embedding `assets/launcher.ico` (`16/32/48/64/256px`), version info, and PerMonitorV2 DPI manifest.
 
 ---
