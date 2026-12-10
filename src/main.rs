@@ -10,6 +10,7 @@ mod mc_ping;
 mod model;
 mod news;
 mod pack_updater;
+mod paths;
 mod selftest;
 mod theme;
 mod ui;
@@ -404,8 +405,146 @@ fn window_conf() -> Conf {
     }
 }
 
-#[macroquad::main(window_conf)]
-async fn main() {
+fn main() {
+    // `--linux-check` must work without a window, so it runs before macroquad starts.
+    if std::env::args().any(|arg| arg == "--linux-check") {
+        std::process::exit(run_linux_check());
+    }
+    #[cfg(target_os = "linux")]
+    if std::env::args().any(|arg| arg == "--install-linux") {
+        let exe = std::env::current_exe().unwrap_or_default();
+        match crate::installer::install_linux_launcher(&exe) {
+            Ok(path) => {
+                println!("Installed launcher: {}", path.display());
+                println!("Desktop entry: {}", crate::paths::desktop_file_on(
+                    crate::paths::Platform::Linux,
+                    &crate::paths::Env::from_process()
+                ).display());
+                std::process::exit(0);
+            }
+            Err(err) => {
+                eprintln!("Install failed: {}", err);
+                std::process::exit(1);
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if std::env::args().any(|arg| arg == "--uninstall-linux") {
+        match crate::installer::uninstall_linux_launcher() {
+            Ok(()) => {
+                println!("Removed the launcher, desktop entry and icon. Game files stay.");
+                std::process::exit(0);
+            }
+            Err(err) => {
+                eprintln!("Uninstall failed: {}", err);
+                std::process::exit(1);
+            }
+        }
+    }
+    macroquad::Window::from_config(window_conf(), app_main());
+}
+
+/// Reports the system, the folders the launcher uses and the libraries it needs.
+/// Exit code 0 means: this machine can run the launcher.
+fn run_linux_check() -> i32 {
+    let platform = crate::paths::Platform::current();
+    println!(
+        "TovieIT | Social Rejects Launcher {}",
+        crate::updater::CURRENT_VERSION
+    );
+    println!(
+        "system: {} / {} / {}",
+        platform.name(),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+
+    #[cfg(unix)]
+    if let Ok(release) = std::fs::read_to_string("/etc/os-release") {
+        for line in release.lines() {
+            if line.starts_with("PRETTY_NAME=") || line.starts_with("ID=") || line.starts_with("VERSION_ID=") || line.starts_with("ID_LIKE=") {
+                println!("{}", line.trim_matches('"'));
+            }
+        }
+    }
+    if let Ok(rustc) = std::process::Command::new("rustc").arg("--version").output() {
+        let text = String::from_utf8_lossy(&rustc.stdout).trim().to_string();
+        if !text.is_empty() {
+            println!("rustc: {}", text);
+        }
+    }
+
+    let data = crate::paths::data_dir();
+    let config = crate::paths::config_dir();
+    let cache = crate::paths::cache_dir();
+    let bin = crate::paths::bin_dir();
+    println!("data dir:   {}", data.display());
+    println!("config dir: {}", config.display());
+    println!("cache dir:  {}", cache.display());
+    println!("bin dir:    {}", bin.display());
+    println!(
+        "desktop file: {}",
+        crate::paths::desktop_file_on(platform, &crate::paths::Env::from_process()).display()
+    );
+
+    let mut ok = true;
+    for (name, dir) in [("data", &data), ("config", &config), ("cache", &cache)] {
+        let writable = std::fs::create_dir_all(dir).is_ok()
+            && std::fs::write(dir.join(".tovieit-write-test"), b"ok").is_ok();
+        let _ = std::fs::remove_file(dir.join(".tovieit-write-test"));
+        println!("{} dir writable: {}", name, writable);
+        ok &= writable;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let libs = [
+            "libGL.so.1",
+            "libX11.so.6",
+            "libXi.so.6",
+            "libxkbcommon.so.0",
+            "libasound.so.2",
+            "libdl.so.2",
+            "libpthread.so.0",
+        ];
+        let mut loaded: Vec<String> = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Ok(out) = std::process::Command::new("ldd").arg(&exe).output() {
+                loaded = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .map(|line| line.trim().to_string())
+                    .collect();
+            }
+        }
+        for lib in libs {
+            let found = loaded.iter().any(|line| line.contains(lib) && !line.contains("not found"))
+                || ["/usr/lib", "/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu"]
+                    .iter()
+                    .any(|dir| std::path::Path::new(dir).join(lib).exists());
+            println!("library {}: {}", lib, if found { "found" } else { "MISSING" });
+            ok &= found;
+        }
+        let opener = ["xdg-open", "gio"].iter().any(|cmd| {
+            std::process::Command::new("sh")
+                .args(["-c", &format!("command -v {}", cmd)])
+                .output()
+                .map(|out| out.status.success())
+                .unwrap_or(false)
+        });
+        println!("link opener (xdg-open or gio): {}", if opener { "found" } else { "MISSING" });
+        ok &= opener;
+        let graphics = std::env::var("DISPLAY").map(|d| !d.trim().is_empty()).unwrap_or(false)
+            || std::env::var("WAYLAND_DISPLAY")
+                .map(|d| !d.trim().is_empty())
+                .unwrap_or(false);
+        println!("graphics session (DISPLAY or WAYLAND_DISPLAY): {}", if graphics { "yes" } else { "no" });
+    }
+
+    println!("result: {}", if ok { "ok" } else { "missing something" });
+    if ok { 0 } else { 1 }
+}
+
+async fn app_main() {
     let cli = parse_cli();
     let automated = cli.screenshot_path.is_some() || cli.self_test_path.is_some();
     let fonts = Fonts::load();

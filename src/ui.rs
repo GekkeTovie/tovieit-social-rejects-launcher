@@ -7956,13 +7956,24 @@ fn copy_to_clipboard(text: &str) {
 }
 
 fn open_url(url: &str) {
+    if url.trim().is_empty() {
+        return;
+    }
     #[cfg(windows)]
     {
         let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
-        let _ = url;
+        let _ = Command::new("open").arg(url).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        // xdg-open comes with xdg-utils; gio is the fallback on minimal systems.
+        let opened = Command::new("xdg-open").arg(url).spawn().is_ok();
+        if !opened {
+            let _ = Command::new("gio").args(["open", url]).spawn();
+        }
     }
 }
 

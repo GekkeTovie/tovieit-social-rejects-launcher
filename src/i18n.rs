@@ -227,10 +227,14 @@ mod tests {
             .unwrap_or_else(|| panic!("{} is missing in {}", key, file.code))
     }
 
+    /// Formats a key in a named language without touching the global language,
+    /// so tests can run in parallel.
     fn tf_in(code: &str, key: &str, args: &[&dyn std::fmt::Display]) -> String {
-        set_language(code);
-        let out = tf(key, args);
-        set_language(FALLBACK_LANGUAGE);
+        let file = language(code);
+        let mut out = t_lookup(&file, key);
+        for arg in args {
+            out = out.replacen("{}", &arg.to_string(), 1);
+        }
         out
     }
 

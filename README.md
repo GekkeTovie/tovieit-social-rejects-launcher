@@ -128,6 +128,72 @@ How it works:
 
 ---
 
+## Linux (Ubuntu, Debian, Arch)
+
+The launcher builds and runs on Linux too. It keeps everything inside the XDG folders, so nothing is written to a Windows-style path.
+
+| Purpose | Path |
+|---|---|
+| Binary | `~/.local/bin/tovieit-social-rejects-launcher` |
+| Menu entry | `~/.local/share/applications/tovieit-social-rejects-launcher.desktop` |
+| Icon | `~/.local/share/icons/hicolor/256x256/apps/tovieit-social-rejects-launcher.png` |
+| Launcher data, runtime, instances | `${XDG_DATA_HOME:-~/.local/share}/TovieITSocialRejectsLauncher/` |
+| Library & settings | `${XDG_CONFIG_HOME:-~/.config}/TovieITSocialRejectsLauncher/library.json` |
+| Cache | `${XDG_CACHE_HOME:-~/.cache}/TovieITSocialRejectsLauncher/` |
+
+### Install
+
+```sh
+# user install, no root: ~/.local/bin + menu entry + assets
+./tovieit-social-rejects-launcher --install-linux
+./tovieit-social-rejects-launcher --uninstall-linux   # keeps game files
+
+# from a release tarball (same result, plus a PATH hint)
+tar -xzf tovieit-social-rejects-launcher-*-linux-x86_64.tar.gz
+cd tovieit-social-rejects-launcher-*-linux-x86_64 && ./install.sh
+
+# system wide, with root
+sudo PREFIX=/usr/local ./install.sh
+```
+
+Packaging lives in `packaging/linux/`:
+
+| File | What it makes |
+|---|---|
+| `build-tarball.sh` | `dist/tovieit-social-rejects-launcher-<version>-linux-x86_64.tar.gz` (binary + assets + `install.sh`) |
+| `build-deb.sh` | `dist/tovieit-social-rejects-launcher_<version>_amd64.deb` (`dpkg-deb`, installs to `/usr/bin`) |
+| `PKGBUILD` | Arch package (`makepkg -si`) |
+
+### Check the machine first
+
+```sh
+./tovieit-social-rejects-launcher --linux-check
+```
+
+Prints the distro from `/etc/os-release`, the folders above, and whether `libGL`, `libX11`, `libXi`, `libasound`, `libdl`, `libpthread`, `xdg-open`/`gio` and a graphics session are present. Exit code `0` means it can run.
+
+### Build dependencies
+
+| Distro | Packages |
+|---|---|
+| Ubuntu 24.04 | `build-essential pkg-config libx11-dev libxi-dev libgl1-mesa-dev libasound2-dev` |
+| Debian 12 | `build-essential pkg-config libx11-dev libxi-dev libgl1-mesa-dev libasound2-dev` |
+| Arch / CachyOS / EndeavourOS / Omarchy | `base-devel pkgconf libx11 libxi mesa alsa-lib` |
+
+Runtime, for all three: `mesa`/`libgl1`, `libx11`, `libxi`, `libxkbcommon`/`libxkbcommon0` (miniquad's X11 backend needs it), `alsa-lib`/`libasound2`, `xdg-utils`, and a font (`fonts-dejavu-core`/`ttf-dejavu`). Add `xvfb` + `xauth` only when you run the launcher headless.
+
+Rust 1.100 or newer (rustup stable is enough; the crates use no nightly features).
+
+### Building and running in containers
+
+```sh
+packaging/linux/container-check.sh ubuntu   # also: debian, arch
+```
+
+Builds, runs `cargo test`, runs `--linux-check`, opens the window under `Xvfb` with `LIBGL_ALWAYS_SOFTWARE=1` and writes `out/news-nl-<distro>.png`, then installs into a clean `$HOME` with `install.sh`.
+
+---
+
 ## Publishing Updates (For Maintainers)
 
 ### 1. Publish a StillBell or SocialRejectsSMP Modpack Update (VPS)

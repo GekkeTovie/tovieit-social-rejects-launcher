@@ -375,11 +375,16 @@ pub fn default_entries(discover_local: bool) -> Vec<LibraryEntry> {
     ]
 }
 
+/// `library.json`: next to the game files on Windows, in `~/.config` on Linux.
 pub fn data_file_path() -> PathBuf {
-    standalone_root_dir().join("library.json")
+    crate::paths::state_file()
 }
 
+/// Older versions wrote the file next to the game folder; Windows only.
 fn previous_data_file_path() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
     let parent = standalone_root_dir().parent()?.to_path_buf();
     Some(parent.join("TeamOfflineLauncher").join("library.json"))
 }
