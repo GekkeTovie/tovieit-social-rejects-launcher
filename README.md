@@ -109,6 +109,7 @@ How it works:
 - **Live Console & Crash Doctor**: Streams live Minecraft stdout/stderr inside the launcher (`L` shortcut) with automatic diagnosis for OOM, GPU/shader issues, Java 25 mismatches, and corrupt mod configs.
 - **Optional PrismLauncher Read-Only Auto-Sync**: Developers who also keep a local PrismLauncher profile can optionally import or live-sync Prism profiles without the launcher ever writing to Prism's folder.
 - **Community Tab for Partner Projects**: A dedicated **Community** tab lists projects from people TovieIT works with — starting with **Sidetone by Dolfijn004** — with the correct official install file per OS, fetched from the author's GitHub release, plus the SocialRejects Discord and GitHub.
+- **Own Window Buttons**: on Windows the OS title bar is gone. The launcher draws its own bar in the app style (icon and name left, minimize / maximize / close right), with orange hover, a red close button, drag to move, double click to maximize or restore, and the Windows messages behind the buttons so minimize really minimizes.
 - **Keyboard Navigation & Polish**: Arrow keys to browse, `Enter` to launch, `1–7` to switch tabs, `/` to search, `L` for console, `U` to refresh updates, `Ctrl+V` paste in inputs, and embedded multi-resolution Windows icon (`16/32/48/64/256px`).
 
 ---
