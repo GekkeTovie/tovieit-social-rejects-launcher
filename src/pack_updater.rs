@@ -1802,7 +1802,6 @@ pub fn http_request_text(
 /// One GET without following redirects. Returns the status and the `Location`
 /// header, so `github.com/<repo>/releases/latest` gives the newest tag without
 /// touching the rate-limited JSON API.
-#[cfg(windows)]
 pub fn http_get_location(url: &str) -> Result<(u16, String), String> {
     if let Some(fake) = crate::nettrace::simulate(url) {
         crate::nettrace::record("GET", url, &fake);

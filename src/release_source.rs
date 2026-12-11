@@ -214,7 +214,7 @@ pub fn latest_tag(repo: &str) -> Result<Option<String>, String> {
     match status {
         301 | 302 | 303 | 307 | 308 => match tag_from_location(&location) {
             Some(tag) => Ok(Some(tag)),
-            None => Err(format!("GitHub redirected without a tag: {}", location)),
+            None => Err(format!("GitHub redirected without a tag: {}", &location)),
         },
         404 => Ok(None),
         code => Err(github_error(code)),
