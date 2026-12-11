@@ -46,3 +46,9 @@ downloaded assets match their `.sha256` files.
 - Wat misging: de webpagina geeft de bestandsmaat afgerond ("16.5 MB"). De downloadcontrole eist `written == size_bytes`, dus een complete download van 17.293.824 B werd afgekeurd tegen 17.301.504 B ("Incomplete Tonebox download"). Zet zo'n maat op 0 (onbekend) en laat de SHA-256 het werk doen, of haal de echte byte-telling uit de download zelf.
 - Next time: loop na elke bronwissel de *gebruiken* van elk veld na, niet alleen het veld. Hier waren tag, notities en bestandsnamen goed; alleen de maat had een tweede betekenis (harde controle) die de nieuwe bron niet kon leveren.
 - Ook: een mislukte check mag de oude `latest_version` niet als "up to date" tonen. Bewijs met een debug-only `TOVIEIT_NET_SIMULATE=403|offline` en `TOVIEIT_NET_TRACE=1`, en let op verse releases tijdens het werk (hier kwam v0.1.9 op terwijl de opdracht over v0.1.8 ging).
+
+## 2026-12-11 - Launcher 0.6.1: de Linux-build vangen voordat je tagt
+- Trigger: een release bouwen waarvan de Windows-`.exe` uit CI komt maar de Linux-bestanden pas later in een container.
+- Wat misging: mijn nieuwe `http_get_location` stond achter `#[cfg(windows)]`, dus de import in `release_source.rs` bestond niet op Linux. De Windows-build en `cargo test` op deze pc bleven groen; pas de containerbuild op de server stopte met E0432/E0277, toen de tag al gepusht was. De tag moest daarna verplaatst worden.
+- Next time: draai `cargo check --target x86_64-unknown-linux-gnu` (met `rustup target add`) vóór het taggen. Dat kost 15 seconden en dekt de `cfg(not(windows))-tak`, iets wat `cargo build` en `cargo test` op Windows nooit doen.
+- Ook: een `pub fn` met een `#[cfg(windows)]`-wrapper en een `#[cfg(not(windows))]`-stub moet je in één keer goed zetten; de stub hoort bij de *raw* functie, niet bij de wrapper, anders verdwijnt de publieke naam op Linux.
