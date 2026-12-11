@@ -294,6 +294,23 @@ pub struct ToneboxCheckResult {
     pub sha256_url: Option<String>,
     #[allow(dead_code)]
     pub error: Option<String>,
+    /// True when the check itself failed, so the card must not say "up to date".
+    pub failed: bool,
+}
+
+/// Fallback for when the plain GitHub pages do not answer: the JSON API.
+fn tonebox_release_from_api(repo: &str) -> Result<Option<ReleaseInfo>, String> {
+    let url = format!("https://api.github.com/repos/{}/releases/latest", repo);
+    match http_get_text(&url, true) {
+        Ok((200, body)) => {
+            let v: Value = serde_json::from_str(&body)
+                .map_err(|e| format!("Invalid Tonebox GitHub JSON: {}", e))?;
+            Ok(parse_release_json(repo, &v))
+        }
+        Ok((404, _)) => Ok(None),
+        Ok((code, _)) => Err(format!("Tonebox release check returned HTTP {}", code)),
+        Err(e) => Err(e),
+    }
 }
 
 pub fn spawn_tonebox_check(repo: String) -> Arc<Mutex<Option<ToneboxCheckResult>>> {
@@ -301,48 +318,37 @@ pub fn spawn_tonebox_check(repo: String) -> Arc<Mutex<Option<ToneboxCheckResult>
     let bg = Arc::clone(&slot);
     std::thread::spawn(move || {
         let local = detect_tonebox_install();
-        let url = format!("https://api.github.com/repos/{}/releases/latest", repo);
-        let res = match http_get_text(&url, true) {
-            Ok((200, body)) => match serde_json::from_str::<Value>(&body) {
-                Ok(v) => {
-                    let rel = parse_release_json(&repo, &v);
-                    let sha_url = rel.as_ref().and_then(|r| {
-                        let exe_name = r.asset.as_ref()?.name.to_ascii_lowercase();
-                        let want = format!("{}.sha256", exe_name);
-                        v.get("assets")?.as_array()?.iter().find_map(|a| {
-                            let n = a.get("name")?.as_str()?.to_ascii_lowercase();
-                            if n == want {
-                                a.get("browser_download_url")?.as_str().map(str::to_string)
-                            } else {
-                                None
-                            }
-                        })
-                    });
-                    ToneboxCheckResult {
-                        local,
-                        release: rel,
-                        sha256_url: sha_url,
-                        error: None,
-                    }
-                }
-                Err(e) => ToneboxCheckResult {
+        // Plain GitHub pages first: they never touch the 60-per-hour API budget.
+        let res = match crate::release_source::latest_release(&repo) {
+            Ok(Some(rel)) => ToneboxCheckResult {
+                local,
+                sha256_url: rel.sha256_url.clone(),
+                release: Some(rel),
+                error: None,
+                failed: false,
+            },
+            Ok(None) => ToneboxCheckResult {
+                local,
+                release: None,
+                sha256_url: None,
+                error: Some(format!("No published Tonebox release yet for {}.", repo)),
+                failed: false,
+            },
+            Err(web_err) => match tonebox_release_from_api(&repo) {
+                Ok(Some(rel)) => ToneboxCheckResult {
+                    local,
+                    sha256_url: rel.sha256_url.clone(),
+                    release: Some(rel),
+                    error: None,
+                    failed: false,
+                },
+                _ => ToneboxCheckResult {
                     local,
                     release: None,
                     sha256_url: None,
-                    error: Some(format!("Invalid Tonebox GitHub JSON: {}", e)),
+                    error: Some(web_err),
+                    failed: true,
                 },
-            },
-            Ok((code, _)) => ToneboxCheckResult {
-                local,
-                release: None,
-                sha256_url: None,
-                error: Some(format!("Tonebox release check returned HTTP {}", code)),
-            },
-            Err(e) => ToneboxCheckResult {
-                local,
-                release: None,
-                sha256_url: None,
-                error: Some(e),
             },
         };
         if let Ok(mut g) = bg.lock() {
@@ -1634,7 +1640,11 @@ fn to_wide_null(s: &str) -> Vec<u16> {
 }
 
 pub fn http_get_text(url: &str, github_headers: bool) -> Result<(u16, String), String> {
-    if github_headers {
+    if let Some(fake) = crate::nettrace::simulate(url) {
+        crate::nettrace::record("GET", url, &fake);
+        return fake;
+    }
+    let result = if github_headers {
         http_request_text(
             "GET",
             url,
@@ -1646,7 +1656,9 @@ pub fn http_get_text(url: &str, github_headers: bool) -> Result<(u16, String), S
         )
     } else {
         http_request_text("GET", url, &[], None)
-    }
+    };
+    crate::nettrace::record("GET", url, &result);
+    result
 }
 
 #[cfg(windows)]
@@ -1784,6 +1796,135 @@ pub fn http_request_text(
     _extra_headers: &[(&str, &str)],
     _json_body: Option<&str>,
 ) -> Result<(u16, String), String> {
+    Err("WinHTTP client is Windows-only.".to_string())
+}
+
+/// One GET without following redirects. Returns the status and the `Location`
+/// header, so `github.com/<repo>/releases/latest` gives the newest tag without
+/// touching the rate-limited JSON API.
+#[cfg(windows)]
+pub fn http_get_location(url: &str) -> Result<(u16, String), String> {
+    if let Some(fake) = crate::nettrace::simulate(url) {
+        crate::nettrace::record("GET", url, &fake);
+        return fake;
+    }
+    let result = http_get_location_raw(url);
+    crate::nettrace::record("GET", url, &result);
+    result
+}
+
+#[cfg(windows)]
+fn http_get_location_raw(url: &str) -> Result<(u16, String), String> {
+    use windows_sys::Win32::Networking::WinHttp::*;
+    let (host, port, path, secure) = parse_url(url)?;
+
+    unsafe {
+        let ua = to_wide_null(&format!("TovieIT-SocialRejects-Launcher/{}", CURRENT_VERSION));
+        let h_session = WinHttpOpen(
+            ua.as_ptr(),
+            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        if h_session.is_null() {
+            return Err("Could not initialize WinHTTP session.".to_string());
+        }
+        let _ = WinHttpSetTimeouts(h_session, 6000, 8000, 10000, 20000);
+
+        let w_host = to_wide_null(&host);
+        let h_connect = WinHttpConnect(h_session, w_host.as_ptr(), port, 0);
+        if h_connect.is_null() {
+            WinHttpCloseHandle(h_session);
+            return Err(format!("Could not connect to {}.", host));
+        }
+
+        let w_method = to_wide_null("GET");
+        let w_path = to_wide_null(&path);
+        let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
+        let h_req = WinHttpOpenRequest(
+            h_connect,
+            w_method.as_ptr(),
+            w_path.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            flags,
+        );
+        if h_req.is_null() {
+            WinHttpCloseHandle(h_connect);
+            WinHttpCloseHandle(h_session);
+            return Err("Could not open HTTP request.".to_string());
+        }
+
+        let mut disable: u32 = WINHTTP_DISABLE_REDIRECTS;
+        let _ = WinHttpSetOption(
+            h_req,
+            WINHTTP_OPTION_DISABLE_FEATURE,
+            &mut disable as *mut u32 as *mut _,
+            std::mem::size_of::<u32>() as u32,
+        );
+
+        if WinHttpSendRequest(
+            h_req,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            0,
+            0,
+            0,
+        ) == 0
+        {
+            WinHttpCloseHandle(h_req);
+            WinHttpCloseHandle(h_connect);
+            WinHttpCloseHandle(h_session);
+            return Err("Could not reach GitHub (offline or blocked).".to_string());
+        }
+        if WinHttpReceiveResponse(h_req, std::ptr::null_mut()) == 0 {
+            WinHttpCloseHandle(h_req);
+            WinHttpCloseHandle(h_connect);
+            WinHttpCloseHandle(h_session);
+            return Err("No response received from GitHub.".to_string());
+        }
+
+        let mut status_code: u32 = 0;
+        let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
+        let _ = WinHttpQueryHeaders(
+            h_req,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            std::ptr::null(),
+            &mut status_code as *mut u32 as *mut _,
+            &mut status_len,
+            std::ptr::null_mut(),
+        );
+
+        let mut location = String::new();
+        let mut buf = vec![0u16; 2048];
+        let mut len = (buf.len() * std::mem::size_of::<u16>()) as u32;
+        if WinHttpQueryHeaders(
+            h_req,
+            WINHTTP_QUERY_LOCATION,
+            std::ptr::null(),
+            buf.as_mut_ptr() as *mut _,
+            &mut len,
+            std::ptr::null_mut(),
+        ) != 0
+        {
+            let chars = (len as usize) / std::mem::size_of::<u16>();
+            let end = buf.iter().position(|&c| c == 0).unwrap_or(chars.max(1));
+            location = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+        }
+
+        WinHttpCloseHandle(h_req);
+        WinHttpCloseHandle(h_connect);
+        WinHttpCloseHandle(h_session);
+
+        Ok((status_code as u16, location))
+    }
+}
+
+#[cfg(not(windows))]
+fn http_get_location_raw(_url: &str) -> Result<(u16, String), String> {
     Err("WinHTTP client is Windows-only.".to_string())
 }
 

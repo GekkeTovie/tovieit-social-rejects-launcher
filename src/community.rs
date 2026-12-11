@@ -268,19 +268,27 @@ pub fn fetch_latest_release(project: &PartnerProject, os: HostOs) -> CommunityRe
         }
     };
 
-    let body = match http_get_json(&api) {
-        Ok(body) => body,
-        Err(err) => {
-            result.error = Some(err);
-            return result;
-        }
-    };
-
-    let json: Value = match serde_json::from_str(&body) {
-        Ok(v) => v,
-        Err(_) => {
-            result.error = Some("GitHub sent an unexpected answer.".to_string());
-            return result;
+    // Public GitHub pages first, so the Community tab costs no API requests.
+    // The JSON API stays as a fallback for any other release host.
+    let json: Value = match github_repo_from_api_url(&api)
+        .and_then(|repo| crate::release_source::release_json(&repo))
+    {
+        Some(v) => v,
+        None => {
+            let body = match http_get_json(&api) {
+                Ok(body) => body,
+                Err(err) => {
+                    result.error = Some(err);
+                    return result;
+                }
+            };
+            match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(_) => {
+                    result.error = Some("GitHub sent an unexpected answer.".to_string());
+                    return result;
+                }
+            }
         }
     };
 
@@ -316,6 +324,19 @@ pub fn fetch_latest_release(project: &PartnerProject, os: HostOs) -> CommunityRe
     }
 
     result
+}
+
+/// Turns `https://api.github.com/repos/<owner>/<repo>/releases/latest` into
+/// `owner/repo`, so the public pages can be used instead.
+pub fn github_repo_from_api_url(url: &str) -> Option<String> {
+    let rest = url.split("api.github.com/repos/").nth(1)?;
+    let mut parts = rest.split('/');
+    let owner = parts.next()?.trim();
+    let repo = parts.next()?.trim();
+    if owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    Some(format!("{}/{}", owner, repo))
 }
 
 fn http_get_json(url: &str) -> Result<String, String> {
@@ -468,6 +489,17 @@ mod tests {
             avoid: vec![],
         };
         assert!(pick_asset(&target, &sample_assets()).is_none());
+    }
+
+    #[test]
+    fn api_url_gives_the_repo_for_the_public_pages() {
+        assert_eq!(
+            github_repo_from_api_url(
+                "https://api.github.com/repos/Dolfijn004/Sidetone/releases/latest"
+            ),
+            Some("Dolfijn004/Sidetone".to_string())
+        );
+        assert_eq!(github_repo_from_api_url("https://example.invalid/x"), None);
     }
 
     #[test]

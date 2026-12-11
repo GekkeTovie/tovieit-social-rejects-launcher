@@ -98,6 +98,10 @@ pub struct LibraryEntry {
     pub launches_count: u32,
     #[serde(skip)]
     pub latency_ms: Option<u32>,
+    /// True when the last GitHub check failed, so the card shows "could not
+    /// check" instead of a stale "up to date". Runtime only.
+    #[serde(skip)]
+    pub check_failed: bool,
 }
 
 impl LibraryEntry {
@@ -197,6 +201,17 @@ pub struct LauncherConfig {
     /// "system" to follow the operating system, otherwise a language code such as "en" or "nl".
     #[serde(default = "default_language")]
     pub language: String,
+    /// Unix seconds of the last automatic GitHub release check.
+    #[serde(default)]
+    pub last_update_check_at: i64,
+}
+
+/// Seconds since 1 January 1970, used to space out the automatic checks.
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 impl Default for LauncherConfig {
@@ -212,6 +227,7 @@ impl Default for LauncherConfig {
             stillbell_dev_code: None,
             stillbell_tester_label: None,
             language: default_language(),
+            last_update_check_at: 0,
         }
     }
 }
@@ -274,6 +290,7 @@ pub fn default_tonebox_entry(discover_local: bool) -> LibraryEntry {
         launch_timer: 0.0,
         launches_count: 0,
         latency_ms: None,
+        check_failed: false,
     }
 }
 
@@ -343,6 +360,7 @@ pub fn default_entries(discover_local: bool) -> Vec<LibraryEntry> {
             launch_timer: 0.0,
             launches_count: 0,
             latency_ms: None,
+        check_failed: false,
         },
         LibraryEntry {
             id: "socialrejectssmp".into(),
@@ -370,6 +388,7 @@ pub fn default_entries(discover_local: bool) -> Vec<LibraryEntry> {
             launch_timer: 0.0,
             launches_count: 0,
             latency_ms: None,
+        check_failed: false,
         },
         default_tonebox_entry(discover_local),
     ]

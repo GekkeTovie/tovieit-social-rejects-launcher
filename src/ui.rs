@@ -352,6 +352,8 @@ pub struct LauncherApp {
     pub active_update_download: Option<Arc<Mutex<UpdateDownloadState>>>,
     pub available_release: Option<ReleaseInfo>,
     pub launcher_update_status: String,
+    /// True when the last launcher release check failed (offline, rate limit).
+    pub launcher_check_failed: bool,
     pub settings_repo_focused: bool,
 
     // Real VPS Modpack Updater (StillBell + SocialRejectsSMP) & Tonebox GitHub Installer
@@ -380,6 +382,10 @@ pub struct LauncherApp {
     pub pending_community_check: Option<Arc<Mutex<Option<HashMap<String, CommunityRelease>>>>>,
     pub community_logos: HashMap<String, Texture2D>,
 }
+
+/// How long the launcher waits before it looks for GitHub releases again on
+/// its own. The update button ignores this and always checks.
+pub const GITHUB_CHECK_INTERVAL_SECS: i64 = 3 * 3600;
 
 impl LauncherApp {
     pub fn new(persist_changes: bool) -> Self {
@@ -447,9 +453,13 @@ impl LauncherApp {
             }
         }
 
-        // Automatically check GitHub Releases in background on real startup (zero frame delay)
-        let (pending_update_check, launcher_update_status) = if persist_changes
+        // Automatically check GitHub Releases in background on real startup
+        // (zero frame delay). Spaced out: once every few hours, not every start.
+        let gh_due = persist_changes
             && state.config.auto_check_updates
+            && crate::model::unix_now() - state.config.last_update_check_at
+                >= GITHUB_CHECK_INTERVAL_SECS;
+        let (pending_update_check, launcher_update_status) = if gh_due
             && !state.config.github_repo.trim().is_empty()
         {
             let include_pre = state.config.release_channel.eq_ignore_ascii_case("Beta");
@@ -486,7 +496,7 @@ impl LauncherApp {
                         ));
                     }
                 }
-                if e.is_tonebox() {
+                if e.is_tonebox() && gh_due {
                     let repo = e
                         .github_release_repo
                         .clone()
@@ -593,6 +603,7 @@ impl LauncherApp {
             active_update_download: None,
             available_release: None,
             launcher_update_status,
+            launcher_check_failed: false,
             settings_repo_focused: false,
             pending_pack_checks,
             remote_manifests: HashMap::new(),
@@ -614,7 +625,22 @@ impl LauncherApp {
             community_logos,
         };
         app.ensure_community_check();
+        if gh_due {
+            app.config.last_update_check_at = crate::model::unix_now();
+            app.save();
+        }
         app
+    }
+
+    /// True when the next automatic GitHub check is allowed by the interval.
+    fn github_check_due(&self) -> bool {
+        crate::model::unix_now() - self.config.last_update_check_at >= GITHUB_CHECK_INTERVAL_SECS
+    }
+
+    /// Remembers when the last GitHub check started, so the next start waits.
+    fn mark_github_check(&mut self) {
+        self.config.last_update_check_at = crate::model::unix_now();
+        self.save();
     }
 
     /// Starts one background GitHub lookup for the partner projects, once per run.
@@ -701,7 +727,7 @@ impl LauncherApp {
                     ));
                 }
             }
-            if e.is_tonebox() && self.pending_tonebox_check.is_none() {
+            if e.is_tonebox() && self.pending_tonebox_check.is_none() && self.github_check_due() {
                 let repo = e
                     .github_release_repo
                     .clone()
@@ -709,7 +735,9 @@ impl LauncherApp {
                 self.pending_tonebox_check = Some(spawn_tonebox_check(repo));
             }
         }
-        self.trigger_launcher_update_check(false);
+        if self.github_check_due() {
+            self.trigger_launcher_update_check(false);
+        }
     }
 
     pub fn stillbell_has_dev_code(&self) -> bool {
@@ -883,6 +911,7 @@ impl LauncherApp {
             include_pre,
             manual,
         ));
+        self.mark_github_check();
     }
 
     pub fn save(&self) {
@@ -1458,6 +1487,7 @@ impl LauncherApp {
             launch_timer: 0.0,
             launches_count: 0,
             latency_ms: None,
+                check_failed: false,
         };
         self.entries.push(new_entry);
         self.refresh_readiness_for(&id);
@@ -1770,6 +1800,7 @@ impl LauncherApp {
             self.pending_update_check = None;
             match res.status {
                 UpdateCheckStatus::UpdateAvailable(rel) => {
+                    self.launcher_check_failed = false;
                     self.launcher_update_status =
                         tf("toast_update_on_github", &[&(rel.tag_name)]);
                     self.available_release = Some(rel.clone());
@@ -1783,6 +1814,7 @@ impl LauncherApp {
                     }
                 }
                 UpdateCheckStatus::UpToDate { latest_version } => {
+                    self.launcher_check_failed = false;
                     let note = match latest_version {
                         Some(v) => tf("update_status_uptodate_github", &[&(CURRENT_VERSION), &(v)]),
                         None => tf("update_status_uptodate", &[&(CURRENT_VERSION)]),
@@ -1802,6 +1834,7 @@ impl LauncherApp {
                     }
                 }
                 UpdateCheckStatus::Error(err) => {
+                    self.launcher_check_failed = true;
                     self.launcher_update_status = tf("update_status_check", &[&(err)]);
                     if res.manual {
                         self.push_toast(tf("update_status_check_failed", &[&(err)]), palette::DESTRUCTIVE);
@@ -2036,6 +2069,7 @@ impl LauncherApp {
             self.pending_tonebox_check = None;
             if let Some(entry) = self.entries.iter_mut().find(|e| e.is_tonebox()) {
                 entry.installed = res.local.installed;
+                entry.check_failed = res.failed;
                 if let Some(v) = res.local.version.clone() {
                     entry.version = v;
                     entry.last_played = "Installed".into();
@@ -2682,6 +2716,7 @@ impl LauncherApp {
                 launch_timer: 0.0,
                 launches_count: 0,
                 latency_ms: None,
+                check_failed: false,
             };
             self.entries.push(new_entry);
             self.selected_id = id;
@@ -2889,6 +2924,11 @@ impl LauncherApp {
 
         let acc_h = 60.0;
         let acc_y = card_y - acc_h - 10.0;
+        // In a short window the two bottom cards would cover the navigation
+        // list, so leave them out: the nav must stay readable.
+        if acc_y < ny + 8.0 {
+            return;
+        }
         let acc_hov = point_in_rect(mx, my, card_x, acc_y, card_w, acc_h);
         draw_rounded_rect(
             card_x,
@@ -2958,6 +2998,10 @@ impl LauncherApp {
             tf("sidebar_ready", &[&(rel.tag_name)])
         } else if pending_updates > 0 {
             tf("sidebar_hub_updates", &[&(pending_updates)])
+        } else if self.launcher_check_failed
+            || self.entries.iter().any(|e| e.check_failed && !e.updating)
+        {
+            t("sidebar_check_failed").to_string()
         } else {
             t("sidebar_all_up_to_date").to_string()
         };
@@ -3754,6 +3798,12 @@ impl LauncherApp {
             draw_rounded_rect(sx, top_y, sw_p, 22.0, 11.0, palette::UPDATE_BG);
             draw_rounded_rect_lines(sx, top_y, sw_p, 22.0, 11.0, 1.0, with_alpha(palette::ACCENT3, 0.5));
             fonts.draw(&s_txt, sx + 10.0, top_y + 15.0, 10.5, palette::ACCENT3, true);
+        } else if entry.check_failed {
+            let s_txt = tf("hero_check_failed", &[&(entry.version)]);
+            let sw_p = fonts.measure(&s_txt, 10.5, true).width + 20.0;
+            draw_rounded_rect(sx, top_y, sw_p, 22.0, 11.0, with_alpha(palette::SURFACE2, 0.9));
+            draw_rounded_rect_lines(sx, top_y, sw_p, 22.0, 11.0, 1.0, with_alpha(palette::ACCENT3, 0.45));
+            fonts.draw(&s_txt, sx + 10.0, top_y + 15.0, 10.5, palette::ACCENT3, true);
         } else {
             let s_txt = tf("hero_up_to_date", &[&(entry.version)]);
             let sw_p = fonts.measure(&s_txt, 10.5, true).width + 20.0;
@@ -3810,6 +3860,10 @@ impl LauncherApp {
         let btn_y = y + h - 50.0;
         let btn_h = 36.0;
         let primary_w = 154.0;
+        // The action row is a fixed set of buttons. In a narrow window they do
+        // not all fit, so the last ones are left out instead of running past
+        // the card edge.
+        let action_right = x + w - 22.0;
         let primary_hov = point_in_rect(mx, my, left_x, btn_y, primary_w, btn_h);
 
         if let Some(m) = mig {
@@ -4045,9 +4099,11 @@ impl LauncherApp {
                 self.open_profile_modal(idx);
             }
             sx_btn += prof_w + 7.0;
+        }
 
-            // Logs / Console button
-            let log_w = if entry.is_stillbell() { 54.0 } else { 82.0 };
+        // Logs / Console button; dropped when the row has no room left.
+        let log_w = if entry.is_stillbell() { 54.0 } else { 82.0 };
+        if entry.is_minecraft() && sx_btn + log_w <= action_right {
             let log_hov = point_in_rect(mx, my, sx_btn, btn_y, log_w, btn_h);
             draw_rounded_rect(
                 sx_btn,
@@ -4076,8 +4132,12 @@ impl LauncherApp {
         }
 
         // Copy IP for Servers & StillBell Test Server
-        if let Some(addr) = &entry.server_address {
-            let copy_w = if entry.is_stillbell() { 70.0 } else { 90.0 };
+        let copy_w = if entry.is_stillbell() { 70.0 } else { 90.0 };
+        if let Some(addr) = entry
+            .server_address
+            .as_ref()
+            .filter(|_| sx_btn + copy_w <= action_right)
+        {
             let copy_hov = point_in_rect(mx, my, sx_btn, btn_y, copy_w, btn_h);
             draw_rounded_rect(
                 sx_btn,
@@ -4106,7 +4166,7 @@ impl LauncherApp {
                 self.push_toast(tf("toast_copied_ip", &[&(addr)]), palette::ONLINE);
             }
             sx_btn += copy_w + 7.0;
-        } else {
+        } else if entry.server_address.is_none() {
             // Patch Notes button for Tonebox / non-server entries
             let chg_w = 104.0;
             let chg_hov = point_in_rect(mx, my, sx_btn, btn_y, chg_w, btn_h);
