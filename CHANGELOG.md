@@ -2,6 +2,21 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## 0.6.9 — 2026-12-11
+
+### Pack files
+- A pack is now compared with its published file list, not only with its version number. The launcher kept a note of the version it had installed and trusted that note. When the files changed afterwards the note still said the pack was up to date, so the launcher started a mix of old and new files and the game could stop on a black screen. This happened on an instance that was first imported from Prism: a later Prism sync copied the Prism mods back over the pack.
+- The check looks at every file of the pack: is it there, has it the right size, and has it the right content. It runs in the background at start, every five minutes, on "check for updates" and right before a pack starts. After the first check a file is read again only when its size or date changed.
+- When files differ the pack shows Update Now, and only the files that differ are downloaded. A launch waits for that and starts the game when it is done. Settings that a pack marks as yours to keep stay as they are, and so do worlds.
+- Without an answer from the server (offline, no code, an error) the game starts as before. A launch waits at most 20 seconds for the check.
+- An instance that a pack installed no longer takes files or loader settings from Prism. "Check for updates" skips it; "Sync now" and copying the Prism profile again refuse and say why.
+
+### Command line
+- `--verify-pack <entry>` prints which files of an installed pack differ from the published one, without opening a window. Add `--repair` to download those files again.
+
+### Version
+- `VERSION` holds `0.6.9`; `Cargo.toml` keeps the same number.
+
 ## 0.6.8 — 2026-12-11
 
 ### Sidebar

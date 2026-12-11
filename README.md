@@ -255,6 +255,10 @@ cargo build --release
 .\target\debug\tovieit-social-rejects-launcher.exe --preview-community --lang nl --screenshot shots\community-nl.png
 .\target\debug\tovieit-social-rejects-launcher.exe --dry-run-launch stillbell
 .\target\debug\tovieit-social-rejects-launcher.exe --dry-run-launch socialrejectssmp
+
+# Compare an installed pack with the published one; add --repair to download what differs
+.\target\debug\tovieit-social-rejects-launcher.exe --verify-pack stillbell
+.\target\debug\tovieit-social-rejects-launcher.exe --verify-pack stillbell --repair
 ```
 
 ---

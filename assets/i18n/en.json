@@ -376,6 +376,7 @@
     "error_install_failed": "Install failed: {}",
     "error_update_download": "Update download failed: {}",
     "toast_entry_update_available": "{} update v{} available! Click Update Now or Patch Notes.",
+    "toast_pack_repair_needed": "{}: {} pack file(s) no longer match the published pack. Click Update Now to repair.",
     "toast_dev_unlocked_whitelisted": "StillBell Dev unlocked ({}) • Whitelisted on {}!",
     "toast_dev_unlocked": "StillBell Dev unlocked ({}) • {}",
     "toast_dev_unlocked_server": "StillBell Dev unlocked ({}) • Test server ready at {}",

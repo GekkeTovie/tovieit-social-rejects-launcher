@@ -39,6 +39,8 @@ struct CliOptions {
     screenshot_path: Option<PathBuf>,
     self_test_path: Option<PathBuf>,
     dry_run_launch: Option<String>,
+    verify_pack: Option<String>,
+    repair: bool,
     preview_update: bool,
     preview_devcode: bool,
     preview_feedback: bool,
@@ -57,6 +59,8 @@ fn parse_cli() -> CliOptions {
     let mut screenshot_path = None;
     let mut self_test_path = None;
     let mut dry_run_launch = None;
+    let mut verify_pack = None;
+    let mut repair = false;
     let mut preview_update = false;
     let mut preview_devcode = false;
     let mut preview_feedback = false;
@@ -88,6 +92,15 @@ fn parse_cli() -> CliOptions {
                     dry_run_launch = Some(val.clone());
                     i += 1;
                 }
+            }
+            "--verify-pack" => {
+                if let Some(val) = args.get(i + 1) {
+                    verify_pack = Some(val.clone());
+                    i += 1;
+                }
+            }
+            "--repair" => {
+                repair = true;
             }
             "--preview-update" => {
                 preview_update = true;
@@ -133,6 +146,8 @@ fn parse_cli() -> CliOptions {
         screenshot_path,
         self_test_path,
         dry_run_launch,
+        verify_pack,
+        repair,
         preview_update,
         preview_devcode,
         preview_feedback,
@@ -202,6 +217,91 @@ fn run_dry_run_launch(entry_id: &str) -> i32 {
             1
         }
     }
+}
+
+/// `--verify-pack <entry>` compares an installed pack with its published manifest and
+/// prints which files differ; with `--repair` it downloads those again. No window is
+/// opened. Exit code 0 means the files match (or were repaired), 1 that they differ.
+fn run_verify_pack(entry_id: &str, repair: bool) -> i32 {
+    let saved = crate::model::load_saved_state();
+    let Some(entry) = saved
+        .entries
+        .iter()
+        .find(|e| e.id.eq_ignore_ascii_case(entry_id))
+    else {
+        eprintln!("Entry '{}' not found.", entry_id);
+        return 2;
+    };
+    let (Some(url), Some(profile)) = (entry.pack_manifest_url.as_deref(), &entry.minecraft) else {
+        eprintln!("Entry '{}' is not installed from an online pack.", entry.name);
+        return 2;
+    };
+    let game_dir = PathBuf::from(&profile.game_dir);
+    let dev_code = if entry.is_stillbell() {
+        saved.config.stillbell_dev_code.clone()
+    } else {
+        None
+    };
+    let check = pack_updater::check_pack_blocking(
+        entry.id.clone(),
+        url,
+        Some(&game_dir),
+        dev_code.as_deref(),
+    );
+    let Some(manifest) = check.manifest else {
+        eprintln!(
+            "Could not read the pack manifest: {}",
+            check.error.unwrap_or_else(|| "unknown error".to_string())
+        );
+        return 2;
+    };
+    let drift = match pack_updater::pack_drift(&manifest, &game_dir) {
+        Ok(drift) => drift,
+        Err(err) => {
+            eprintln!("Pack check failed: {}", err);
+            return 2;
+        }
+    };
+    let differs: Vec<String> = drift
+        .changed
+        .iter()
+        .map(|(path, why)| format!("{} ({})", path, why))
+        .collect();
+    let mut out = serde_json::json!({
+        "entry": entry.name,
+        "pack_version": manifest.version,
+        "installed_version": check.local_version,
+        "manifest_files": manifest.files.len(),
+        "in_sync": differs.is_empty(),
+        "differs": differs,
+        "not_in_pack": drift.stale,
+    });
+    let mut code = if differs.is_empty() { 0 } else { 1 };
+    if repair {
+        // A newer pack can need another loader or Java, which only the launcher's
+        // own update installs. Here the installed version is put right again.
+        if check.local_version.as_deref() != Some(manifest.version.as_str()) {
+            println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+            eprintln!(
+                "Not repaired: pack {} is not the installed version. Use Update in the launcher.",
+                manifest.version
+            );
+            return 2;
+        }
+        match pack_updater::repair_pack_files_blocking(&manifest, &game_dir, dev_code.as_deref()) {
+            Ok((downloaded, removed)) => {
+                out["repaired"] = serde_json::json!({ "downloaded": downloaded, "removed": removed });
+                code = 0;
+            }
+            Err(err) => {
+                println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+                eprintln!("Repair failed: {}", err);
+                return 2;
+            }
+        }
+    }
+    println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+    code
 }
 
 #[cfg(windows)]
@@ -340,6 +440,10 @@ fn window_conf() -> Conf {
     let cli = parse_cli();
     if let Some(id) = &cli.dry_run_launch {
         let code = run_dry_run_launch(id);
+        std::process::exit(code);
+    }
+    if let Some(id) = &cli.verify_pack {
+        let code = run_verify_pack(id, cli.repair);
         std::process::exit(code);
     }
     if cli.install_only {
