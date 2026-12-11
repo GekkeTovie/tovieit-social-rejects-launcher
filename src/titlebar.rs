@@ -362,6 +362,51 @@ pub fn repaint() {
             InvalidateRect(handle, std::ptr::null(), 0);
             UpdateWindow(handle);
         }
+        // A move can make Windows put its frame layer back over the top strip,
+        // so take the whole window again after every move or size change.
+        own_the_whole_window(handle);
+    }
+}
+
+/// Keeps the top strip inside the launcher's own drawing.
+///
+/// Windows keeps a strip of 66 pixels at the top of the window for its own frame
+/// layer, in the place the caption used to be, and draws that strip over the
+/// title bar. With the frame layer off every pixel of the window comes from the
+/// launcher, so the bar cannot be covered by old pixels after a move.
+#[cfg(windows)]
+fn own_the_whole_window(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+    /// DWMNCRP_DISABLED: the desktop draws no non-client frame for this window.
+    const DWMWA_NCRENDERING_POLICY: u32 = 2;
+    const DWMNCRP_DISABLED: i32 = 1;
+    if hwnd.is_null() {
+        return;
+    }
+    let policy = DWMNCRP_DISABLED;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_NCRENDERING_POLICY,
+            &policy as *const i32 as *const core::ffi::c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+}
+
+/// True when the window moved or changed size since the last frame.
+///
+/// After such a change the whole window must be drawn again, the top strip with
+/// the bar included, or the bar stays hidden behind old pixels.
+pub fn moved_since(
+    seen: &mut Option<(i32, i32, i32, i32)>,
+    now: Option<(i32, i32, i32, i32)>,
+) -> bool {
+    if now.is_some() && *seen != now {
+        *seen = now;
+        true
+    } else {
+        false
     }
 }
 
@@ -515,6 +560,8 @@ pub fn install(hwnd: windows_sys::Win32::Foundation::HWND) {
             &preference as *const i32 as *const core::ffi::c_void,
             std::mem::size_of::<i32>() as u32,
         );
+        own_the_whole_window(hwnd);
+
         for attribute in [DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR] {
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -684,6 +731,25 @@ mod tests {
         assert!(fit_name(name, 12.0, width_of).is_none());
         // The three buttons keep their place and the bar its height.
         assert_eq!(buttons_left(360.0), 360.0 - 14.0 - 46.0 * 3.0 - 6.0 * 2.0);
+        assert_eq!(HEIGHT, 66.0);
+    }
+
+    #[test]
+    fn a_move_or_resize_asks_for_a_whole_new_frame() {
+        let mut seen: Option<(i32, i32, i32, i32)> = None;
+        // The first box is new, so the bar must be drawn on a fresh copy.
+        assert!(moved_since(&mut seen, Some((100, 100, 1294, 774))));
+        // The same box on the next frame asks for nothing.
+        assert!(!moved_since(&mut seen, Some((100, 100, 1294, 774))));
+        // A move to the right: the top strip moved with it.
+        assert!(moved_since(&mut seen, Some((420, 260, 1294, 774))));
+        assert!(!moved_since(&mut seen, Some((420, 260, 1294, 774))));
+        // A resize, both narrower and lower.
+        assert!(moved_since(&mut seen, Some((420, 260, 374, 774))));
+        assert!(moved_since(&mut seen, Some((420, 260, 374, 314))));
+        // No window at all asks for nothing.
+        assert!(!moved_since(&mut seen, None));
+        // A move never changes the height the bar is drawn in.
         assert_eq!(HEIGHT, 66.0);
     }
 
