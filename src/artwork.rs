@@ -524,18 +524,3 @@ fn draw_custom_art(x: f32, y: f32, w: f32, h: f32, time: f32, seed: u32, is_hero
     draw_circle(cx, cy, 5.0, palette::ACCENT);
 }
 
-/// Clean procedural brand mark for the sidebar header (geometric warm monogram).
-pub fn draw_brand_mark(x: f32, y: f32, size: f32) {
-    draw_rounded_rect(x, y, size, size, 9.0, palette::SURFACE2);
-    draw_rounded_rect_lines(x, y, size, size, 9.0, 1.4, with_alpha(palette::ACCENT, 0.75));
-    let cx = x + size * 0.5;
-    let cy = y + size * 0.5;
-    let r = size * 0.26;
-    draw_triangle(
-        vec2(cx - r * 0.75, cy - r * 0.85),
-        vec2(cx + r * 0.95, cy),
-        vec2(cx - r * 0.75, cy + r * 0.85),
-        palette::ACCENT3,
-    );
-    draw_circle(cx - r * 0.75, cy, 2.2, palette::ACCENT2);
-}

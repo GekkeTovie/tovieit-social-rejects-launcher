@@ -1,15 +1,11 @@
 use crate::artwork::{
-    draw_brand_mark, draw_entry_artwork, draw_stillbell_emblem, draw_texture_cover, StillBellAssets,
+    draw_entry_artwork, draw_stillbell_emblem, draw_texture_cover, StillBellAssets,
 };
 use crate::community::{
     host_os, logo_path, CommunityContent, CommunityDownload, CommunityRelease,
 };
 use crate::i18n::{t, tf};
 
-/// Brand names: shown exactly like this in every language.
-const BRAND: &str = "TovieIT";
-const BRAND_SOCIAL: &str = "Social Rejects";
-const BRAND_SEP: &str = " | ";
 use crate::mc_auth::{
     create_offline_account, demo_placeholder_account, import_prism_account, load_or_import_account,
     refresh_microsoft_session, resolve_client_id, save_account, start_device_code_login, AuthMode,
@@ -45,11 +41,16 @@ use crate::updater::{
     CURRENT_VERSION,
 };
 use macroquad::prelude::*;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+
+/// Top of the navigation list in the sidebar. The launcher name and mark sit in
+/// the title bar, so the list starts at the top of the sidebar.
+pub const NAV_LIST_TOP: f32 = 40.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavTab {
@@ -2832,21 +2833,11 @@ impl LauncherApp {
         draw_rectangle(x, y, w, h, palette::BG2);
         draw_line(x + w, y, x + w, y + h, 1.0, palette::LINE);
 
-        // Brand Header: TovieIT | Social Rejects Launcher
-        draw_brand_mark(x + 14.0, y + 18.0, 34.0);
-        let bx_txt = x + 56.0;
-        fonts.draw(BRAND, bx_txt, y + 33.0, 12.5, palette::TXT, true);
-        let w_tov = fonts.measure(BRAND, 12.5, true).width;
-        fonts.draw(BRAND_SEP, bx_txt + w_tov, y + 33.0, 12.5, palette::ACCENT, true);
-        let w_sep = fonts.measure(BRAND_SEP, 12.5, true).width;
-        fonts.draw(BRAND_SOCIAL, bx_txt + w_tov + w_sep, y + 33.0, 12.5, palette::TXT, true);
-        fonts.draw(t("sidebar_launcher"), bx_txt, y + 49.0, 11.0, palette::MUTED, false);
-
-        draw_line(x + 18.0, y + 70.0, x + w - 18.0, y + 70.0, 1.0, palette::LINE);
-        fonts.draw(t("nav_section"), x + 20.0, y + 92.0, 10.5, palette::FAINT, true);
+        // The name and mark are in the title bar; the list fills the top instead.
+        fonts.draw(t("nav_section"), x + 20.0, y + NAV_LIST_TOP - 12.0, 10.5, palette::FAINT, true);
 
         let pending_updates = self.pending_update_count();
-        let mut ny = y + 104.0;
+        let mut ny = y + NAV_LIST_TOP;
         for tab in NavTab::ALL {
             let bx = x + 12.0;
             let bw = w - 24.0;
@@ -8217,6 +8208,17 @@ mod tests {
         // Both texts fit in a full window, neither fits in a very narrow one.
         assert_eq!(statusbar_room(left_w, right_w, 1280.0 - sidebar_w), (true, true));
         assert_eq!(statusbar_room(left_w, right_w, (360.0 - sidebar_w).max(1.0)), (false, false));
+    }
+
+    #[test]
+    fn the_sidebar_leaves_no_room_for_a_brand_block() {
+        // The name and logo belong to the title bar. A brand block in the sidebar
+        // pushes the first navigation item down: 0.6.7 started it at 104 px.
+        assert!(
+            NAV_LIST_TOP < 70.0,
+            "the list starts at {NAV_LIST_TOP} px, which leaves room for a brand block"
+        );
+        assert!(NAV_LIST_TOP > 12.0, "the section label needs room above the list");
     }
 
     #[test]
