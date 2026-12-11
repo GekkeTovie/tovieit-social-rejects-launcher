@@ -310,18 +310,37 @@ pub fn apply_camera() {
 }
 
 /// Removes the OS caption so only our bar shows.
+///
+/// Dropping `WS_CAPTION` makes the client area grow by the caption height. The
+/// app renders into the client area, so the window is shrunk by that height to
+/// keep the client area as it was. Without this the client grew from 1280x760
+/// to 1282x785 while the render target stayed 1280x760: the picture was drawn
+/// stretched, the top of the title bar fell outside the window and the band
+/// above it showed the desktop.
 #[cfg(windows)]
 pub fn install(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_NOZORDER, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
-        WS_SYSMENU, WS_THICKFRAME,
+        AdjustWindowRectEx, GetClientRect, GetWindowLongW, GetWindowRect, SetWindowLongW,
+        SetWindowPos, GWL_EXSTYLE, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOZORDER, WS_CAPTION,
+        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     };
     if hwnd.is_null() {
         return;
     }
     unsafe {
         let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+
+        // The client area the app is already rendering into.
+        let mut client = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        GetClientRect(hwnd, &mut client);
+
         // Drop the caption and the OS maximize box: this bar handles double
         // click itself, so the system must not maximize on its own.
         let new_style = (style & !(WS_CAPTION | WS_MAXIMIZEBOX))
@@ -330,11 +349,42 @@ pub fn install(hwnd: windows_sys::Win32::Foundation::HWND) {
             | WS_MINIMIZEBOX
             | WS_SYSMENU;
         SetWindowLongW(hwnd, GWL_STYLE, new_style as i32);
-        // Windows 11: round the window corners like the rest of the launcher.
-        // Older Windows ignores the attribute, so the call is best effort.
+
+        // Keep the client area exactly as it is, with the frame of the new style.
+        let mut frame = RECT {
+            left: 0,
+            top: 0,
+            right: client.right - client.left,
+            bottom: client.bottom - client.top,
+        };
+        AdjustWindowRectEx(&mut frame, new_style, 0, ex_style);
+        let mut window = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        GetWindowRect(hwnd, &mut window);
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            window.left,
+            window.top,
+            frame.right - frame.left,
+            frame.bottom - frame.top,
+            SWP_NOZORDER | SWP_FRAMECHANGED,
+        );
+
+        // The desktop paints the 7 px frame around the window. Windows 11 uses a
+        // white border by default, which showed as a white band above the bar;
+        // paint it in the launcher colours instead. Older Windows ignores it.
         use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
         const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+        const DWMWA_BORDER_COLOR: u32 = 34;
+        const DWMWA_CAPTION_COLOR: u32 = 35;
         const DWMWCP_ROUND: i32 = 2;
+        // COLORREF: 0x00BBGGRR, so this is #13100c (palette BG2).
+        const FRAME_COLOR: u32 = 0x000c_1013;
         let preference = DWMWCP_ROUND;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -342,15 +392,14 @@ pub fn install(hwnd: windows_sys::Win32::Foundation::HWND) {
             &preference as *const i32 as *const core::ffi::c_void,
             std::mem::size_of::<i32>() as u32,
         );
-        SetWindowPos(
-            hwnd,
-            std::ptr::null_mut(),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
-        );
+        for attribute in [DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR] {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                attribute,
+                &FRAME_COLOR as *const u32 as *const core::ffi::c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
     }
 }
 

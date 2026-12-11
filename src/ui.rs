@@ -2889,6 +2889,11 @@ impl LauncherApp {
 
         let acc_h = 60.0;
         let acc_y = card_y - acc_h - 10.0;
+        // In a short window the two bottom cards would cover the navigation
+        // list, so leave them out: the nav must stay readable.
+        if acc_y < ny + 8.0 {
+            return;
+        }
         let acc_hov = point_in_rect(mx, my, card_x, acc_y, card_w, acc_h);
         draw_rounded_rect(
             card_x,
@@ -3810,6 +3815,10 @@ impl LauncherApp {
         let btn_y = y + h - 50.0;
         let btn_h = 36.0;
         let primary_w = 154.0;
+        // The action row is a fixed set of buttons. In a narrow window they do
+        // not all fit, so the last ones are left out instead of running past
+        // the card edge.
+        let action_right = x + w - 22.0;
         let primary_hov = point_in_rect(mx, my, left_x, btn_y, primary_w, btn_h);
 
         if let Some(m) = mig {
@@ -4045,9 +4054,11 @@ impl LauncherApp {
                 self.open_profile_modal(idx);
             }
             sx_btn += prof_w + 7.0;
+        }
 
-            // Logs / Console button
-            let log_w = if entry.is_stillbell() { 54.0 } else { 82.0 };
+        // Logs / Console button; dropped when the row has no room left.
+        let log_w = if entry.is_stillbell() { 54.0 } else { 82.0 };
+        if entry.is_minecraft() && sx_btn + log_w <= action_right {
             let log_hov = point_in_rect(mx, my, sx_btn, btn_y, log_w, btn_h);
             draw_rounded_rect(
                 sx_btn,
@@ -4076,8 +4087,12 @@ impl LauncherApp {
         }
 
         // Copy IP for Servers & StillBell Test Server
-        if let Some(addr) = &entry.server_address {
-            let copy_w = if entry.is_stillbell() { 70.0 } else { 90.0 };
+        let copy_w = if entry.is_stillbell() { 70.0 } else { 90.0 };
+        if let Some(addr) = entry
+            .server_address
+            .as_ref()
+            .filter(|_| sx_btn + copy_w <= action_right)
+        {
             let copy_hov = point_in_rect(mx, my, sx_btn, btn_y, copy_w, btn_h);
             draw_rounded_rect(
                 sx_btn,
@@ -4106,7 +4121,7 @@ impl LauncherApp {
                 self.push_toast(tf("toast_copied_ip", &[&(addr)]), palette::ONLINE);
             }
             sx_btn += copy_w + 7.0;
-        } else {
+        } else if entry.server_address.is_none() {
             // Patch Notes button for Tonebox / non-server entries
             let chg_w = 104.0;
             let chg_hov = point_in_rect(mx, my, sx_btn, btn_y, chg_w, btn_h);
