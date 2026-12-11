@@ -2,6 +2,24 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## 0.6.1 — 2026-12-11
+
+### Update check without the GitHub API
+- The newest release is read from the normal GitHub pages: the `releases/latest` redirect gives the tag, `releases.atom` gives the notes and `releases/expanded_assets/<tag>` gives the files. These pages are not part of the 60-per-hour API budget.
+- The JSON API is now only a fallback, and it is still used for the Beta channel, which needs the prerelease flag.
+- GitHub is checked at most once every three hours on start. The **Check updates** button always checks and resets the timer.
+- A failed check no longer shows a stale "up to date". The card says **Could not check** and the sidebar says **Update check failed**.
+- The Community tab uses the same pages, so a start costs no API requests at all.
+- New `TOVIEIT_NET_TRACE=1` logs every request, and `TOVIEIT_NET_SIMULATE=403|offline` (debug builds only) fakes a limit or no network.
+
+### Window on smaller screens
+- The window keeps the size it had: the client area no longer grows when the OS caption is dropped, so the picture is no longer stretched and no band above the bar shows the desktop.
+- The white frame around the window is painted in the launcher colours on Windows 11.
+- The resize border no longer shows the desktop through it.
+- In a short window the two bottom cards are left out, so the navigation list stays readable.
+- In a narrow window the extra buttons in the action row are left out instead of running past the card edge.
+- The news strip is no longer clipped at the wrong height.
+
 ## 0.6.0 — 2026-12-10
 
 ### Community tab
