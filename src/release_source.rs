@@ -425,6 +425,40 @@ mod tests {
         assert_eq!(asset.size_bytes, 0);
     }
 
+    /// The real page of release `v0.6.1.2`: Linux files, checksums and one exe.
+    const REAL_PAGE: &str = r#"<ul>
+<li><a href="/GekkeTovie/tovieit-social-rejects-launcher/releases/download/v0.6.1.2/tovieit-social-rejects-launcher-0.6.1.2-linux-x86_64.tar.gz" rel="nofollow">tovieit-social-rejects-launcher-0.6.1.2-linux-x86_64.tar.gz</a>
+<span>3.64 MB</span>
+<li><a href="/GekkeTovie/tovieit-social-rejects-launcher/releases/download/v0.6.1.2/tovieit-social-rejects-launcher-0.6.1.2-linux-x86_64.tar.gz.sha256" rel="nofollow">tovieit-social-rejects-launcher-0.6.1.2-linux-x86_64.tar.gz.sha256</a>
+<span>131 B</span>
+<li><a href="/GekkeTovie/tovieit-social-rejects-launcher/releases/download/v0.6.1.2/tovieit-social-rejects-launcher.exe" rel="nofollow">tovieit-social-rejects-launcher.exe</a>
+<span>5.67 MB</span>
+<li><a href="/GekkeTovie/tovieit-social-rejects-launcher/releases/download/v0.6.1.2/tovieit-social-rejects-launcher.exe.sha256" rel="nofollow">tovieit-social-rejects-launcher.exe.sha256</a>
+<span>103 B</span>
+<li><a href="/GekkeTovie/tovieit-social-rejects-launcher/releases/download/v0.6.1.2/tovieit-social-rejects-launcher_0.6.1.2_amd64.deb" rel="nofollow">tovieit-social-rejects-launcher_0.6.1.2_amd64.deb</a>
+<span>3.24 MB</span>
+</ul>"#;
+
+    #[test]
+    fn the_windows_exe_wins_over_linux_and_checksum_files() {
+        let files = assets_from_html(
+            "GekkeTovie/tovieit-social-rejects-launcher",
+            "v0.6.1.2",
+            REAL_PAGE,
+        );
+        let json_assets: Vec<serde_json::Value> = files
+            .iter()
+            .map(|(name, url, _)| json!({"name": name, "browser_download_url": url, "size": 0}))
+            .collect();
+        let asset = select_best_windows_asset(&json_assets).expect("a Windows asset");
+        assert_eq!(asset.name, "tovieit-social-rejects-launcher.exe");
+        assert_eq!(asset.kind, crate::updater::AssetKind::PortableExe);
+        assert_eq!(
+            asset.download_url,
+            "https://github.com/GekkeTovie/tovieit-social-rejects-launcher/releases/download/v0.6.1.2/tovieit-social-rejects-launcher.exe"
+        );
+    }
+
     #[test]
     fn a_403_is_an_error_and_not_an_empty_result() {
         assert!(github_error(403).contains("rate limit"));

@@ -7,7 +7,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Version the launcher shows and compares, taken from `VERSION` by `build.rs`.
+///
+/// Cargo (semver) refuses a fourth number, so `Cargo.toml` keeps three and
+/// `VERSION` holds the full release number (`0.6.1.2`). A build that read
+/// `Cargo.toml` would report `0.6.1` for a `0.6.1.2` release.
+pub const CURRENT_VERSION: &str = include!(concat!(env!("OUT_DIR"), "/release_version.rs"));
 pub const DEFAULT_GITHUB_REPO: &str = "GekkeTovie/tovieit-social-rejects-launcher";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,8 +178,12 @@ pub fn normalize_github_repo(raw: &str) -> Option<String> {
     Some(format!("{}/{}", owner, repo))
 }
 
-/// Parses `v1.2.3`, `1.2`, or `v1.2.3-beta.1` into `(major, minor, patch, prerelease)`.
-pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64, String)> {
+/// Parses `v1.2.3`, `1.2`, `0.6.1.2` or `v1.2.3-beta.1` into its number parts
+/// and prerelease.
+///
+/// Every number counts. Releases carry a fourth number (`0.6.1.2`), and
+/// dropping it made `0.6.1` compare equal to `0.6.1.2`.
+pub fn parse_semver(raw: &str) -> Option<(Vec<u64>, String)> {
     let trimmed = raw.trim().trim_start_matches(['v', 'V']);
     if trimmed.is_empty() {
         return None;
@@ -184,27 +193,37 @@ pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64, String)> {
         Some((c, p)) => (c, p.to_lowercase()),
         None => (no_build, String::new()),
     };
-    let mut nums = core.split('.');
-    let major = nums.next()?.parse::<u64>().ok()?;
-    let minor = nums.next().unwrap_or("0").parse::<u64>().ok()?;
-    let patch = nums.next().unwrap_or("0").parse::<u64>().ok()?;
-    Some((major, minor, patch, pre))
+    let mut nums: Vec<u64> = Vec::new();
+    for part in core.split('.') {
+        nums.push(part.parse::<u64>().ok()?);
+    }
+    if nums.is_empty() {
+        return None;
+    }
+    Some((nums, pre))
 }
 
-/// Compares two SemVer strings (`remote` vs `current`), following SemVer prerelease precedence.
+/// Compares two version strings (`remote` vs `current`), following SemVer
+/// prerelease precedence. Missing numbers count as `0`, so `0.6.1` and
+/// `0.6.1.0` are the same release.
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
-    let (Some((a1, a2, a3, ap)), Some((b1, b2, b3, bp))) = (parse_semver(a), parse_semver(b))
-    else {
+    let (Some((a_nums, a_pre)), Some((b_nums, b_pre))) = (parse_semver(a), parse_semver(b)) else {
         return a.trim().cmp(b.trim());
     };
-    match (a1, a2, a3).cmp(&(b1, b2, b3)) {
-        Ordering::Equal => match (ap.is_empty(), bp.is_empty()) {
-            (true, true) => Ordering::Equal,
-            (true, false) => Ordering::Greater, // 1.0.0 > 1.0.0-beta.1
-            (false, true) => Ordering::Less,    // 1.0.0-beta.1 < 1.0.0
-            (false, false) => compare_prerelease(&ap, &bp),
-        },
-        ord => ord,
+    let len = a_nums.len().max(b_nums.len());
+    for i in 0..len {
+        let left = a_nums.get(i).copied().unwrap_or(0);
+        let right = b_nums.get(i).copied().unwrap_or(0);
+        match left.cmp(&right) {
+            Ordering::Equal => {}
+            ord => return ord,
+        }
+    }
+    match (a_pre.is_empty(), b_pre.is_empty()) {
+        (true, true) => Ordering::Equal,
+        (true, false) => Ordering::Greater, // 1.0.0 > 1.0.0-beta.1
+        (false, true) => Ordering::Less,    // 1.0.0-beta.1 < 1.0.0
+        (false, false) => compare_prerelease(&a_pre, &b_pre),
     }
 }
 
@@ -1210,6 +1229,30 @@ mod tests {
         );
         assert_eq!(normalize_github_repo("not-a-repo"), None);
         assert_eq!(normalize_github_repo("  "), None);
+    }
+
+    #[test]
+    fn a_fourth_number_counts_in_the_comparison() {
+        // (installed, newest on GitHub, must the launcher offer the update?)
+        let cases = [
+            ("0.6.1", "0.6.1.2", true),
+            ("0.6.1.1", "0.6.1.2", true),
+            ("0.6.1.2", "0.6.1.2", false),
+            ("0.6.2", "0.6.1.2", false),
+            ("0.6.1.9", "0.6.1.10", true),
+            ("0.6.1.10", "0.6.1.9", false),
+        ];
+        for (installed, latest, must_update) in cases {
+            assert_eq!(
+                is_newer_version(installed, latest),
+                must_update,
+                "installed {} vs GitHub {}",
+                installed,
+                latest
+            );
+        }
+        // A missing number is the same as a zero.
+        assert_eq!(compare_versions("0.6.1", "0.6.1.0"), Ordering::Equal);
     }
 
     #[test]

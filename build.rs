@@ -18,7 +18,12 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 fn main() {
     println!("cargo:rerun-if-changed=assets/launcher.ico");
     println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-changed=VERSION");
     write_language_list();
+
+    let version = release_version();
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    write_release_version(&out, &version);
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
         || std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc")
@@ -42,8 +47,6 @@ fn main() {
             &ico[offset..offset + size],
         ));
     }
-
-    let version = env!("CARGO_PKG_VERSION");
 
     // Build .res with RT_ICON (3) per frame + RT_GROUP_ICON (14) + RT_VERSION (16) + RT_MANIFEST (24)
     let mut res = Vec::new();
@@ -73,15 +76,39 @@ fn main() {
         &version_info(
             "TovieIT | Social Rejects Launcher",
             "tovieit-social-rejects-launcher.exe",
-            version,
+            &version,
         ),
     );
     res_entry(&mut res, 24, 1, 0x0030, MANIFEST.as_bytes());
 
-    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let path = out.join("launcher.res");
     std::fs::write(&path, res).unwrap();
     println!("cargo:rustc-link-arg-bins={}", path.display());
+}
+
+/// Reads the full release number from `VERSION`.
+///
+/// Cargo (semver) refuses a fourth number, so `Cargo.toml` keeps three and
+/// `VERSION` holds the real one (`0.6.1.2`). The same number goes into the
+/// Windows file version and into `CURRENT_VERSION`, so the running launcher
+/// reports the version it was released as.
+fn release_version() -> String {
+    std::fs::read_to_string("VERSION")
+        .map(|text| text.trim().to_string())
+        .ok()
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
+
+/// Writes that number as a constant for `src/updater.rs`.
+fn write_release_version(out: &std::path::Path, version: &str) {
+    let escaped = version.replace('"', "\\\"");
+    // Just the string: `updater.rs` includes it as the value of a constant.
+    std::fs::write(
+        out.join("release_version.rs"),
+        format!("\"{}\"\n", escaped),
+    )
+    .unwrap();
 }
 
 /// Collects `assets/i18n/*.json` into a list for `src/i18n.rs`.
