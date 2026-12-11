@@ -505,12 +505,19 @@ fn check_github_release_blocking(
     };
 
     let release_res = if include_prereleases {
+        // The beta channel still needs the API: it is the only place that marks
+        // a release as a prerelease.
         fetch_first_release_from_list(&repo)
     } else {
-        match fetch_latest_stable_release(&repo) {
+        // Plain GitHub pages first, so a used-up API budget cannot hide a release.
+        match crate::release_source::latest_release(&repo) {
             Ok(Some(info)) => Ok(Some(info)),
             Ok(None) => fetch_first_release_from_list(&repo),
-            Err(e) => Err(e),
+            Err(_) => match fetch_latest_stable_release(&repo) {
+                Ok(Some(info)) => Ok(Some(info)),
+                Ok(None) => fetch_first_release_from_list(&repo),
+                Err(api_err) => Err(api_err),
+            },
         }
     };
 
@@ -893,8 +900,18 @@ fn parse_https_url(url: &str) -> Result<(String, u16, String, bool), String> {
     Ok((host, port, path, secure))
 }
 
-#[cfg(windows)]
 fn github_api_get(path: &str) -> Result<(u16, String), String> {
+    let url = format!("https://api.github.com{}", path);
+    let result = match crate::nettrace::simulate(&url) {
+        Some(fake) => fake,
+        None => github_api_get_raw(path),
+    };
+    crate::nettrace::record("GET", &url, &result);
+    result
+}
+
+#[cfg(windows)]
+fn github_api_get_raw(path: &str) -> Result<(u16, String), String> {
     use windows_sys::Win32::Networking::WinHttp::*;
 
     unsafe {
@@ -1005,7 +1022,7 @@ fn github_api_get(path: &str) -> Result<(u16, String), String> {
 }
 
 #[cfg(not(windows))]
-fn github_api_get(_path: &str) -> Result<(u16, String), String> {
+fn github_api_get_raw(_path: &str) -> Result<(u16, String), String> {
     Err("Native WinHTTP updater is implemented for Windows.".to_string())
 }
 
