@@ -1,5 +1,6 @@
 [package]
 name = "tovieit-social-rejects-launcher"
+# Cargo refuses a fourth number. The release version (0.6.1.2) lives in VERSION.
 version = "0.6.1"
 edition = "2021"
 build = "build.rs"

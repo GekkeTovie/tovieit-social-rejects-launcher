@@ -18,6 +18,7 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 fn main() {
     println!("cargo:rerun-if-changed=assets/launcher.ico");
     println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-changed=VERSION");
     write_language_list();
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
@@ -43,7 +44,7 @@ fn main() {
         ));
     }
 
-    let version = env!("CARGO_PKG_VERSION");
+    let version = release_version();
 
     // Build .res with RT_ICON (3) per frame + RT_GROUP_ICON (14) + RT_VERSION (16) + RT_MANIFEST (24)
     let mut res = Vec::new();
@@ -73,7 +74,7 @@ fn main() {
         &version_info(
             "TovieIT | Social Rejects Launcher",
             "tovieit-social-rejects-launcher.exe",
-            version,
+            &version,
         ),
     );
     res_entry(&mut res, 24, 1, 0x0030, MANIFEST.as_bytes());
@@ -119,6 +120,19 @@ fn write_language_list() {
     std::fs::write(out.join("i18n_languages.rs"), generated).unwrap();
 }
 
+/// Reads the release version from `VERSION`.
+///
+/// Cargo (semver) refuses a fourth number, so `Cargo.toml` keeps three and the
+/// full number lives in `VERSION`. Without that file the build falls back to
+/// Cargo's version, so an older checkout still builds.
+fn release_version() -> String {
+    std::fs::read_to_string("VERSION")
+        .map(|text| text.trim().to_string())
+        .ok()
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
+
 fn res_entry(res: &mut Vec<u8>, kind: u16, name: u16, flags: u16, data: &[u8]) {
     res.extend_from_slice(&(data.len() as u32).to_le_bytes());
     res.extend_from_slice(&32u32.to_le_bytes());
@@ -146,7 +160,12 @@ fn version_info(product: &str, file_name: &str, version: &str) -> Vec<u8> {
     let v0 = *v.first().unwrap_or(&0);
     let v1 = *v.get(1).unwrap_or(&0);
     let v2 = *v.get(2).unwrap_or(&0);
-    let (ms, ls) = (((v0 as u32) << 16) | v1 as u32, (v2 as u32) << 16);
+    let v3 = *v.get(3).unwrap_or(&0);
+    // A fourth number goes in the revision field, so Windows shows `0.6.1.2`.
+    let (ms, ls) = (
+        ((v0 as u32) << 16) | v1 as u32,
+        ((v2 as u32) << 16) | v3 as u32,
+    );
     let mut fixed = Vec::new();
     for d in [0xFEEF04BDu32, 0x0001_0000, ms, ls, ms, ls, 0x3F, 0, 0x0004_0004, 1, 0, 0, 0] {
         fixed.extend_from_slice(&d.to_le_bytes());
