@@ -655,12 +655,24 @@ async fn app_main() {
     let mut frame_count: u32 = 0;
     let mut window_positioned = false;
     let mut window_shown = false;
+    let mut window_box_seen: Option<(i32, i32, i32, i32)> = None;
 
     prevent_quit();
 
     loop {
         if is_quit_requested() {
             std::process::exit(0);
+        }
+
+        // Windows copies a frame only where it thinks the window changed. After a
+        // resize or a move that can leave a strip of old pixels, and the first
+        // strip to stay behind was the top bar. Mark the whole window to repaint.
+        if titlebar::enabled() {
+            let box_now = titlebar::window_box();
+            if box_now.is_some() && box_now != window_box_seen {
+                window_box_seen = box_now;
+                titlebar::repaint();
+            }
         }
 
         if !window_positioned {
@@ -699,6 +711,9 @@ async fn app_main() {
             // The first frame is complete: show the window now.
             if !automated {
                 bring_window_to_front();
+                // Showing the window can reuse old pixels at the top, so ask for
+                // one full copy now that the bar has been drawn.
+                titlebar::repaint();
             }
             window_shown = true;
         }

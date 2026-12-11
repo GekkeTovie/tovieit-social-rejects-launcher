@@ -293,6 +293,62 @@ pub fn enabled() -> bool {
     cfg!(windows)
 }
 
+/// Marks the whole window as damaged, so Windows copies all pixels again.
+///
+/// Windows keeps the pixels of a window in its own surface and copies a frame
+/// only where it thinks the window changed. After the caption was removed the
+/// strip at the top could keep old pixels, so our bar stayed invisible until
+/// something else repainted that strip. Marking the whole window as damaged
+/// makes the next frames cover it.
+pub fn repaint() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Graphics::Gdi::{InvalidateRect, UpdateWindow};
+        let handle = hwnd();
+        if handle.is_null() {
+            return;
+        }
+        unsafe {
+            InvalidateRect(handle, std::ptr::null(), 0);
+            UpdateWindow(handle);
+        }
+    }
+}
+
+/// The window box in screen pixels: left, top, width and height.
+pub fn window_box() -> Option<(i32, i32, i32, i32)> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+        let handle = hwnd();
+        if handle.is_null() {
+            return None;
+        }
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        unsafe {
+            if GetWindowRect(handle, &mut rect) == 0 {
+                return None;
+            }
+        }
+        Some((
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+        ))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Camera that puts the app scene below the bar.
 ///
 /// macroquad flips `zoom.y` for the screen (not for render targets), so the
@@ -532,6 +588,13 @@ mod tests {
     #[test]
     fn inset_follows_the_bar() {
         assert_eq!(inset(), if enabled() { HEIGHT } else { 0.0 });
+    }
+
+    #[test]
+    fn repainting_without_a_window_is_harmless() {
+        // The test process has no launcher window; both calls must do nothing.
+        assert!(window_box().is_none());
+        repaint();
     }
 
     #[test]
