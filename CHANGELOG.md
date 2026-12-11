@@ -2,6 +2,16 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## 0.6.6 — 2026-12-11
+
+### Title bar after a move
+- The bar no longer disappears when the window is dragged. Windows kept a strip of 66 pixels at the top of the window for its own frame layer and drew that strip over the title bar, so only old pixels stayed there. The launcher now switches that frame layer off, so every pixel of the window comes from the launcher itself.
+- The whole window is now marked for a new copy after the frame is drawn, not before. Before this the copy that followed a move still held the pixels from before the move.
+- The same holds after a size change.
+
+### Version
+- `VERSION` holds `0.6.6`; `Cargo.toml` keeps the same number.
+
 ## 0.6.5 — 2026-12-11
 
 ### Title bar

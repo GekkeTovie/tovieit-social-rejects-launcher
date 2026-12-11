@@ -664,16 +664,9 @@ async fn app_main() {
             std::process::exit(0);
         }
 
-        // Windows copies a frame only where it thinks the window changed. After a
-        // resize or a move that can leave a strip of old pixels, and the first
-        // strip to stay behind was the top bar. Mark the whole window to repaint.
-        if titlebar::enabled() {
-            let box_now = titlebar::window_box();
-            if box_now.is_some() && box_now != window_box_seen {
-                window_box_seen = box_now;
-                titlebar::repaint();
-            }
-        }
+        // Did the window move or change size since the last frame?
+        let box_changed = titlebar::enabled()
+            && titlebar::moved_since(&mut window_box_seen, titlebar::window_box());
 
         if !window_positioned {
             if automated {
@@ -705,6 +698,13 @@ async fn app_main() {
             // The bar is drawn last, in screen space, so it stays on top.
             set_default_camera();
             title_bar.draw(&fonts);
+            // Windows keeps its own copy of the window and copies a frame only
+            // where it thinks the window changed, so after a move the strip the
+            // bar sits in could keep old pixels. Ask for the whole window after
+            // the frame is drawn, so the copy that follows carries the new bar.
+            if box_changed {
+                titlebar::repaint();
+            }
         }
 
         if !window_shown {
