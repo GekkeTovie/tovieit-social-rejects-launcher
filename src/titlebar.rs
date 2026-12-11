@@ -421,14 +421,21 @@ fn hwnd() -> windows_sys::Win32::Foundation::HWND {
 #[cfg(windows)]
 fn start_drag() {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, HTCAPTION, WM_NCLBUTTONDOWN};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        PostMessageW, HTCAPTION, SC_MOVE, WM_SYSCOMMAND,
+    };
     let handle = hwnd();
     if handle.is_null() {
         return;
     }
+    // Post, do not send. The system move loop must not start inside this frame:
+    // the loop pumps its own timer, that timer makes miniquad draw a frame, and
+    // drawing a frame while this one is still open panicked with "Only one
+    // active query is allowed by OpenGL" and closed the launcher.
     unsafe {
         ReleaseCapture();
-        SendMessageW(handle, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+        let command = SC_MOVE | HTCAPTION as u32;
+        PostMessageW(handle, WM_SYSCOMMAND, command as usize, 0);
     }
 }
 

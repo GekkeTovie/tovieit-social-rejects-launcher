@@ -7,7 +7,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Version the launcher shows and compares.
+///
+/// Cargo (semver) refuses a fourth number, so this release is `0.6.1` in
+/// `Cargo.toml` plus a fourth number here. Bump the whole string each release;
+/// the test below fails when it no longer starts with Cargo's version.
+pub const CURRENT_VERSION: &str = "0.6.1.1";
 pub const DEFAULT_GITHUB_REPO: &str = "GekkeTovie/tovieit-social-rejects-launcher";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,20 +196,47 @@ pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64, String)> {
     Some((major, minor, patch, pre))
 }
 
+/// Every number of the version core, so a fourth number (`0.6.1.1`) counts too.
+fn core_numbers(raw: &str) -> Option<Vec<u64>> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    let core = trimmed.split(['-', '+']).next()?;
+    if core.is_empty() {
+        return None;
+    }
+    let mut numbers = Vec::new();
+    for part in core.split('.') {
+        numbers.push(part.parse::<u64>().ok()?);
+    }
+    Some(numbers)
+}
+
 /// Compares two SemVer strings (`remote` vs `current`), following SemVer prerelease precedence.
+///
+/// A missing number counts as zero, so `0.6.1` and `0.6.1.0` are the same and
+/// `0.6.1.1` is newer than `0.6.1`.
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
-    let (Some((a1, a2, a3, ap)), Some((b1, b2, b3, bp))) = (parse_semver(a), parse_semver(b))
-    else {
+    let (Some(a_core), Some(b_core), Some((_, _, _, ap)), Some((_, _, _, bp))) = (
+        core_numbers(a),
+        core_numbers(b),
+        parse_semver(a),
+        parse_semver(b),
+    ) else {
         return a.trim().cmp(b.trim());
     };
-    match (a1, a2, a3).cmp(&(b1, b2, b3)) {
-        Ordering::Equal => match (ap.is_empty(), bp.is_empty()) {
-            (true, true) => Ordering::Equal,
-            (true, false) => Ordering::Greater, // 1.0.0 > 1.0.0-beta.1
-            (false, true) => Ordering::Less,    // 1.0.0-beta.1 < 1.0.0
-            (false, false) => compare_prerelease(&ap, &bp),
-        },
-        ord => ord,
+    let width = a_core.len().max(b_core.len());
+    for i in 0..width {
+        let left = a_core.get(i).copied().unwrap_or(0);
+        let right = b_core.get(i).copied().unwrap_or(0);
+        match left.cmp(&right) {
+            Ordering::Equal => continue,
+            ord => return ord,
+        }
+    }
+    match (ap.is_empty(), bp.is_empty()) {
+        (true, true) => Ordering::Equal,
+        (true, false) => Ordering::Greater, // 1.0.0 > 1.0.0-beta.1
+        (false, true) => Ordering::Less,    // 1.0.0-beta.1 < 1.0.0
+        (false, false) => compare_prerelease(&ap, &bp),
     }
 }
 
@@ -1221,6 +1253,29 @@ mod tests {
         assert!(!is_newer_version("0.3.0", "v0.3.0"));
         assert!(!is_newer_version("0.4.0", "v0.3.9"));
         assert!(!is_newer_version("0.4.0", "0.4.0-rc.1"));
+    }
+
+    #[test]
+    fn the_reported_version_carries_one_more_number_than_cargo() {
+        assert!(
+            CURRENT_VERSION.starts_with(env!("CARGO_PKG_VERSION")),
+            "{CURRENT_VERSION} must start with {}",
+            env!("CARGO_PKG_VERSION")
+        );
+        assert!(is_newer_version(
+            env!("CARGO_PKG_VERSION"),
+            CURRENT_VERSION
+        ));
+    }
+
+    #[test]
+    fn a_fourth_number_counts_as_newer() {
+        assert!(is_newer_version("0.6.1", "v0.6.1.1"));
+        assert!(is_newer_version("0.6.1.1", "0.6.1.2"));
+        assert!(is_newer_version("0.6.1", "0.6.1.0.1"));
+        assert!(!is_newer_version("0.6.1.1", "v0.6.1"));
+        assert!(!is_newer_version("0.6.1", "0.6.1.0"));
+        assert!(!is_newer_version("0.6.1.1", "v0.6.1.1"));
     }
 
     #[test]
