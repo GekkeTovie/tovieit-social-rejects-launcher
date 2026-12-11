@@ -2,6 +2,18 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## 0.6.1.1 — 2026-12-11
+
+### Window drag
+- Moving the launcher by its own title bar no longer flickers and no longer closes the launcher. The move started inside a frame, so the system drew a second frame on top of the one being drawn; that half-drawn frame is what made the top bar disappear for a moment.
+- The move now starts between frames. Dragging, double click, maximize, restore, minimize and close all still work.
+
+### Crash report
+- If the launcher hits an error, it now writes the error and its place to `crash.log` in the launcher data folder, and shows a small window with that path. Before this, a windowed build simply vanished without a message.
+
+### Update check
+- A version with four numbers is now read as newer than the same version with three, so this update is offered to 0.6.1. (For example `0.6.1.1` is newer than `0.6.1`.)
+
 ## 0.6.1 — 2026-12-11
 
 ### Update check without the GitHub API
