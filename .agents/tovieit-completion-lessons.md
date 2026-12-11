@@ -52,3 +52,10 @@ downloaded assets match their `.sha256` files.
 - Wat misging: mijn nieuwe `http_get_location` stond achter `#[cfg(windows)]`, dus de import in `release_source.rs` bestond niet op Linux. De Windows-build en `cargo test` op deze pc bleven groen; pas de containerbuild op de server stopte met E0432/E0277, toen de tag al gepusht was. De tag moest daarna verplaatst worden.
 - Next time: draai `cargo check --target x86_64-unknown-linux-gnu` (met `rustup target add`) vóór het taggen. Dat kost 15 seconden en dekt de `cfg(not(windows))-tak`, iets wat `cargo build` en `cargo test` op Windows nooit doen.
 - Ook: een `pub fn` met een `#[cfg(windows)]`-wrapper en een `#[cfg(not(windows))]`-stub moet je in één keer goed zetten; de stub hoort bij de *raw* functie, niet bij de wrapper, anders verdwijnt de publieke naam op Linux.
+
+## 2026-12-11 - Launcher 0.6.2: de updater-melding op deze pc bewijzen
+- Trigger: je moet aantonen dat de geïnstalleerde launcher een nieuwe release ziet, maar de check draait niet en klikken vanaf een achtergrondproces landt niet.
+- Oorzaak: `last_update_check_at` staat onder `config` in `%LOCALAPPDATA%\TovieITSocialRejectsLauncher\library.json`; een top-level sleutel zetten doet niets, dus de 3-uursrem blijft dicht en de modal verschijnt nooit. `SetForegroundWindow` uit een achtergrondproces wordt geweigerd, dus de knop "Controleer updates" aanklikken werkt daar ook niet.
+- Next time: lees eerst de vorm van `library.json`, zet `config.last_update_check_at` op 0, start met `TOVIEIT_NET_TRACE=1` en bewijs met de trace (`releases/latest -> 302`, `expanded_assets/<tag> -> 200`) plus een PrintWindow-screenshot van de modal (`v0.6.1.2 -> v0.6.2`). Zet daarna de reservekopie van `library.json` terug.
+- Ook: `gh release download` overschrijft een bestaand bestand niet en faalt stil als je stderr weggooit; ik las zo de `FileVersion` van een oude exe (0.6.0). Verwijder de doelbestanden eerst en controleer dat de maat bij de release past.
+- Verified: release v0.6.2, modal `shots/update-prompt-062.png`, 56 tests, bestandsversie `0.6.2`, `0.6.1.2.3` en `0.6.2-beta` uit drie `VERSION`-waarden.
