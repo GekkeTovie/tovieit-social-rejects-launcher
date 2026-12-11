@@ -2,6 +2,16 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## 0.6.7 — 2026-12-11
+
+### Window frame
+- The pale edge around the window is gone. Windows keeps a band of about 7 pixels on each side of a window for its own frame, and it painted that band with its light grey frame brush. The launcher now paints the band itself in the bar colour, closed with a 1 px line in a warm shade, so the window has a thin edge in its own theme instead of a grey one.
+- The window has a soft shadow again, so it sits on the desktop instead of lying flat on it. The rounded corners stay.
+- The band is painted only in the frame, never over the picture, so the title bar and the sidebar still stay in place after a move or a size change.
+
+### Version
+- `VERSION` holds `0.6.7`; `Cargo.toml` keeps the same number.
+
 ## 0.6.6 — 2026-12-11
 
 ### Title bar after a move

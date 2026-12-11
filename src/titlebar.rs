@@ -561,6 +561,7 @@ pub fn install(hwnd: windows_sys::Win32::Foundation::HWND) {
             std::mem::size_of::<i32>() as u32,
         );
         own_the_whole_window(hwnd);
+        frame::install(hwnd);
 
         for attribute in [DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR] {
             let _ = DwmSetWindowAttribute(
@@ -570,6 +571,13 @@ pub fn install(hwnd: windows_sys::Win32::Foundation::HWND) {
                 std::mem::size_of::<u32>() as u32,
             );
         }
+        // A soft edge around the window, so it sits on the desktop instead of
+        // lying flat on it.
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetClassLongPtrW, CS_DROPSHADOW, GCL_STYLE,
+        };
+        let class_style = GetWindowLongPtrW(hwnd, GCL_STYLE) as u32;
+        SetClassLongPtrW(hwnd, GCL_STYLE, (class_style | CS_DROPSHADOW) as isize);
         // Without a caption the desktop shows through the resize border on the
         // sides and the bottom. A border thickness of zero closes that gap.
         let thickness: u32 = 0;
@@ -758,5 +766,130 @@ mod tests {
         assert!(point_in(10.0, 10.0, 10.0, 10.0, 20.0, 20.0));
         assert!(point_in(30.0, 30.0, 10.0, 10.0, 20.0, 20.0));
         assert!(!point_in(9.9, 10.0, 10.0, 10.0, 20.0, 20.0));
+    }
+}
+
+/// The band between the window edge and the drawing.
+///
+/// Windows keeps a band of about 7 pixels around a window for its own frame and
+/// paints it with its frame brush, which is a light grey. With the frame layer
+/// off that band is the only part of the window the launcher does not draw, so
+/// it showed as a pale edge around a dark window. This module paints the band in
+/// the bar colour and closes it with a thin line in a warmer shade.
+#[cfg(windows)]
+mod frame {
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{
+        CreateSolidBrush, DeleteObject, FillRect, GetWindowDC, ReleaseDC, HGDIOBJ,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CallWindowProcW, DefWindowProcW, GetClientRect, GetWindowRect,
+        SetWindowLongPtrW, GWLP_WNDPROC, WM_NCACTIVATE, WM_NCPAINT,
+    };
+
+    /// COLORREF is 0x00BBGGRR: #13100C, the bar colour.
+    const FILL: u32 = 0x000c_1013;
+    /// COLORREF: #2A1E12, one step warmer than the bar.
+    const LINE: u32 = 0x0012_1e2a;
+
+    /// The window procedure that was there before this one, kept as a number
+    /// because a function pointer cannot live in a static.
+    static PREVIOUS: AtomicIsize = AtomicIsize::new(0);
+
+    /// Takes the window over, once.
+    pub fn install(hwnd: HWND) {
+        if hwnd.is_null() || PREVIOUS.load(Ordering::Relaxed) != 0 {
+            return;
+        }
+        unsafe {
+            let procedure: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT =
+                window_proc;
+            let previous = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, procedure as isize);
+            PREVIOUS.store(previous, Ordering::Relaxed);
+        }
+    }
+
+    unsafe extern "system" fn window_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        let previous = PREVIOUS.load(Ordering::Relaxed);
+        let result = if previous == 0 {
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        } else {
+            let previous: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT =
+                std::mem::transmute(previous);
+            CallWindowProcW(Some(previous), hwnd, msg, wparam, lparam)
+        };
+
+        if msg == WM_NCPAINT || msg == WM_NCACTIVATE {
+            paint_band(hwnd);
+        }
+        result
+    }
+
+    /// Paints the band between the window edge and the drawing.
+    ///
+    /// Only the four strips of the band are painted, never the drawing area
+    /// itself: a window DC covers the whole window, and painting over the
+    /// picture would put a flat strip over the bar.
+    fn paint_band(hwnd: HWND) {
+        let mut window = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let mut client = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        unsafe {
+            if GetWindowRect(hwnd, &mut window) == 0 || GetClientRect(hwnd, &mut client) == 0 {
+                return;
+            }
+        }
+        let width = window.right - window.left;
+        let height = window.bottom - window.top;
+        let band_x = ((width - (client.right - client.left)) / 2).max(0);
+        let band_y = ((height - (client.bottom - client.top)) / 2).max(0);
+        if width <= 0 || height <= 0 || (band_x == 0 && band_y == 0) {
+            return;
+        }
+        unsafe {
+            let dc = GetWindowDC(hwnd);
+            if dc.is_null() {
+                return;
+            }
+            let fill = CreateSolidBrush(FILL);
+            let line = CreateSolidBrush(LINE);
+            let strips = [
+                RECT { left: 0, top: 0, right: width, bottom: band_y },
+                RECT { left: 0, top: height - band_y, right: width, bottom: height },
+                RECT { left: 0, top: 0, right: band_x, bottom: height },
+                RECT { left: width - band_x, top: 0, right: width, bottom: height },
+            ];
+            for strip in strips {
+                FillRect(dc, &strip, fill);
+            }
+            // One pixel of warmer colour on the outer edge.
+            let edges = [
+                RECT { left: 0, top: 0, right: width, bottom: 1 },
+                RECT { left: 0, top: height - 1, right: width, bottom: height },
+                RECT { left: 0, top: 0, right: 1, bottom: height },
+                RECT { left: width - 1, top: 0, right: width, bottom: height },
+            ];
+            for edge in edges {
+                FillRect(dc, &edge, line);
+            }
+            DeleteObject(fill as HGDIOBJ);
+            DeleteObject(line as HGDIOBJ);
+            ReleaseDC(hwnd, dc);
+        }
     }
 }

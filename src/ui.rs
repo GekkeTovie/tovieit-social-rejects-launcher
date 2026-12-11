@@ -8093,6 +8093,16 @@ pub(crate) fn clip_pop() {
     });
 }
 
+/// Clears every clip and the scissor rectangle.
+///
+/// The title bar is drawn over the whole window, above every page. A clip that
+/// is still open would cut the bar away and leave the strip behind it, so the
+/// bar is drawn with no clip at all.
+pub(crate) fn clear_clips() {
+    CLIPS.with(|clips| clips.borrow_mut().clear());
+    apply_clip(None);
+}
+
 fn apply_clip(rect: Option<(i32, i32, i32, i32)>) {
     unsafe {
         let mut gl = macroquad::window::get_internal_gl();
