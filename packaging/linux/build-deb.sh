@@ -6,8 +6,12 @@ set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
 
-# The release version can carry a fourth number, which Cargo.toml cannot hold.
-version="${VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1 | tr -d '\r')}"
+# VERSION holds the release number and may carry any count of numbers, so it
+# comes first; Cargo.toml only holds the first three.
+version="${VERSION:-$(tr -d '\r\n' < VERSION 2>/dev/null || true)}"
+if [ -z "$version" ]; then
+    version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1 | tr -d '\r')
+fi
 pkg=tovieit-social-rejects-launcher
 stage="dist/${pkg}_${version}_amd64"
 

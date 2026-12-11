@@ -2,6 +2,16 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## 0.6.2 — 2026-12-11
+
+### Update check
+- A version now counts every number it has. `0.6.1` is older than `0.6.1.2`, and `0.6.1.9` is older than `0.6.1.10`. A missing number counts as zero, so `0.6.1` and `0.6.1.0` are the same release.
+- Three, four or five numbers all work, and so does a suffix such as `0.6.2-beta`. A suffix makes that version older than the same number without it. No code change is needed for a longer number.
+- The number in `VERSION` alone sets the update check, the file version of the executable and the version in the sidebar.
+
+### Version
+- `VERSION` holds the release number and may carry any count of numbers. `Cargo.toml` keeps the first three, because Cargo stops at three.
+
 ## 0.6.1.2 — 2026-12-11
 
 ### Window on start

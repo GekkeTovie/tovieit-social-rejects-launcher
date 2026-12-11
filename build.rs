@@ -21,6 +21,10 @@ fn main() {
     println!("cargo:rerun-if-changed=VERSION");
     write_language_list();
 
+    let version = release_version();
+    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    write_release_version(&out, &version);
+
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
         || std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc")
     {
@@ -43,8 +47,6 @@ fn main() {
             &ico[offset..offset + size],
         ));
     }
-
-    let version = release_version();
 
     // Build .res with RT_ICON (3) per frame + RT_GROUP_ICON (14) + RT_VERSION (16) + RT_MANIFEST (24)
     let mut res = Vec::new();
@@ -79,10 +81,52 @@ fn main() {
     );
     res_entry(&mut res, 24, 1, 0x0030, MANIFEST.as_bytes());
 
-    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let path = out.join("launcher.res");
     std::fs::write(&path, res).unwrap();
     println!("cargo:rustc-link-arg-bins={}", path.display());
+}
+
+/// Reads the full release number from `VERSION`.
+///
+/// `VERSION` holds the release number and may have any count of numbers
+/// (`0.6.2`, `0.6.1.2`, `0.6.1.2.3`) plus a suffix (`0.6.2-beta`). Cargo stops
+/// at three, so `Cargo.toml` keeps the first three. The same number goes into
+/// the Windows file version and into `CURRENT_VERSION`, so the running launcher
+/// reports the version it was released as, however long that number is.
+fn release_version() -> String {
+    std::fs::read_to_string("VERSION")
+        .map(|text| text.trim().to_string())
+        .ok()
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
+
+/// Numbers of the release version, for the Windows file version.
+///
+/// Any count works. A suffix (`0.6.2-beta`) is not part of the number and is
+/// dropped here; the text fields keep the string exactly as `VERSION` has it.
+fn version_numbers(version: &str) -> Vec<u16> {
+    version
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .split(['-', '+'])
+        .next()
+        .unwrap_or("")
+        .split('.')
+        .filter(|part| !part.is_empty())
+        .map(|part| part.parse().unwrap_or(0))
+        .collect()
+}
+
+/// Writes that number as a constant for `src/updater.rs`.
+fn write_release_version(out: &std::path::Path, version: &str) {
+    let escaped = version.replace('"', "\\\"");
+    // Just the string: `updater.rs` includes it as the value of a constant.
+    std::fs::write(
+        out.join("release_version.rs"),
+        format!("\"{}\"\n", escaped),
+    )
+    .unwrap();
 }
 
 /// Collects `assets/i18n/*.json` into a list for `src/i18n.rs`.
@@ -120,19 +164,6 @@ fn write_language_list() {
     std::fs::write(out.join("i18n_languages.rs"), generated).unwrap();
 }
 
-/// Reads the release version from `VERSION`.
-///
-/// Cargo (semver) refuses a fourth number, so `Cargo.toml` keeps three and the
-/// full number lives in `VERSION`. Without that file the build falls back to
-/// Cargo's version, so an older checkout still builds.
-fn release_version() -> String {
-    std::fs::read_to_string("VERSION")
-        .map(|text| text.trim().to_string())
-        .ok()
-        .filter(|text| !text.is_empty())
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
-}
-
 fn res_entry(res: &mut Vec<u8>, kind: u16, name: u16, flags: u16, data: &[u8]) {
     res.extend_from_slice(&(data.len() as u32).to_le_bytes());
     res.extend_from_slice(&32u32.to_le_bytes());
@@ -156,12 +187,14 @@ fn res_entry(res: &mut Vec<u8>, kind: u16, name: u16, flags: u16, data: &[u8]) {
 }
 
 fn version_info(product: &str, file_name: &str, version: &str) -> Vec<u8> {
-    let v: Vec<u16> = version.split('.').map(|p| p.parse().unwrap_or(0)).collect();
+    // Windows holds four numbers in the fixed part: major.minor.build.revision.
+    // Extra numbers stay in the FileVersion and ProductVersion text, which is
+    // what Explorer shows, so a five-number release still displays in full.
+    let v = version_numbers(version);
     let v0 = *v.first().unwrap_or(&0);
     let v1 = *v.get(1).unwrap_or(&0);
     let v2 = *v.get(2).unwrap_or(&0);
     let v3 = *v.get(3).unwrap_or(&0);
-    // A fourth number goes in the revision field, so Windows shows `0.6.1.2`.
     let (ms, ls) = (
         ((v0 as u32) << 16) | v1 as u32,
         ((v2 as u32) << 16) | v3 as u32,

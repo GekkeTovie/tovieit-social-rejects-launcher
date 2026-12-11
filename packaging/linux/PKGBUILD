@@ -2,7 +2,7 @@
 # Build with: makepkg -si   (place the release binary next to this file first,
 # or point source= to the GitHub release tarball.)
 pkgname=tovieit-social-rejects-launcher
-pkgver=0.6.1.2
+pkgver=0.6.2
 pkgrel=1
 pkgdesc="Launch and update StillBell, SocialRejectsSMP and Tonebox"
 arch=('x86_64')
