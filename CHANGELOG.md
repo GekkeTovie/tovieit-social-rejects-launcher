@@ -2,6 +2,15 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## 0.6.4 — 2026-12-11
+
+### Status bar
+- The status bar ends at the edge of the window now, also when the window is narrower than the sidebar plus 320 pixels. A text that does not fit between the 22 pixel margins is left out, so nothing runs into the edge or over the other text.
+- On a window of 360 pixels wide the bar shows no text at all; from 480 pixels wide the totals stay visible and the shortcuts line waits for room.
+
+### Version
+- `VERSION` holds `0.6.4`; `Cargo.toml` keeps the same number.
+
 ## 0.6.3 — 2026-12-11
 
 ### Top bar
