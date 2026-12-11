@@ -2790,7 +2790,9 @@ impl LauncherApp {
         self.hud.sidebar_drawn = true;
 
         // 5. Bottom Status Bar
-        self.draw_statusbar(fonts, sidebar_w, sh - statusbar_h, content_w, statusbar_h);
+        //    The status bar ends at the window edge too, so its texts keep their
+        //    margin on a narrow window.
+        self.draw_statusbar(fonts, sidebar_w, sh - statusbar_h, topbar_w, statusbar_h);
         self.hud.status_bar_drawn = true;
 
         // 6. Floating Toast
@@ -5682,16 +5684,14 @@ impl LauncherApp {
             tf("status_totals", &[&(self.entries.len()), &(self.pending_update_count())])
         };
         let rw = fonts.measure(&right, 11.0, false).width;
-        // On a narrow window the two texts would overlap: keep the one that
-        // still fits rather than drawing over each other.
-        let room = w - 44.0;
-        if left_w + rw + 24.0 <= room {
+        // Only a text that fits between the two 22 pixel margins is drawn, so
+        // nothing runs into the edge of a narrow window.
+        let (show_left, show_right) = statusbar_room(left_w, rw, w);
+        if show_left {
             fonts.draw(left, x + 22.0, y + 19.0, 11.0, palette::FAINT, false);
+        }
+        if show_right {
             fonts.draw(&right, x + w - rw - 22.0, y + 19.0, 11.0, palette::MUTED, false);
-        } else if rw <= room {
-            fonts.draw(&right, x + w - rw - 22.0, y + 19.0, 11.0, palette::MUTED, false);
-        } else if left_w <= room {
-            fonts.draw(left, x + 22.0, y + 19.0, 11.0, palette::FAINT, false);
         }
     }
 
@@ -8028,6 +8028,24 @@ fn read_clipboard_text() -> Option<String> {
     }
 }
 
+/// Which of the two status bar texts fit in `w` pixels.
+///
+/// The texts are drawn 22 pixels from each side and need 24 pixels between them.
+/// A text that does not fit is left out, so it never runs into the window edge
+/// or over the other text.
+fn statusbar_room(left_w: f32, right_w: f32, w: f32) -> (bool, bool) {
+    let room = (w - 44.0).max(0.0);
+    if left_w + right_w + 24.0 <= room {
+        (true, true)
+    } else if right_w <= room {
+        (false, true)
+    } else if left_w <= room {
+        (true, false)
+    } else {
+        (false, false)
+    }
+}
+
 /// True when a control of `ctrl_w` that ends `right_gap` before the right edge
 /// still starts at or right of `min_left`.
 fn control_fits(x: f32, w: f32, ctrl_w: f32, right_gap: f32, min_left: f32) -> bool {
@@ -8155,6 +8173,40 @@ mod tests {
     fn a_clip_never_has_a_negative_size() {
         let (_, _, w, h) = clip_in_window(0.0, 0.0, -20.0, -5.0);
         assert_eq!((w, h), (0, 0));
+    }
+
+    #[test]
+    fn the_status_bar_keeps_its_text_inside_the_window() {
+        // Measured once on a real window at 11 px: the shortcuts line and the
+        // totals line.
+        let left_w = 381.0;
+        let right_w = 151.0;
+        let sidebar_w = 244.0;
+        for window_w in [1280.0f32, 900.0, 600.0, 480.0, 360.0] {
+            let w = (window_w - sidebar_w).max(1.0);
+            let (show_left, show_right) = statusbar_room(left_w, right_w, w);
+            if show_left {
+                assert!(
+                    22.0 + left_w <= w - 22.0,
+                    "the left text runs into the edge of a {window_w} px wide window"
+                );
+            }
+            if show_right {
+                assert!(
+                    w - 22.0 - right_w >= 22.0,
+                    "the right text runs into the edge of a {window_w} px wide window"
+                );
+            }
+            if show_left && show_right {
+                assert!(
+                    22.0 + left_w + 24.0 <= w - 22.0 - right_w,
+                    "the two texts overlap in a {window_w} px wide window"
+                );
+            }
+        }
+        // Both texts fit in a full window, neither fits in a very narrow one.
+        assert_eq!(statusbar_room(left_w, right_w, 1280.0 - sidebar_w), (true, true));
+        assert_eq!(statusbar_room(left_w, right_w, (360.0 - sidebar_w).max(1.0)), (false, false));
     }
 
     #[test]
