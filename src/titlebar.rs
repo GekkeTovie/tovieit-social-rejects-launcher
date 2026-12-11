@@ -382,6 +382,7 @@ pub fn install(hwnd: windows_sys::Win32::Foundation::HWND) {
         const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
         const DWMWA_BORDER_COLOR: u32 = 34;
         const DWMWA_CAPTION_COLOR: u32 = 35;
+        const DWMWA_VISIBLE_FRAME_BORDER_THICKNESS: u32 = 37;
         const DWMWCP_ROUND: i32 = 2;
         // COLORREF: 0x00BBGGRR, so this is #13100c (palette BG2).
         const FRAME_COLOR: u32 = 0x000c_1013;
@@ -400,6 +401,15 @@ pub fn install(hwnd: windows_sys::Win32::Foundation::HWND) {
                 std::mem::size_of::<u32>() as u32,
             );
         }
+        // Without a caption the desktop shows through the resize border on the
+        // sides and the bottom. A border thickness of zero closes that gap.
+        let thickness: u32 = 0;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
+            &thickness as *const u32 as *const core::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
     }
 }
 
