@@ -309,6 +309,22 @@ pub fn apply_camera() {
     set_camera(&cam);
 }
 
+/// Hides the window while the first frame is drawn.
+///
+/// Windows shows a new window the moment it exists. Until the first frame is
+/// drawn that window is white, and the frames after it are still missing parts,
+/// which is the flash people see when the launcher starts.
+#[cfg(windows)]
+pub fn hide_until_first_frame(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
 /// Removes the OS caption so only our bar shows.
 ///
 /// Dropping `WS_CAPTION` makes the client area grow by the caption height. The

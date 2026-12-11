@@ -336,19 +336,6 @@ fn bring_window_to_front() {
 #[cfg(not(windows))]
 fn bring_window_to_front() {}
 
-/// Waits for the desktop compositor's next frame. Together with a swap interval of
-/// zero this paces the launcher without stalling inside SwapBuffers.
-#[cfg(windows)]
-fn wait_for_compositor() {
-    use windows_sys::Win32::Graphics::Dwm::DwmFlush;
-    unsafe {
-        DwmFlush();
-    }
-}
-
-#[cfg(not(windows))]
-fn wait_for_compositor() {}
-
 fn window_conf() -> Conf {
     let cli = parse_cli();
     if let Some(id) = &cli.dry_run_launch {
@@ -398,10 +385,12 @@ fn window_conf() -> Conf {
             big: *include_bytes!("../assets/launcher-icon-64.rgba"),
         }),
         platform: miniquad::conf::Platform {
-            // Swap without waiting for vblank and pace on the compositor instead.
-            // Waiting inside SwapBuffers lets the driver show the freshly cleared
-            // back buffer right after the next frame starts, which flashes the window.
-            swap_interval: Some(0),
+            // Present on the vertical blank. With a swap interval of zero the
+            // compositor sometimes picked up the window while the frame was still
+            // being drawn, so the title bar area stayed empty until something else
+            // forced a repaint. Waiting for the blank costs nothing at this frame
+            // rate and every presented frame is complete.
+            swap_interval: Some(1),
             ..Default::default()
         },
         ..Default::default()
@@ -665,6 +654,7 @@ async fn app_main() {
 
     let mut frame_count: u32 = 0;
     let mut window_positioned = false;
+    let mut window_shown = false;
 
     prevent_quit();
 
@@ -677,7 +667,11 @@ async fn app_main() {
             if automated {
                 lower_window_without_focus();
             } else {
-                bring_window_to_front();
+                // Keep the window out of sight until the first frame is complete.
+                // Windows shows a new window at once, so without this the desktop
+                // shows a white, half-drawn launcher for the first frames.
+                #[cfg(windows)]
+                titlebar::hide_until_first_frame(find_miniquad_hwnd());
             }
             #[cfg(windows)]
             if titlebar::enabled() {
@@ -700,6 +694,15 @@ async fn app_main() {
             set_default_camera();
             title_bar.draw(&fonts);
         }
+
+        if !window_shown {
+            // The first frame is complete: show the window now.
+            if !automated {
+                bring_window_to_front();
+            }
+            window_shown = true;
+        }
+
 
         if let Some(st) = &mut self_test {
             st.observe(&app);
@@ -735,7 +738,6 @@ async fn app_main() {
             }
         }
 
-        wait_for_compositor();
         next_frame().await;
     }
 }
