@@ -1,8 +1,8 @@
 [package]
 name = "tovieit-social-rejects-launcher"
-# Cargo stops at three numbers. The release version (0.6.8) lives in VERSION and
+# Cargo stops at three numbers. The release version (0.6.9) lives in VERSION and
 # may carry any count of numbers; this line keeps its first three.
-version = "0.6.8"
+version = "0.6.9"
 edition = "2021"
 build = "build.rs"
 

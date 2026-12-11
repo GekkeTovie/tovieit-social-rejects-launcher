@@ -102,6 +102,10 @@ pub struct LibraryEntry {
     /// check" instead of a stale "up to date". Runtime only.
     #[serde(skip)]
     pub check_failed: bool,
+    /// True when the installed files differ from the pack manifest although the
+    /// installed version is current, so the pack has to be synced again. Runtime only.
+    #[serde(skip)]
+    pub needs_repair: bool,
 }
 
 impl LibraryEntry {
@@ -109,7 +113,8 @@ impl LibraryEntry {
         if !self.installed {
             return false;
         }
-        !self.latest_version.is_empty() && self.version != self.latest_version
+        self.needs_repair
+            || (!self.latest_version.is_empty() && self.version != self.latest_version)
     }
 
     pub fn is_minecraft(&self) -> bool {
@@ -291,6 +296,7 @@ pub fn default_tonebox_entry(discover_local: bool) -> LibraryEntry {
         launches_count: 0,
         latency_ms: None,
         check_failed: false,
+        needs_repair: false,
     }
 }
 
@@ -361,6 +367,7 @@ pub fn default_entries(discover_local: bool) -> Vec<LibraryEntry> {
             launches_count: 0,
             latency_ms: None,
         check_failed: false,
+        needs_repair: false,
         },
         LibraryEntry {
             id: "socialrejectssmp".into(),
@@ -389,6 +396,7 @@ pub fn default_entries(discover_local: bool) -> Vec<LibraryEntry> {
             launches_count: 0,
             latency_ms: None,
         check_failed: false,
+        needs_repair: false,
         },
         default_tonebox_entry(discover_local),
     ]

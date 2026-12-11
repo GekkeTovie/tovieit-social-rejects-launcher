@@ -12,9 +12,10 @@ use crate::mc_auth::{
     DeviceLoginState, StoredAccount,
 };
 use crate::mc_engine::{
-    discover_prism_instances, inspect_profile_readiness, prism_profile_has_update, prism_root_dir,
-    spawn_prism_sync_job, start_standalone_migration, DiscoveredPrismInstance, GameRunner, GcMode,
-    MigrationProgress, MinecraftProfile, PrismSyncOutcome, ProfileReadiness,
+    discover_prism_instances, inspect_profile_readiness, is_pack_managed,
+    prism_profile_has_update, prism_root_dir, spawn_prism_sync_job, start_standalone_migration,
+    DiscoveredPrismInstance, GameRunner, GcMode, MigrationProgress, MinecraftProfile,
+    PrismSyncOutcome, ProfileReadiness,
 };
 use crate::mc_ping::{spawn_server_ping, ServerPingResult};
 use crate::model::{
@@ -372,6 +373,11 @@ pub struct LauncherApp {
     pub stillbell_needs_code: bool,
     pub pack_auto_check_timer: f32,
     pub notified_pack_versions: HashMap<String, String>,
+    /// Entry that starts as soon as its pack check is back, with the seconds it may
+    /// still wait; after that it starts unchecked, the way it always did.
+    pub launch_after_pack_check: Option<(String, f32)>,
+    /// Entry that starts once the pack sync asked for by that check is done.
+    pub launch_after_pack_sync: Option<String>,
 
     // Library news strip: banners from assets/news.json
     news_banners: Vec<crate::news::Banner>,
@@ -388,6 +394,10 @@ pub struct LauncherApp {
 /// How long the launcher waits before it looks for GitHub releases again on
 /// its own. The update button ignores this and always checks.
 pub const GITHUB_CHECK_INTERVAL_SECS: i64 = 3 * 3600;
+
+/// Longest a launch waits for the pack check it asked for. A server that does not
+/// answer in this time must not keep the game from starting.
+const PACK_CHECK_BEFORE_LAUNCH_SECS: f32 = 20.0;
 
 impl LauncherApp {
     pub fn new(persist_changes: bool) -> Self {
@@ -618,6 +628,8 @@ impl LauncherApp {
             stillbell_needs_code,
             pack_auto_check_timer: 300.0,
             notified_pack_versions: HashMap::new(),
+            launch_after_pack_check: None,
+            launch_after_pack_sync: None,
             news_banners,
             news_icons,
             news_scroll: 0.0,
@@ -1139,6 +1151,12 @@ impl LauncherApp {
     }
 
     pub fn trigger_primary_action(&mut self, idx: usize) {
+        self.primary_action(idx, true);
+    }
+
+    /// `verify_pack` is false when the pack check or sync this launch waited for has
+    /// just finished, so the game starts without asking for another one.
+    fn primary_action(&mut self, idx: usize, verify_pack: bool) {
         let Some(entry_snapshot) = self.entries.get(idx).cloned() else {
             return;
         };
@@ -1292,6 +1310,12 @@ impl LauncherApp {
 
         // Real Minecraft direct launch (NeoForge 26.3 / Fabric 0.19.5 / Vanilla)
         if let Some(mc_profile) = entry_snapshot.minecraft.clone() {
+            // A pack-installed instance is compared with its manifest first, so files
+            // that changed since the last check are repaired before the game starts.
+            if verify_pack && self.persist_changes && self.check_pack_before_launch(&entry_snapshot)
+            {
+                return;
+            }
             if let Some(entry) = self.entries.get_mut(idx) {
                 entry.launch_timer = 1.6;
                 entry.last_played = "Just now".into();
@@ -1375,6 +1399,61 @@ impl LauncherApp {
                 tf("toast_launching_local", &[&(name)]),
                 palette::ONLINE,
             );
+        }
+    }
+
+    /// Starts a manifest check for a pack-installed entry right before it launches.
+    /// Returns false when there is nothing to check and the game can start at once.
+    fn check_pack_before_launch(&mut self, entry: &LibraryEntry) -> bool {
+        if !self.config.auto_check_updates {
+            return false;
+        }
+        let Some(url) = entry
+            .pack_manifest_url
+            .clone()
+            .filter(|u| !u.trim().is_empty())
+        else {
+            return false;
+        };
+        let Some(game_dir) = entry
+            .minecraft
+            .as_ref()
+            .map(|m| std::path::PathBuf::from(&m.game_dir))
+        else {
+            return false;
+        };
+        if !is_pack_managed(&game_dir) || (entry.is_stillbell() && !self.stillbell_has_dev_code())
+        {
+            return false;
+        }
+        if self.launch_after_pack_check.is_none() {
+            let dev_code = if entry.is_stillbell() {
+                self.config.stillbell_dev_code.clone()
+            } else {
+                None
+            };
+            self.pending_pack_checks.push(spawn_pack_manifest_check(
+                entry.id.clone(),
+                url,
+                Some(game_dir),
+                dev_code,
+            ));
+            self.launch_after_pack_check = Some((entry.id.clone(), PACK_CHECK_BEFORE_LAUNCH_SECS));
+            self.push_toast(tf("toast_checking_pack", &[&(entry.name)]), palette::ACCENT3);
+        }
+        true
+    }
+
+    /// The pack check a launch waited for is back, or took too long: sync first when
+    /// the pack needs it and start the game after that, otherwise start the game.
+    fn continue_launch_after_pack_check(&mut self, entry_id: &str) {
+        let Some(idx) = self.entries.iter().position(|e| e.id == entry_id) else {
+            return;
+        };
+        let needs_sync = self.entries[idx].has_update();
+        self.primary_action(idx, false);
+        if needs_sync && self.entries.get(idx).map(|e| e.updating).unwrap_or(false) {
+            self.launch_after_pack_sync = Some(entry_id.to_string());
         }
     }
 
@@ -1490,6 +1569,7 @@ impl LauncherApp {
             launches_count: 0,
             latency_ms: None,
                 check_failed: false,
+                needs_repair: false,
         };
         self.entries.push(new_entry);
         self.refresh_readiness_for(&id);
@@ -1547,7 +1627,15 @@ impl LauncherApp {
             if let Some(sb_idx) = self
                 .entries
                 .iter()
-                .position(|e| e.minecraft.as_ref().and_then(|m| m.source_prism_instance.as_ref()).is_some())
+                .position(|e| {
+                    e.minecraft
+                        .as_ref()
+                        .map(|m| {
+                            m.source_prism_instance.is_some()
+                                && !is_pack_managed(Path::new(&m.game_dir))
+                        })
+                        .unwrap_or(false)
+                })
             {
                 self.trigger_prism_sync(sb_idx, false, true);
             }
@@ -1893,6 +1981,11 @@ impl LauncherApp {
             if res.requires_dev_code && res.entry_id == "stillbell" {
                 self.stillbell_needs_code = true;
             }
+            let launching = self
+                .launch_after_pack_check
+                .as_ref()
+                .map(|(id, _)| id == &res.entry_id)
+                .unwrap_or(false);
             if let Some(manifest) = res.manifest {
                 if res.entry_id == "stillbell" {
                     self.stillbell_needs_code = false;
@@ -1900,6 +1993,7 @@ impl LauncherApp {
                 self.remote_manifests
                     .insert(res.entry_id.clone(), manifest.clone());
                 let mut newly_available: Option<(String, String)> = None;
+                let mut repair_note: Option<(String, usize)> = None;
                 if let Some(entry) = self.entries.iter_mut().find(|e| e.id == res.entry_id) {
                     entry.latest_version = manifest.version.clone();
                     if !manifest.changelog.trim().is_empty() {
@@ -1912,6 +2006,11 @@ impl LauncherApp {
                         entry.version = local_v;
                         entry.installed = true;
                     }
+                    // Same version, different files: offer the sync again as a repair.
+                    if res.files_to_repair > 0 && !entry.needs_repair && !launching {
+                        repair_note = Some((entry.name.clone(), res.files_to_repair));
+                    }
+                    entry.needs_repair = res.files_to_repair > 0;
                     if entry.installed && check_needs_pack_update(Some(&entry.version), &manifest.version) {
                         let already_notified = self
                             .notified_pack_versions
@@ -1931,7 +2030,21 @@ impl LauncherApp {
                         palette::ACCENT3,
                     );
                 }
+                if let Some((name, count)) = repair_note {
+                    self.push_toast(
+                        tf("toast_pack_repair_needed", &[&(name), &(count)]),
+                        palette::ACCENT3,
+                    );
+                }
                 self.save();
+            } else if let Some(entry) = self.entries.iter_mut().find(|e| e.id == res.entry_id) {
+                // No manifest (offline, no code, server error): nothing is known about
+                // the files, so an earlier repair request must not keep the game closed.
+                entry.needs_repair = false;
+            }
+            if launching {
+                self.launch_after_pack_check = None;
+                self.continue_launch_after_pack_check(&res.entry_id);
             }
         }
 
@@ -2037,6 +2150,7 @@ impl LauncherApp {
                         entry.update_progress = 0.0;
                         entry.update_phase.clear();
                         entry.installed = true;
+                        entry.needs_repair = false;
                         entry.last_played = "Ready".into();
                         if let Some(ver) = ps.installed_version.clone() {
                             entry.version = ver.clone();
@@ -2050,7 +2164,14 @@ impl LauncherApp {
                     self.refresh_readiness_for(&ps.entry_id);
                     self.save();
                     self.push_toast(ps.phase, palette::ONLINE);
+                    // Start the game that was waiting for this sync
+                    if self.launch_after_pack_sync.take().as_deref() == Some(ps.entry_id.as_str()) {
+                        if let Some(idx) = self.entries.iter().position(|e| e.id == ps.entry_id) {
+                            self.primary_action(idx, false);
+                        }
+                    }
                 } else {
+                    self.launch_after_pack_sync = None;
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == ps.entry_id) {
                         entry.updating = false;
                         entry.update_progress = 0.0;
@@ -2155,6 +2276,19 @@ impl LauncherApp {
         if self.persist_changes {
             self.poll_background_tasks();
             self.poll_prism_auto_sync(dt);
+            // A launch never waits longer than this for its pack check
+            let overdue = match self.launch_after_pack_check.as_mut() {
+                Some((_, left)) => {
+                    *left -= dt;
+                    *left <= 0.0
+                }
+                None => false,
+            };
+            if overdue {
+                if let Some((id, _)) = self.launch_after_pack_check.take() {
+                    self.continue_launch_after_pack_check(&id);
+                }
+            }
             if self.config.auto_check_updates {
                 self.pack_auto_check_timer -= dt;
                 if self.pack_auto_check_timer <= 0.0 {
@@ -2719,6 +2853,7 @@ impl LauncherApp {
                 launches_count: 0,
                 latency_ms: None,
                 check_failed: false,
+                needs_repair: false,
             };
             self.entries.push(new_entry);
             self.selected_id = id;

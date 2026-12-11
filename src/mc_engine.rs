@@ -1750,8 +1750,22 @@ pub fn prism_instance_dir_for(profile: &MinecraftProfile) -> Option<PathBuf> {
     }
 }
 
+/// True once a remote pack sync has installed this instance. From then on the pack
+/// manifest decides which files belong in it, so nothing is copied over them from
+/// the Prism profile the instance may once have been imported from.
+pub fn is_pack_managed(game_dir: &Path) -> bool {
+    crate::pack_updater::read_local_pack_state(game_dir).is_some()
+}
+
+fn pack_managed_error(entry_name: &str) -> String {
+    format!(
+        "{} is installed from its online pack, so Prism files are not copied over it.",
+        entry_name
+    )
+}
+
 pub fn prism_profile_has_update(profile: &MinecraftProfile) -> Option<u64> {
-    if !profile.auto_sync_prism {
+    if !profile.auto_sync_prism || is_pack_managed(Path::new(&profile.game_dir)) {
         return None;
     }
     let inst_dir = prism_instance_dir_for(profile)?;
@@ -1881,6 +1895,12 @@ pub fn sync_profile_from_prism_dir(
             "Prism profile folder not found: {}",
             prism_inst_dir.display()
         ));
+    }
+    // Every Prism sync (automatic, before a launch, "check for updates", "sync now")
+    // ends up here. A pack-managed instance is refused as a whole: mirroring would
+    // replace pack files and the Prism loader settings would replace the pack's.
+    if is_pack_managed(Path::new(&profile.game_dir)) {
+        return Err(pack_managed_error(entry_name));
     }
     let new_fp = compute_prism_profile_fingerprint(prism_inst_dir);
     let mut updated = profile.clone();
@@ -2191,6 +2211,10 @@ fn run_standalone_migration(
         .join("instances")
         .join(instance_folder_name)
         .join("minecraft");
+    // Copying a Prism profile again would overwrite the files a pack sync installed.
+    if is_pack_managed(&dest_game) {
+        return Err(pack_managed_error(instance_folder_name));
+    }
 
     let mut copy_jobs: Vec<(PathBuf, PathBuf)> = Vec::new();
 
@@ -2488,6 +2512,37 @@ mod tests {
         assert!(!out2.had_changes);
         assert_eq!(out2.files_copied, 0);
         assert_eq!(out2.files_removed, 0);
+
+        // Once a remote pack sync has installed the instance, Prism may not touch it
+        // any more: the pack's files stay, Prism's are not copied in.
+        fs::write(prism_mc.join("mods").join("stillbell-core-0.2.jar"), b"PRISM_CORE_V3_LONGER")
+            .unwrap();
+        fs::write(prism_mc.join("mods").join("prism-only.jar"), b"EXTRA").unwrap();
+        fs::write(standalone_mc.join("mods").join("pack-only.jar"), b"FROM_PACK").unwrap();
+        crate::pack_updater::write_local_pack_state(
+            &standalone_mc,
+            &crate::pack_updater::LocalPackState {
+                pack_id: "stillbell".into(),
+                version: "0.1.1".into(),
+                file_count: 2,
+            },
+        )
+        .unwrap();
+        assert!(is_pack_managed(&standalone_mc));
+        let refused = sync_profile_from_prism_dir(
+            "stillbell",
+            "StillBell",
+            &out2.updated_profile,
+            &prism_root,
+            &prism_inst,
+        );
+        assert!(refused.is_err());
+        assert_eq!(
+            fs::read(standalone_mc.join("mods").join("stillbell-core-0.2.jar")).unwrap(),
+            b"NEW_CORE_V2"
+        );
+        assert!(standalone_mc.join("mods").join("pack-only.jar").is_file());
+        assert!(!standalone_mc.join("mods").join("prism-only.jar").exists());
 
         let _ = fs::remove_dir_all(&base);
     }

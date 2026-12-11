@@ -376,6 +376,7 @@
     "error_install_failed": "Installeren mislukt: {}",
     "error_update_download": "Update downloaden mislukt: {}",
     "toast_entry_update_available": "{} update v{} beschikbaar! Klik op Nu bijwerken of Patchnotes.",
+    "toast_pack_repair_needed": "{}: {} pack-bestand(en) wijken af van de gepubliceerde pack. Klik op Nu bijwerken om te herstellen.",
     "toast_dev_unlocked_whitelisted": "StillBell Dev open ({}) • Toegelaten op {}!",
     "toast_dev_unlocked": "StillBell Dev open ({}) • {}",
     "toast_dev_unlocked_server": "StillBell Dev open ({}) • Testserver klaar op {}",

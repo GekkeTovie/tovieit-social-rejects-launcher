@@ -18,6 +18,7 @@ use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 pub const STILLBELL_MANIFEST_URL: &str =
     "https://tovie.it.com/launcher/api/stillbell/manifest";
@@ -176,6 +177,28 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
         hasher.update(&buf[..n]);
     }
     Ok(hasher.finalize_hex())
+}
+
+/// Hashes this process has already computed, valid while a file keeps its size and
+/// modification time. The pack check runs every few minutes; without this it would
+/// read every mod JAR again each time.
+static SHA256_SEEN: Mutex<Option<HashMap<PathBuf, (u64, SystemTime, String)>>> = Mutex::new(None);
+
+fn sha256_file_cached(path: &Path, meta: &fs::Metadata) -> Result<String, String> {
+    let stamp = meta.modified().ok().map(|modified| (meta.len(), modified));
+    if let (Some(stamp), Ok(seen)) = (stamp, SHA256_SEEN.lock()) {
+        if let Some((len, modified, hash)) = seen.as_ref().and_then(|m| m.get(path)) {
+            if (*len, *modified) == stamp {
+                return Ok(hash.clone());
+            }
+        }
+    }
+    let hash = sha256_file(path)?;
+    if let (Some((len, modified)), Ok(mut seen)) = (stamp, SHA256_SEEN.lock()) {
+        seen.get_or_insert_with(HashMap::new)
+            .insert(path.to_path_buf(), (len, modified, hash.clone()));
+    }
+    Ok(hash)
 }
 
 pub fn parse_sha256_text(text: &str) -> Option<String> {
@@ -634,8 +657,10 @@ pub struct PackCheckResult {
     pub entry_id: String,
     pub manifest: Option<PackManifest>,
     pub local_version: Option<String>,
+    /// Installed files that differ from the manifest although the installed version
+    /// is the manifest's. Above zero the pack has to be synced again.
+    pub files_to_repair: usize,
     pub requires_dev_code: bool,
-    #[allow(dead_code)]
     pub error: Option<String>,
 }
 
@@ -648,59 +673,106 @@ pub fn spawn_pack_manifest_check(
     let slot = Arc::new(Mutex::new(None));
     let bg = Arc::clone(&slot);
     std::thread::spawn(move || {
-        let local_version = game_dir
-            .as_deref()
-            .and_then(read_local_pack_state)
-            .map(|s| s.version);
-        let mut hdrs: Vec<(&str, &str)> = Vec::new();
-        let trimmed_code = dev_code.as_deref().map(str::trim).unwrap_or("");
-        if !trimmed_code.is_empty() {
-            hdrs.push(("X-Dev-Code", trimmed_code));
-        }
-        let res = match http_request_text("GET", &manifest_url, &hdrs, None) {
-            Ok((200, body)) => match serde_json::from_str::<PackManifest>(&body) {
-                Ok(m) => PackCheckResult {
-                    entry_id,
-                    manifest: Some(m),
-                    local_version,
-                    requires_dev_code: false,
-                    error: None,
-                },
-                Err(e) => PackCheckResult {
-                    entry_id,
-                    manifest: None,
-                    local_version,
-                    requires_dev_code: false,
-                    error: Some(format!("Invalid manifest JSON: {}", e)),
-                },
-            },
-            Ok((401, _)) => PackCheckResult {
-                entry_id,
-                manifest: None,
-                local_version,
-                requires_dev_code: true,
-                error: Some("StillBell Dev Build Code required.".to_string()),
-            },
-            Ok((code, _)) => PackCheckResult {
-                entry_id,
-                manifest: None,
-                local_version,
-                requires_dev_code: false,
-                error: Some(format!("Pack manifest returned HTTP {}", code)),
-            },
-            Err(e) => PackCheckResult {
-                entry_id,
-                manifest: None,
-                local_version,
-                requires_dev_code: false,
-                error: Some(e),
-            },
-        };
+        let res = check_pack_blocking(
+            entry_id,
+            &manifest_url,
+            game_dir.as_deref(),
+            dev_code.as_deref(),
+        );
         if let Ok(mut g) = bg.lock() {
             *g = Some(res);
         }
     });
     slot
+}
+
+/// Fetches the pack manifest and compares it with what is installed in `game_dir`.
+/// Reads and hashes files, so it belongs on a background thread.
+pub fn check_pack_blocking(
+    entry_id: String,
+    manifest_url: &str,
+    game_dir: Option<&Path>,
+    dev_code: Option<&str>,
+) -> PackCheckResult {
+    let mut res = PackCheckResult {
+        entry_id,
+        manifest: None,
+        local_version: game_dir.and_then(read_local_pack_state).map(|s| s.version),
+        files_to_repair: 0,
+        requires_dev_code: false,
+        error: None,
+    };
+    let mut hdrs: Vec<(&str, &str)> = Vec::new();
+    let trimmed_code = dev_code.map(str::trim).unwrap_or("");
+    if !trimmed_code.is_empty() {
+        hdrs.push(("X-Dev-Code", trimmed_code));
+    }
+    match http_request_text("GET", manifest_url, &hdrs, None) {
+        Ok((200, body)) => match serde_json::from_str::<PackManifest>(&body) {
+            Ok(m) => {
+                res.files_to_repair =
+                    pack_files_to_repair(&m, game_dir, res.local_version.as_deref());
+                res.manifest = Some(m);
+            }
+            Err(e) => res.error = Some(format!("Invalid manifest JSON: {}", e)),
+        },
+        Ok((401, _)) => {
+            res.requires_dev_code = true;
+            res.error = Some("StillBell Dev Build Code required.".to_string());
+        }
+        Ok((code, _)) => res.error = Some(format!("Pack manifest returned HTTP {}", code)),
+        Err(e) => res.error = Some(e),
+    }
+    res
+}
+
+/// What a differential sync would change in an installed pack.
+#[derive(Debug, Clone, Default)]
+pub struct PackDrift {
+    /// Manifest paths whose installed file is missing or differs, with the reason.
+    pub changed: Vec<(String, &'static str)>,
+    /// Files in `managed_dirs` that the manifest does not list; a sync removes them.
+    pub stale: Vec<String>,
+}
+
+/// Compares the installed files with the manifest without downloading anything.
+pub fn pack_drift(manifest: &PackManifest, game_dir: &Path) -> Result<PackDrift, String> {
+    let mut drift = PackDrift::default();
+    let mut expected: HashSet<PathBuf> = HashSet::new();
+    for entry in &manifest.files {
+        let rel = validate_safe_rel_path(&entry.path)?;
+        if let Some(why) = pack_file_problem(entry, &game_dir.join(&rel), true) {
+            drift.changed.push((entry.path.clone(), why));
+        }
+        expected.insert(rel);
+    }
+    for f in stale_managed_files(manifest, game_dir, &expected) {
+        if let Ok(rel) = f.strip_prefix(game_dir) {
+            drift.stale.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    Ok(drift)
+}
+
+/// How many installed files a sync has to replace although the installed version is
+/// already the manifest's. The stored version only records what was installed once;
+/// files that changed afterwards (another tool copying over them, a damaged download,
+/// a manual edit) show up here. Zero while no pack sync has installed the instance,
+/// and zero while a newer version is waiting, because that one syncs anyway.
+pub fn pack_files_to_repair(
+    manifest: &PackManifest,
+    game_dir: Option<&Path>,
+    local_version: Option<&str>,
+) -> usize {
+    let (Some(dir), Some(installed)) = (game_dir, local_version) else {
+        return 0;
+    };
+    if check_needs_pack_update(Some(installed), &manifest.version) {
+        return 0;
+    }
+    pack_drift(manifest, dir)
+        .map(|d| d.changed.len())
+        .unwrap_or(0)
 }
 
 #[derive(Debug, Clone)]
@@ -1492,19 +1564,7 @@ pub fn sync_pack_files(
         let rel = validate_safe_rel_path(&entry.path)?;
         expected_rel_set.insert(rel.clone());
         let dst = dest_game.join(&rel);
-        if entry.preserve_if_exists && dst.is_file() {
-            continue;
-        }
-        let matches = if let Ok(meta) = fs::metadata(&dst) {
-            meta.is_file()
-                && meta.len() == entry.size
-                && sha256_file(&dst)
-                    .map(|h| h.eq_ignore_ascii_case(&entry.sha256))
-                    .unwrap_or(false)
-        } else {
-            false
-        };
-        if !matches {
+        if pack_file_problem(entry, &dst, false).is_some() {
             to_download.push((dst, entry));
         }
         if i % 20 == 0 {
@@ -1563,6 +1623,75 @@ pub fn sync_pack_files(
 
     // Prune stale files inside managed_dirs (e.g., replaced mod JARs)
     let mut removed = 0usize;
+    for f in stale_managed_files(manifest, dest_game, &expected_rel_set) {
+        if fs::remove_file(&f).is_ok() {
+            removed += 1;
+        }
+    }
+
+    Ok((downloaded, removed))
+}
+
+/// Syncs the files of an installed pack again and leaves runtime and profile alone.
+/// For `--verify-pack --repair`; the window uses `spawn_pack_install_or_update`.
+pub fn repair_pack_files_blocking(
+    manifest: &PackManifest,
+    game_dir: &Path,
+    dev_code: Option<&str>,
+) -> Result<(usize, usize), String> {
+    let prog = Arc::new(Mutex::new(PackSyncProgress {
+        entry_id: manifest.pack_id.clone(),
+        running: true,
+        finished: false,
+        succeeded: false,
+        phase: String::new(),
+        step_current: 0,
+        step_total: 1,
+        files_downloaded: 0,
+        files_removed: 0,
+        updated_profile: None,
+        installed_version: None,
+        error: None,
+    }));
+    sync_pack_files(manifest, game_dir, dev_code, &prog)
+}
+
+/// Why an installed pack file has to be downloaded again, or `None` when it can stay.
+/// A `preserve_if_exists` file only counts while it is missing. The check and the
+/// sync share this, so the check never reports something the sync would leave alone.
+fn pack_file_problem(
+    entry: &PackFileEntry,
+    dst: &Path,
+    reuse_known_hash: bool,
+) -> Option<&'static str> {
+    let meta = match fs::metadata(dst) {
+        Ok(meta) if meta.is_file() => meta,
+        _ => return Some("missing"),
+    };
+    if entry.preserve_if_exists {
+        return None;
+    }
+    if meta.len() != entry.size {
+        return Some("size differs");
+    }
+    let hash = if reuse_known_hash {
+        sha256_file_cached(dst, &meta)
+    } else {
+        sha256_file(dst)
+    };
+    match hash {
+        Ok(h) if h.eq_ignore_ascii_case(&entry.sha256) => None,
+        _ => Some("content differs"),
+    }
+}
+
+/// Files inside `manifest.managed_dirs` that the manifest does not list.
+fn stale_managed_files(
+    manifest: &PackManifest,
+    dest_game: &Path,
+    expected: &HashSet<PathBuf>,
+) -> Vec<PathBuf> {
+    let mut stale = Vec::new();
     for dir_name in &manifest.managed_dirs {
         let Ok(rel_dir) = validate_safe_rel_path(dir_name) else {
             continue;
@@ -1574,15 +1703,16 @@ pub fn sync_pack_files(
         let mut existing = Vec::new();
         collect_files_recursive(&abs_dir, &mut existing);
         for f in existing {
-            if let Ok(rel) = f.strip_prefix(dest_game) {
-                if !expected_rel_set.contains(rel) && fs::remove_file(&f).is_ok() {
-                    removed += 1;
-                }
+            let listed = f
+                .strip_prefix(dest_game)
+                .map(|rel| expected.contains(rel))
+                .unwrap_or(true);
+            if !listed {
+                stale.push(f);
             }
         }
     }
-
-    Ok((downloaded, removed))
+    stale
 }
 
 fn collect_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -2648,6 +2778,163 @@ mod tests {
         assert!(check_needs_pack_update(None, &m.version));
         assert!(!check_needs_pack_update(Some("0.1.0"), &m.version));
         assert!(check_needs_pack_update(Some("0.1.0"), "0.2.0"));
+    }
+
+    fn sha256_hex(data: &[u8]) -> String {
+        let mut s = Sha256::new();
+        s.update(data);
+        s.finalize_hex()
+    }
+
+    fn pack_file(path: &str, content: &[u8], preserve_if_exists: bool) -> PackFileEntry {
+        PackFileEntry {
+            path: path.to_string(),
+            sha256: sha256_hex(content),
+            size: content.len() as u64,
+            url: "http://127.0.0.1:9/never-downloaded".to_string(),
+            preserve_if_exists,
+        }
+    }
+
+    fn test_manifest(version: &str, files: Vec<PackFileEntry>) -> PackManifest {
+        PackManifest {
+            schema_version: 1,
+            pack_id: "testpack".to_string(),
+            name: "Test Pack".to_string(),
+            version: version.to_string(),
+            published_at: String::new(),
+            changelog: String::new(),
+            minecraft: PackMinecraftSpec {
+                mc_version: "26.3".to_string(),
+                lwjgl_version: "3.4.3".to_string(),
+                asset_index: "34".to_string(),
+                loader_type: "vanilla".to_string(),
+                loader_version: String::new(),
+                neoform_version: String::new(),
+                recommended_ram_mb: 4096,
+                min_ram_mb: 512,
+                jvm_args: String::new(),
+                quick_play_server: None,
+            },
+            managed_dirs: vec!["mods".to_string()],
+            server_name: None,
+            server_address: None,
+            files,
+        }
+    }
+
+    /// A fresh game folder with `mods/` and `config/` in it.
+    fn pack_test_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("tovieit-pack-{}-{}", name, std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("mods")).unwrap();
+        fs::create_dir_all(dir.join("config")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn pack_drift_lists_changed_missing_and_stale_files() {
+        let dir = pack_test_dir("drift");
+        let manifest = test_manifest(
+            "0.1.1",
+            vec![
+                pack_file("mods/same.jar", b"SAME", false),
+                pack_file("mods/core.jar", b"NEW CORE WITH FIX", false),
+                pack_file("mods/samesize.jar", b"GOOD", false),
+                pack_file("mods/gone.jar", b"GONE", false),
+                pack_file("config/keep.toml", b"pack default", true),
+                pack_file("config/absent.toml", b"pack default", true),
+            ],
+        );
+        fs::write(dir.join("mods/same.jar"), b"SAME").unwrap();
+        fs::write(dir.join("mods/core.jar"), b"OLD CORE").unwrap();
+        fs::write(dir.join("mods/samesize.jar"), b"EVIL").unwrap();
+        fs::write(dir.join("mods/leftover.jar"), b"NOT IN THE PACK").unwrap();
+        fs::write(dir.join("config/keep.toml"), b"changed by the player").unwrap();
+        fs::write(dir.join("config/own.toml"), b"outside managed dirs").unwrap();
+
+        let drift = pack_drift(&manifest, &dir).unwrap();
+        assert_eq!(
+            drift.changed,
+            vec![
+                ("mods/core.jar".to_string(), "size differs"),
+                ("mods/samesize.jar".to_string(), "content differs"),
+                ("mods/gone.jar".to_string(), "missing"),
+                ("config/absent.toml".to_string(), "missing"),
+            ]
+        );
+        assert_eq!(drift.stale, vec!["mods/leftover.jar".to_string()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn same_version_with_changed_files_asks_for_a_repair() {
+        let dir = pack_test_dir("repair");
+        let manifest = test_manifest(
+            "0.1.1",
+            vec![
+                pack_file("mods/core.jar", b"NEW CORE WITH FIX", false),
+                pack_file("config/keep.toml", b"pack default", true),
+            ],
+        );
+        fs::write(dir.join("mods/core.jar"), b"NEW CORE WITH FIX").unwrap();
+        fs::write(dir.join("config/keep.toml"), b"changed by the player").unwrap();
+
+        // Files and version match: nothing to do, a kept config does not count
+        assert_eq!(pack_files_to_repair(&manifest, Some(&dir), Some("0.1.1")), 0);
+
+        // Something else puts an older JAR back; the stored version still says 0.1.1
+        fs::write(dir.join("mods/core.jar"), b"OLD CORE").unwrap();
+        assert!(!check_needs_pack_update(Some("0.1.1"), &manifest.version));
+        assert_eq!(pack_files_to_repair(&manifest, Some(&dir), Some("0.1.1")), 1);
+
+        // A newer pack syncs anyway, and without a pack sync there is no claim to check
+        assert_eq!(pack_files_to_repair(&manifest, Some(&dir), Some("0.1.0")), 0);
+        assert_eq!(pack_files_to_repair(&manifest, Some(&dir), None), 0);
+        assert_eq!(pack_files_to_repair(&manifest, None, Some("0.1.1")), 0);
+
+        // Extra files alone are no reason to repair
+        fs::write(dir.join("mods/core.jar"), b"NEW CORE WITH FIX").unwrap();
+        fs::write(dir.join("mods/own-minimap.jar"), b"ADDED BY THE PLAYER").unwrap();
+        assert_eq!(pack_files_to_repair(&manifest, Some(&dir), Some("0.1.1")), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remembered_hash_is_dropped_when_the_file_changes() {
+        let dir = pack_test_dir("hash");
+        let entry = pack_file("mods/core.jar", b"GOOD", false);
+        let dst = dir.join("mods/core.jar");
+        fs::write(&dst, b"GOOD").unwrap();
+        assert_eq!(pack_file_problem(&entry, &dst, true), None);
+        assert_eq!(pack_file_problem(&entry, &dst, true), None);
+
+        // Same size, other content, other timestamp: must be read again
+        fs::write(&dst, b"EVIL").unwrap();
+        let later = SystemTime::now() + std::time::Duration::from_secs(5);
+        let file = fs::OpenOptions::new().write(true).open(&dst).unwrap();
+        file.set_times(fs::FileTimes::new().set_modified(later)).unwrap();
+        drop(file);
+        assert_eq!(pack_file_problem(&entry, &dst, true), Some("content differs"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sync_without_downloads_removes_exactly_the_stale_files() {
+        let dir = pack_test_dir("prune");
+        let manifest = test_manifest("0.1.1", vec![pack_file("mods/core.jar", b"CORE", false)]);
+        fs::write(dir.join("mods/core.jar"), b"CORE").unwrap();
+        fs::write(dir.join("mods/old-core.jar"), b"REPLACED").unwrap();
+        fs::write(dir.join("config/own.toml"), b"outside managed dirs").unwrap();
+
+        let stale = pack_drift(&manifest, &dir).unwrap().stale;
+        assert_eq!(stale, vec!["mods/old-core.jar".to_string()]);
+        assert_eq!(repair_pack_files_blocking(&manifest, &dir, None), Ok((0, 1)));
+        assert!(dir.join("mods/core.jar").is_file());
+        assert!(!dir.join("mods/old-core.jar").exists());
+        assert!(dir.join("config/own.toml").is_file());
+        assert!(pack_drift(&manifest, &dir).unwrap().stale.is_empty());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
