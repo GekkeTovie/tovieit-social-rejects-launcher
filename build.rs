@@ -88,16 +88,34 @@ fn main() {
 
 /// Reads the full release number from `VERSION`.
 ///
-/// Cargo (semver) refuses a fourth number, so `Cargo.toml` keeps three and
-/// `VERSION` holds the real one (`0.6.1.2`). The same number goes into the
-/// Windows file version and into `CURRENT_VERSION`, so the running launcher
-/// reports the version it was released as.
+/// `VERSION` holds the release number and may have any count of numbers
+/// (`0.6.2`, `0.6.1.2`, `0.6.1.2.3`) plus a suffix (`0.6.2-beta`). Cargo stops
+/// at three, so `Cargo.toml` keeps the first three. The same number goes into
+/// the Windows file version and into `CURRENT_VERSION`, so the running launcher
+/// reports the version it was released as, however long that number is.
 fn release_version() -> String {
     std::fs::read_to_string("VERSION")
         .map(|text| text.trim().to_string())
         .ok()
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
+
+/// Numbers of the release version, for the Windows file version.
+///
+/// Any count works. A suffix (`0.6.2-beta`) is not part of the number and is
+/// dropped here; the text fields keep the string exactly as `VERSION` has it.
+fn version_numbers(version: &str) -> Vec<u16> {
+    version
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .split(['-', '+'])
+        .next()
+        .unwrap_or("")
+        .split('.')
+        .filter(|part| !part.is_empty())
+        .map(|part| part.parse().unwrap_or(0))
+        .collect()
 }
 
 /// Writes that number as a constant for `src/updater.rs`.
@@ -169,11 +187,18 @@ fn res_entry(res: &mut Vec<u8>, kind: u16, name: u16, flags: u16, data: &[u8]) {
 }
 
 fn version_info(product: &str, file_name: &str, version: &str) -> Vec<u8> {
-    let v: Vec<u16> = version.split('.').map(|p| p.parse().unwrap_or(0)).collect();
+    // Windows holds four numbers in the fixed part: major.minor.build.revision.
+    // Extra numbers stay in the FileVersion and ProductVersion text, which is
+    // what Explorer shows, so a five-number release still displays in full.
+    let v = version_numbers(version);
     let v0 = *v.first().unwrap_or(&0);
     let v1 = *v.get(1).unwrap_or(&0);
     let v2 = *v.get(2).unwrap_or(&0);
-    let (ms, ls) = (((v0 as u32) << 16) | v1 as u32, (v2 as u32) << 16);
+    let v3 = *v.get(3).unwrap_or(&0);
+    let (ms, ls) = (
+        ((v0 as u32) << 16) | v1 as u32,
+        ((v2 as u32) << 16) | v3 as u32,
+    );
     let mut fixed = Vec::new();
     for d in [0xFEEF04BDu32, 0x0001_0000, ms, ls, ms, ls, 0x3F, 0, 0x0004_0004, 1, 0, 0, 0] {
         fixed.extend_from_slice(&d.to_le_bytes());

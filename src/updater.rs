@@ -9,9 +9,9 @@ use std::sync::{Arc, Mutex};
 
 /// Version the launcher shows and compares, taken from `VERSION` by `build.rs`.
 ///
-/// Cargo (semver) refuses a fourth number, so `Cargo.toml` keeps three and
-/// `VERSION` holds the full release number (`0.6.1.2`). A build that read
-/// `Cargo.toml` would report `0.6.1` for a `0.6.1.2` release.
+/// `VERSION` holds the full release number and may have any count of numbers:
+/// `0.6.2`, `0.6.1.2` or `0.6.1.2.3`, with or without a suffix (`0.6.2-beta`).
+/// Cargo stops at three, so `Cargo.toml` keeps the first three numbers.
 pub const CURRENT_VERSION: &str = include!(concat!(env!("OUT_DIR"), "/release_version.rs"));
 pub const DEFAULT_GITHUB_REPO: &str = "GekkeTovie/tovieit-social-rejects-launcher";
 
@@ -1264,6 +1264,97 @@ mod tests {
         assert!(!is_newer_version("0.3.0", "v0.3.0"));
         assert!(!is_newer_version("0.4.0", "v0.3.9"));
         assert!(!is_newer_version("0.4.0", "0.4.0-rc.1"));
+    }
+
+    #[test]
+    fn cargo_and_the_version_file_agree_on_the_first_three_numbers() {
+        let cargo: Vec<&str> = env!("CARGO_PKG_VERSION").split('.').collect();
+        let release: Vec<&str> = CURRENT_VERSION.split('.').collect();
+        assert!(
+            release.len() >= 3,
+            "{CURRENT_VERSION} needs at least three numbers"
+        );
+        assert_eq!(
+            release[..3],
+            cargo[..],
+            "Cargo.toml and VERSION disagree on major.minor.patch"
+        );
+        assert!(
+            parse_semver(CURRENT_VERSION).is_some(),
+            "{CURRENT_VERSION} must parse as a version"
+        );
+    }
+
+    #[test]
+    fn the_version_file_matches_the_reported_version() {
+        let file = include_str!("../VERSION").trim();
+        assert_eq!(file, CURRENT_VERSION, "VERSION and CURRENT_VERSION differ");
+    }
+
+    #[test]
+    fn a_fourth_number_counts_as_newer() {
+        assert!(is_newer_version("0.6.1", "v0.6.1.1"));
+        assert!(is_newer_version("0.6.1.1", "0.6.1.2"));
+        assert!(is_newer_version("0.6.1", "0.6.1.0.1"));
+        assert!(!is_newer_version("0.6.1.1", "v0.6.1"));
+        assert!(!is_newer_version("0.6.1", "0.6.1.0"));
+        assert!(!is_newer_version("0.6.1.1", "v0.6.1.1"));
+    }
+
+    #[test]
+    fn every_count_of_numbers_compares_the_same_way() {
+        // (left, right, order of left against right) - the table is the rule:
+        // every number counts, a missing number is 0, a suffix is older.
+        let cases = [
+            ("0.6.1", "0.6.1.2", Ordering::Less),
+            ("0.6.1.2", "0.6.1", Ordering::Greater),
+            ("0.6.1", "0.6.1.0", Ordering::Equal),
+            ("0.6.1.2", "0.6.1.2.0", Ordering::Equal),
+            ("0.6.1.9", "0.6.1.10", Ordering::Less),
+            ("0.6.1.10", "0.6.1.9", Ordering::Greater),
+            ("0.6.2", "0.6.1.2", Ordering::Greater),
+            ("0.6.2", "0.6.2", Ordering::Equal),
+            ("0.6.1.2.3", "0.6.1.2", Ordering::Greater),
+            ("0.6.1.2.3", "0.6.1.2.4", Ordering::Less),
+            ("0.6.1.2.3", "0.6.1.2.3", Ordering::Equal),
+            ("0.6.1.2.10", "0.6.1.2.9", Ordering::Greater),
+            ("0.6.2-beta", "0.6.2", Ordering::Less),
+            ("0.6.2", "0.6.2-beta", Ordering::Greater),
+            ("0.6.2-beta", "0.6.1.2", Ordering::Greater),
+            ("0.6.2.1-beta", "0.6.2.1", Ordering::Less),
+            ("0.6.2-beta.2", "0.6.2-beta.10", Ordering::Less),
+            ("0.6.2-rc.1", "0.6.2-beta.9", Ordering::Greater),
+            ("v0.6.2", "0.6.2", Ordering::Equal),
+            ("0.6.2+build.7", "0.6.2", Ordering::Equal),
+        ];
+        for (left, right, expected) in cases {
+            assert_eq!(
+                compare_versions(left, right),
+                expected,
+                "{left} against {right}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_update_check_offers_a_longer_number_to_an_older_one() {
+        // (installed, newest on GitHub, must the launcher offer the update?)
+        let cases = [
+            ("0.6.1.2", "0.6.2", true),
+            ("0.6.2", "0.6.2", false),
+            ("0.6.2", "0.6.1.2", false),
+            ("0.6.1.2", "0.6.2.0.1", true),
+            ("0.6.1.2.5", "0.6.1.2.4", false),
+            ("0.6.2", "0.6.2-beta", false),
+            ("0.6.2-beta", "0.6.2", true),
+        ];
+        for (installed, latest, must_update) in cases {
+            assert_eq!(
+                is_newer_version(installed, latest),
+                must_update,
+                "installed {installed} vs GitHub {latest}"
+            );
+        }
     }
 
     #[test]

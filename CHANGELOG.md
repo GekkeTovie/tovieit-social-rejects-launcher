@@ -2,6 +2,37 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## 0.6.2 — 2026-12-11
+
+### Update check
+- A version now counts every number it has. `0.6.1` is older than `0.6.1.2`, and `0.6.1.9` is older than `0.6.1.10`. A missing number counts as zero, so `0.6.1` and `0.6.1.0` are the same release.
+- Three, four or five numbers all work, and so does a suffix such as `0.6.2-beta`. A suffix makes that version older than the same number without it. No code change is needed for a longer number.
+- The number in `VERSION` alone sets the update check, the file version of the executable and the version in the sidebar.
+
+### Version
+- `VERSION` holds the release number and may carry any count of numbers. `Cargo.toml` keeps the first three, because Cargo stops at three.
+
+## 0.6.1.2 — 2026-12-11
+
+### Window on start
+- The window now stays hidden until the first complete frame is drawn, so no white or half-drawn window shows while the launcher starts.
+- Frames are presented on the vertical blank instead of swapping without a wait, so a half-drawn frame no longer reaches the screen and the top bar no longer stays empty.
+
+### Version
+- The release version now lives in `VERSION`, which also sets the file version of the executable. `Cargo.toml` keeps three numbers because Cargo refuses four.
+
+## 0.6.1.1 — 2026-12-11
+
+### Window drag
+- Moving the launcher by its own title bar no longer flickers and no longer closes the launcher. The move started inside a frame, so the system drew a second frame on top of the one being drawn; that half-drawn frame is what made the top bar disappear for a moment.
+- The move now starts between frames. Dragging, double click, maximize, restore, minimize and close all still work.
+
+### Crash report
+- If the launcher hits an error, it now writes the error and its place to `crash.log` in the launcher data folder, and shows a small window with that path. Before this, a windowed build simply vanished without a message.
+
+### Update check
+- A version with four numbers is now read as newer than the same version with three, so this update is offered to 0.6.1. (For example `0.6.1.1` is newer than `0.6.1`.)
+
 ## 0.6.1 — 2026-12-11
 
 ### Update check without the GitHub API
