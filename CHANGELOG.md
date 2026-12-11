@@ -2,6 +2,14 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## 0.6.8 — 2026-12-11
+
+### Sidebar
+- The launcher name and logo show once, in the title bar. The sidebar no longer repeats them, so the navigation list starts at the top of the sidebar and the space above it is used instead of left empty.
+
+### Version
+- `VERSION` holds `0.6.8`; `Cargo.toml` keeps the same number.
+
 ## 0.6.7 — 2026-12-11
 
 ### Window frame
