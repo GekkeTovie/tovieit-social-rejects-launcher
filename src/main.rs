@@ -408,7 +408,67 @@ fn window_conf() -> Conf {
     }
 }
 
+/// Writes the error and its place to `crash.log` and returns that path.
+fn write_crash_log(
+    folder: &std::path::Path,
+    place: &str,
+    message: &str,
+) -> std::path::PathBuf {
+    let _ = std::fs::create_dir_all(folder);
+    let path = folder.join("crash.log");
+    let _ = std::fs::write(&path, format!("{}\n{}\n", place, message));
+    path
+}
+
+/// Shows an error a person can act on and writes it to `crash.log`.
+///
+/// Without this a panic only printed to a console that a windowed build does
+/// not have, so the launcher simply vanished.
+fn install_panic_report() {
+    std::panic::set_hook(Box::new(|info| {
+        let message = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|text| (*text).to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown error".to_string());
+        let place = info
+            .location()
+            .map(|at| format!("{}:{}", at.file(), at.line()))
+            .unwrap_or_else(|| "unknown place".to_string());
+        let path = write_crash_log(&crate::paths::data_dir(), &place, &message);
+        eprintln!("panic at {place}: {message}");
+        show_error_box(&message, &path);
+    }));
+}
+
+#[cfg(windows)]
+fn show_error_box(message: &str, log: &std::path::Path) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+    let widen = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+    let body = widen(&format!(
+        "The launcher hit an error and must close.\n\n{}\n\nDetails are written to:\n{}",
+        message,
+        log.display()
+    ));
+    let title = widen("TovieIT Launcher");
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            body.as_ptr(),
+            title.as_ptr(),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn show_error_box(message: &str, log: &std::path::Path) {
+    eprintln!("{}\nThe full error is in {}", message, log.display());
+}
+
 fn main() {
+    install_panic_report();
     // `--linux-check` must work without a window, so it runs before macroquad starts.
     if std::env::args().any(|arg| arg == "--linux-check") {
         std::process::exit(run_linux_check());
@@ -449,6 +509,23 @@ fn main() {
 
 /// Reports the system, the folders the launcher uses and the libraries it needs.
 /// Exit code 0 means: this machine can run the launcher.
+#[cfg(test)]
+mod tests {
+    use super::write_crash_log;
+
+    #[test]
+    fn the_crash_log_holds_the_error_and_its_place() {
+        let folder = std::env::temp_dir().join("tovieit-crash-log-test");
+        let _ = std::fs::remove_dir_all(&folder);
+        let path = write_crash_log(&folder, "src/example.rs:12", "it broke");
+        assert_eq!(path, folder.join("crash.log"));
+        let text = std::fs::read_to_string(&path).expect("crash log is written");
+        assert!(text.contains("src/example.rs:12"), "place is in the log: {text}");
+        assert!(text.contains("it broke"), "message is in the log: {text}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+}
+
 fn run_linux_check() -> i32 {
     let platform = crate::paths::Platform::current();
     println!(
