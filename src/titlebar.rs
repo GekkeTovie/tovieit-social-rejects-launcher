@@ -21,6 +21,9 @@ const BTN_W: f32 = 46.0;
 const BTN_H: f32 = 30.0;
 const BTN_GAP: f32 = 6.0;
 
+/// Space between the window name and the first button.
+const NAME_GAP: f32 = 10.0;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Button {
     Minimize,
@@ -100,22 +103,26 @@ impl TitleBar {
                 palette::ACCENT,
             );
         }
-        let name = "TovieIT | Social Rejects Launcher";
-        fonts.draw(
-            name,
-            pad + icon_s + 12.0,
-            HEIGHT * 0.5 + 5.0,
-            13.5,
-            palette::MUTED,
-            true,
-        );
-
         // Buttons, right to left: close, maximize, minimize.
-        let right = sw - 14.0;
         let y = (HEIGHT - BTN_H) * 0.5;
-        let close_x = right - BTN_W;
-        let max_x = close_x - BTN_GAP - BTN_W;
-        let min_x = max_x - BTN_GAP - BTN_W;
+        let min_x = buttons_left(sw);
+        let max_x = min_x + BTN_W + BTN_GAP;
+        let close_x = max_x + BTN_W + BTN_GAP;
+
+        // The name, cut short so it never runs under the buttons.
+        let name = "TovieIT | Social Rejects Launcher";
+        let name_x = pad + icon_s + 12.0;
+        let room = min_x - NAME_GAP - name_x;
+        if let Some(shown) = fit_name(name, room, |text| fonts.measure(text, 13.5, true).width) {
+            fonts.draw(
+                &shown,
+                name_x,
+                HEIGHT * 0.5 + 5.0,
+                13.5,
+                palette::MUTED,
+                true,
+            );
+        }
 
         let maximized = is_maximized();
         let over_close = point_in(mx, my, close_x, y, BTN_W, BTN_H);
@@ -245,6 +252,49 @@ impl TitleBar {
     fn icon_png(&self) -> Option<&Texture2D> {
         self.icon.as_ref()
     }
+}
+
+/// Left edge of the minimize button, the first button the name may not touch.
+pub fn buttons_left(w: f32) -> f32 {
+    w - 14.0 - BTN_W * 3.0 - BTN_GAP * 2.0
+}
+
+/// Text to draw for the window name in `room` pixels.
+///
+/// The whole name goes in when it fits. Otherwise it is cut short and closed
+/// with three dots, so it stops before the buttons. With no room at all the name
+/// is left out and only the icon stays.
+fn fit_name(name: &str, room: f32, width_of: impl Fn(&str) -> f32) -> Option<String> {
+    if room <= 0.0 {
+        return None;
+    }
+    if width_of(name) <= room {
+        return Some(name.to_string());
+    }
+    let mut cut = String::new();
+    for ch in name.chars() {
+        let mut next = cut.clone();
+        next.push(ch);
+        if width_of(&with_dots(&next)) > room {
+            break;
+        }
+        cut = next;
+    }
+    let trimmed = trim_separators(&cut);
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(format!("{trimmed}..."))
+}
+
+/// The cut text with three dots, without a space or bar left at the edge.
+fn with_dots(text: &str) -> String {
+    format!("{}...", trim_separators(text))
+}
+
+/// Drops spaces and bars at the end, so a cut never ends on one.
+fn trim_separators(text: &str) -> &str {
+    text.trim_end_matches([' ', '|'])
 }
 
 fn button_bg(x: f32, y: f32, hot: bool, which: Button, hover_bg: impl Fn(Button) -> Color) {
@@ -595,6 +645,46 @@ mod tests {
         // The test process has no launcher window; both calls must do nothing.
         assert!(window_box().is_none());
         repaint();
+    }
+
+    #[test]
+    fn the_window_name_never_reaches_the_buttons() {
+        // Fixed widths, so the test needs no font: 7.7 pixels per character.
+        let width_of = |text: &str| text.chars().count() as f32 * 7.7;
+        let name = "TovieIT | Social Rejects Launcher";
+        let name_x = 18.0 + 30.0 + 12.0;
+        for w in [1280.0_f32, 900.0, 600.0, 480.0, 360.0] {
+            let min_x = buttons_left(w);
+            let room = min_x - NAME_GAP - name_x;
+            let shown = fit_name(name, room, width_of);
+            let Some(shown) = shown else {
+                // No name is fine; a name over the buttons is not.
+                continue;
+            };
+            let end = name_x + width_of(&shown);
+            assert!(
+                end <= min_x,
+                "name ends at {end}, buttons start at {min_x} (window {w} wide)"
+            );
+            assert!(end <= w, "name falls outside a window {w} wide");
+            assert!(shown.chars().count() <= name.chars().count());
+        }
+
+        // The whole name fits at 1280; at 360 it is shortened with dots.
+        let wide = buttons_left(1280.0) - NAME_GAP - name_x;
+        assert_eq!(fit_name(name, wide, width_of).as_deref(), Some(name));
+        let narrow = buttons_left(360.0) - NAME_GAP - name_x;
+        let short = fit_name(name, narrow, width_of).expect("a short name fits at 360");
+        assert!(short.ends_with("..."), "{short}");
+        assert!(width_of(&short) <= narrow);
+        assert!(!short.contains(" | ..."), "no bar left before the dots: {short}");
+
+        // With no room the name is left out; the icon and buttons stay.
+        assert!(fit_name(name, 0.0, width_of).is_none());
+        assert!(fit_name(name, 12.0, width_of).is_none());
+        // The three buttons keep their place and the bar its height.
+        assert_eq!(buttons_left(360.0), 360.0 - 14.0 - 46.0 * 3.0 - 6.0 * 2.0);
+        assert_eq!(HEIGHT, 66.0);
     }
 
     #[test]

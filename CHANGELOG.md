@@ -2,6 +2,15 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## 0.6.5 — 2026-12-11
+
+### Title bar
+- The window name stops before the three buttons. When it does not fit it is cut short and closed with three dots, so it never runs under the buttons or past the edge of the window.
+- At 1280 and 900 pixels wide the whole name shows. At 600, 480 and 360 pixels wide it is shortened. With no room at all the name is left out and only the icon stays. The buttons stay where they were and the bar keeps its height.
+
+### Version
+- `VERSION` holds `0.6.5`; `Cargo.toml` keeps the same number.
+
 ## 0.6.4 — 2026-12-11
 
 ### Status bar
