@@ -2,6 +2,15 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## 0.6.1.2 — 2026-12-11
+
+### Window on start
+- The window now stays hidden until the first complete frame is drawn, so no white or half-drawn window shows while the launcher starts.
+- Frames are presented on the vertical blank instead of swapping without a wait, so a half-drawn frame no longer reaches the screen and the top bar no longer stays empty.
+
+### Version
+- The release version now lives in `VERSION`, which also sets the file version of the executable. `Cargo.toml` keeps three numbers because Cargo refuses four.
+
 ## 0.6.1.1 — 2026-12-11
 
 ### Window drag

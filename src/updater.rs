@@ -9,10 +9,10 @@ use std::sync::{Arc, Mutex};
 
 /// Version the launcher shows and compares.
 ///
-/// Cargo (semver) refuses a fourth number, so this release is `0.6.1` in
-/// `Cargo.toml` plus a fourth number here. Bump the whole string each release;
-/// the test below fails when it no longer starts with Cargo's version.
-pub const CURRENT_VERSION: &str = "0.6.1.1";
+/// Cargo (semver) refuses a fourth number, so `Cargo.toml` keeps three and the
+/// full number lives in `VERSION`, which also sets the file version of the
+/// executable. Bump both together; the tests below fail when they drift apart.
+pub const CURRENT_VERSION: &str = "0.6.1.2";
 pub const DEFAULT_GITHUB_REPO: &str = "GekkeTovie/tovieit-social-rejects-launcher";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1266,6 +1266,12 @@ mod tests {
             env!("CARGO_PKG_VERSION"),
             CURRENT_VERSION
         ));
+    }
+
+    #[test]
+    fn the_version_file_matches_the_reported_version() {
+        let file = include_str!("../VERSION").trim();
+        assert_eq!(file, CURRENT_VERSION, "VERSION and CURRENT_VERSION differ");
     }
 
     #[test]
