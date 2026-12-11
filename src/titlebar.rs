@@ -421,14 +421,25 @@ fn hwnd() -> windows_sys::Win32::Foundation::HWND {
 #[cfg(windows)]
 fn start_drag() {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, HTCAPTION, WM_NCLBUTTONDOWN};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, PostMessageW, HTCAPTION, WM_NCLBUTTONDOWN,
+    };
     let handle = hwnd();
     if handle.is_null() {
         return;
     }
     unsafe {
+        let mut at = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+        GetCursorPos(&mut at);
+        let where_clicked = ((at.y as isize & 0xFFFF) << 16) | (at.x as isize & 0xFFFF);
         ReleaseCapture();
-        SendMessageW(handle, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+        // Posted, not sent. A blocking send runs the system move loop from
+        // inside this frame; that loop's own 10 ms timer then draws a frame on
+        // top of the one being drawn (macroquad aborts on the second GPU query,
+        // "Only one active query is allowed by OpenGL"), which showed as a
+        // flickering window without its bar. Posted, the move loop starts
+        // between frames, where the pump already is.
+        PostMessageW(handle, WM_NCLBUTTONDOWN, HTCAPTION as usize, where_clicked);
     }
 }
 
