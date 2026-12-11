@@ -302,6 +302,25 @@ pub fn latest_release(repo: &str) -> Result<Option<ReleaseInfo>, String> {
     }))
 }
 
+/// Builds the same JSON shape the REST API returns, from the public pages.
+///
+/// The Community tab and any other reader that expects `tag_name` plus
+/// `assets` can use this, so it stays off the API budget too.
+pub fn release_json(repo: &str) -> Option<serde_json::Value> {
+    let tag = latest_tag(repo).ok().flatten()?;
+    let files = assets_for_tag(repo, &tag);
+    let assets: Vec<serde_json::Value> = files
+        .iter()
+        .map(|(name, url, _)| json!({"name": name, "browser_download_url": url, "size": 0}))
+        .collect();
+    Some(json!({
+        "tag_name": tag,
+        "draft": false,
+        "prerelease": false,
+        "assets": assets,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
