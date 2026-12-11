@@ -45,6 +45,7 @@ use crate::updater::{
     CURRENT_VERSION,
 };
 use macroquad::prelude::*;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
@@ -2750,6 +2751,9 @@ impl LauncherApp {
         let content_w = (sw - sidebar_w).max(320.0);
         let content_h = (sh - topbar_h - statusbar_h).max(200.0);
 
+        // A page draws only inside its own rectangle. Without this the scrolled
+        // content painted over the top bar and showed through it.
+        clip_push(content_x, content_y, content_w, content_h);
         match self.active_tab {
             NavTab::Settings => {
                 self.draw_settings_view(
@@ -2772,9 +2776,13 @@ impl LauncherApp {
                 );
             }
         }
+        clip_pop();
 
         // 3. Top Header Bar
-        self.draw_topbar(fonts, sidebar_w, 0.0, content_w, topbar_h, mx, my, clicked);
+        //    It gets the room up to the window edge, so at a narrow width it can
+        //    leave out buttons instead of drawing them outside the window.
+        let topbar_w = (sw - sidebar_w).max(1.0);
+        self.draw_topbar(fonts, sidebar_w, 0.0, topbar_w, topbar_h, mx, my, clicked);
         self.hud.topbar_drawn = true;
 
         // 4. Left Navigation Sidebar
@@ -3126,97 +3134,117 @@ impl LauncherApp {
             NavTab::Settings => String::new(),
             _ => tf("topbar_items", &[&(self.filtered_indices().len())]),
         };
+        let badge_w = if badge.is_empty() {
+            0.0
+        } else {
+            fonts.measure(&badge, 11.5, false).width + 18.0
+        };
         if !badge.is_empty() {
-            let bw = fonts.measure(&badge, 11.5, false).width + 18.0;
-            draw_rounded_rect(x + 38.0 + title_w, y + 21.0, bw, 24.0, 12.0, palette::SURFACE);
-            draw_rounded_rect_lines(x + 38.0 + title_w, y + 21.0, bw, 24.0, 12.0, 1.0, palette::LINE);
+            draw_rounded_rect(x + 38.0 + title_w, y + 21.0, badge_w, 24.0, 12.0, palette::SURFACE);
+            draw_rounded_rect_lines(x + 38.0 + title_w, y + 21.0, badge_w, 24.0, 12.0, 1.0, palette::LINE);
             fonts.draw(&badge, x + 47.0 + title_w, y + 37.0, 11.5, palette::MUTED, false);
         }
+
+        // Nothing may start left of the title: at a narrow width the button that
+        // does not fit is left out, so it never slides outside the window.
+        let controls_min = x + 38.0 + title_w + badge_w + 12.0;
 
         let add_w = 114.0;
         let add_h = 36.0;
         let add_x = x + w - add_w - 24.0;
         let add_y = y + (h - add_h) * 0.5;
-        let add_hov = point_in_rect(mx, my, add_x, add_y, add_w, add_h);
-        draw_rounded_rect(
-            add_x,
-            add_y,
-            add_w,
-            add_h,
-            10.0,
-            if add_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
-        );
-        draw_rounded_rect_lines(
-            add_x,
-            add_y,
-            add_w,
-            add_h,
-            10.0,
-            1.0,
-            if add_hov { palette::ACCENT } else { palette::LINE2 },
-        );
-        let add_lbl = t("topbar_add_app");
-        let add_tw = fonts.measure(add_lbl, 13.0, true).width;
-        fonts.draw(
-            add_lbl,
-            add_x + (add_w - add_tw) * 0.5,
-            add_y + 22.5,
-            13.0,
-            palette::TXT,
-            true,
-        );
-        if clicked && add_hov {
-            self.modal = Some(EntryModal::new_add());
+        let add_visible = control_fits(x, w, add_w, 24.0, controls_min);
+        let add_hov = add_visible && point_in_rect(mx, my, add_x, add_y, add_w, add_h);
+        if add_visible {
+            draw_rounded_rect(
+                add_x,
+                add_y,
+                add_w,
+                add_h,
+                10.0,
+                if add_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
+            );
+            draw_rounded_rect_lines(
+                add_x,
+                add_y,
+                add_w,
+                add_h,
+                10.0,
+                1.0,
+                if add_hov { palette::ACCENT } else { palette::LINE2 },
+            );
+            let add_lbl = t("topbar_add_app");
+            let add_tw = fonts.measure(add_lbl, 13.0, true).width;
+            fonts.draw(
+                add_lbl,
+                add_x + (add_w - add_tw) * 0.5,
+                add_y + 22.5,
+                13.0,
+                palette::TXT,
+                true,
+            );
+            if clicked && add_hov {
+                self.modal = Some(EntryModal::new_add());
+            }
         }
 
         let search_w = (w * 0.25).clamp(180.0, 260.0);
         let search_h = 36.0;
-        let search_x = add_x - search_w - 12.0;
-        let search_y = add_y;
-        let search_hov = point_in_rect(mx, my, search_x, search_y, search_w, search_h);
-        draw_rounded_rect(search_x, search_y, search_w, search_h, 10.0, palette::SURFACE);
-        draw_rounded_rect_lines(
-            search_x,
-            search_y,
-            search_w,
-            search_h,
-            10.0,
-            if self.search_focused { 1.5 } else { 1.0 },
-            if self.search_focused {
-                palette::ACCENT
-            } else if search_hov {
-                palette::LINE_STRONG
-            } else {
-                palette::LINE2
-            },
-        );
-        if self.search_query.is_empty() {
-            fonts.draw(t("topbar_search"),
-                search_x + 14.0,
-                search_y + 22.5,
-                12.5,
-                palette::FAINT,
-                false,
-            );
-            draw_rounded_rect(search_x + search_w - 28.0, search_y + 9.0, 18.0, 18.0, 4.0, palette::SURFACE2);
-            fonts.draw_mono(t("hint_slash"), search_x + search_w - 22.0, search_y + 22.0, 11.0, palette::MUTED);
+        let search_x = if add_visible {
+            add_x - search_w - 12.0
         } else {
-            let caret = if self.search_focused && ((self.time * 2.0) as i32 % 2 == 0) {
-                "|"
-            } else {
-                ""
-            };
-            let display = truncate_text(
-                fonts,
-                &format!("{}{}", self.search_query, caret),
-                12.5,
-                false,
-                search_w - 28.0,
+            x + w - search_w - 24.0
+        };
+        let search_y = add_y;
+        let search_visible = control_fits(x, w, search_w, 24.0, controls_min)
+            && (!add_visible || search_x >= controls_min);
+        let search_hov =
+            search_visible && point_in_rect(mx, my, search_x, search_y, search_w, search_h);
+        if search_visible {
+            draw_rounded_rect(search_x, search_y, search_w, search_h, 10.0, palette::SURFACE);
+            draw_rounded_rect_lines(
+                search_x,
+                search_y,
+                search_w,
+                search_h,
+                10.0,
+                if self.search_focused { 1.5 } else { 1.0 },
+                if self.search_focused {
+                    palette::ACCENT
+                } else if search_hov {
+                    palette::LINE_STRONG
+                } else {
+                    palette::LINE2
+                },
             );
-            fonts.draw(&display, search_x + 14.0, search_y + 22.5, 12.5, palette::TXT, false);
+            if self.search_query.is_empty() {
+                fonts.draw(t("topbar_search"),
+                    search_x + 14.0,
+                    search_y + 22.5,
+                    12.5,
+                    palette::FAINT,
+                    false,
+                );
+                draw_rounded_rect(search_x + search_w - 28.0, search_y + 9.0, 18.0, 18.0, 4.0, palette::SURFACE2);
+                fonts.draw_mono(t("hint_slash"), search_x + search_w - 22.0, search_y + 22.0, 11.0, palette::MUTED);
+            } else {
+                let caret = if self.search_focused && ((self.time * 2.0) as i32 % 2 == 0) {
+                    "|"
+                } else {
+                    ""
+                };
+                let display = truncate_text(
+                    fonts,
+                    &format!("{}{}", self.search_query, caret),
+                    12.5,
+                    false,
+                    search_w - 28.0,
+                );
+                fonts.draw(&display, search_x + 14.0, search_y + 22.5, 12.5, palette::TXT, false);
+            }
         }
         if clicked {
-            self.search_focused = search_hov;
+            self.search_focused = search_visible && search_hov;
         }
     }
 
@@ -3308,14 +3336,7 @@ impl LauncherApp {
         }
 
         // Clip the moving row to the strip so nothing leaks out of the corners.
-        // The scissor is in window pixels, so the title bar offset is added here.
-        let clip_y = y + crate::titlebar::inset();
-        unsafe {
-            let mut gl = macroquad::window::get_internal_gl();
-            gl.flush();
-            gl.quad_gl
-                .scissor(Some((x as i32, clip_y as i32, w as i32, h as i32)));
-        }
+        clip_push(x, y, w, h);
 
         let mut hit: Option<usize> = None;
         let mid_y = y + h * 0.5;
@@ -3393,11 +3414,7 @@ impl LauncherApp {
             base += total;
         }
 
-        unsafe {
-            let mut gl = macroquad::window::get_internal_gl();
-            gl.flush();
-            gl.quad_gl.scissor(None);
-        }
+        clip_pop();
 
         if clicked && hovered {
             if let Some(i) = hit {
@@ -5655,7 +5672,7 @@ impl LauncherApp {
         draw_line(x, y, x + w, y, 1.0, palette::LINE);
 
         let left = t("status_shortcuts");
-        fonts.draw(left, x + 22.0, y + 19.0, 11.0, palette::FAINT, false);
+        let left_w = fonts.measure(left, 11.0, false).width;
 
         let right = if let Some(m) = self.migration_snapshot().filter(|m| m.running) {
             tf("status_phase", &[&(m.phase), &((m.ratio() * 100.0) as u32)])
@@ -5665,7 +5682,17 @@ impl LauncherApp {
             tf("status_totals", &[&(self.entries.len()), &(self.pending_update_count())])
         };
         let rw = fonts.measure(&right, 11.0, false).width;
-        fonts.draw(&right, x + w - rw - 22.0, y + 19.0, 11.0, palette::MUTED, false);
+        // On a narrow window the two texts would overlap: keep the one that
+        // still fits rather than drawing over each other.
+        let room = w - 44.0;
+        if left_w + rw + 24.0 <= room {
+            fonts.draw(left, x + 22.0, y + 19.0, 11.0, palette::FAINT, false);
+            fonts.draw(&right, x + w - rw - 22.0, y + 19.0, 11.0, palette::MUTED, false);
+        } else if rw <= room {
+            fonts.draw(&right, x + w - rw - 22.0, y + 19.0, 11.0, palette::MUTED, false);
+        } else if left_w <= room {
+            fonts.draw(left, x + 22.0, y + 19.0, 11.0, palette::FAINT, false);
+        }
     }
 
     fn draw_toast(&self, fonts: &Fonts, sw: f32, bottom_y: f32) {
@@ -8001,6 +8028,61 @@ fn read_clipboard_text() -> Option<String> {
     }
 }
 
+/// True when a control of `ctrl_w` that ends `right_gap` before the right edge
+/// still starts at or right of `min_left`.
+fn control_fits(x: f32, w: f32, ctrl_w: f32, right_gap: f32, min_left: f32) -> bool {
+    x + w - ctrl_w - right_gap >= min_left
+}
+
+/// One clip rectangle in the world the app draws in.
+pub(crate) type ClipRect = (f32, f32, f32, f32);
+
+thread_local! {
+    /// Clips that are active, innermost last. The scissor is a single rectangle
+    /// in the window, so a nested clip has to be taken back afterwards.
+    static CLIPS: RefCell<Vec<ClipRect>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Rect of a clip in window pixels: the title bar sits above the app world.
+fn clip_in_window(x: f32, y: f32, w: f32, h: f32) -> (i32, i32, i32, i32) {
+    (
+        x as i32,
+        (y + crate::titlebar::inset()) as i32,
+        w.max(0.0) as i32,
+        h.max(0.0) as i32,
+    )
+}
+
+/// Starts a clip: everything drawn from now on stays inside this rectangle.
+pub(crate) fn clip_push(x: f32, y: f32, w: f32, h: f32) {
+    CLIPS.with(|clips| {
+        let mut clips = clips.borrow_mut();
+        clips.push((x, y, w, h));
+        let top = *clips.last().expect("a clip was just pushed");
+        apply_clip(Some(clip_in_window(top.0, top.1, top.2, top.3)));
+    });
+}
+
+/// Ends the innermost clip and brings back the clip below it, if any.
+pub(crate) fn clip_pop() {
+    CLIPS.with(|clips| {
+        let mut clips = clips.borrow_mut();
+        clips.pop();
+        let rect = clips
+            .last()
+            .map(|&(x, y, w, h)| clip_in_window(x, y, w, h));
+        apply_clip(rect);
+    });
+}
+
+fn apply_clip(rect: Option<(i32, i32, i32, i32)>) {
+    unsafe {
+        let mut gl = macroquad::window::get_internal_gl();
+        gl.flush();
+        gl.quad_gl.scissor(rect);
+    }
+}
+
 fn copy_to_clipboard(text: &str) {
     #[cfg(windows)]
     {
@@ -8051,5 +8133,38 @@ fn open_folder(path: &str) {
     #[cfg(not(windows))]
     {
         let _ = path;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_is_clipped_below_the_top_bar() {
+        // A 1280x760 window: title bar 66, top bar 66 and status bar 30, so the
+        // page gets 1036 by 598 and starts one title bar lower on screen.
+        let (x, y, w, h) = clip_in_window(244.0, 66.0, 1036.0, 598.0);
+        assert_eq!(x, 244);
+        assert_eq!(y, (66.0 + crate::titlebar::inset()) as i32);
+        assert!(y >= 66, "the page never starts in the title bar");
+        assert_eq!((w, h), (1036, 598));
+    }
+
+    #[test]
+    fn a_clip_never_has_a_negative_size() {
+        let (_, _, w, h) = clip_in_window(0.0, 0.0, -20.0, -5.0);
+        assert_eq!((w, h), (0, 0));
+    }
+
+    #[test]
+    fn the_top_bar_drops_a_control_that_would_cover_the_title() {
+        // 1036 px of room: the add button and the search field both fit.
+        assert!(control_fits(244.0, 1036.0, 114.0, 24.0, 411.0));
+        assert!(control_fits(244.0, 1036.0, 180.0, 24.0, 411.0));
+        // 276 px of room on the same left edge: the add button fits, 180 px of
+        // search does not.
+        assert!(control_fits(244.0, 276.0, 114.0, 24.0, 363.0));
+        assert!(!control_fits(244.0, 276.0, 180.0, 24.0, 363.0));
     }
 }

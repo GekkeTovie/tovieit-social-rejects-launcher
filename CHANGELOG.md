@@ -2,6 +2,16 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## 0.6.3 — 2026-12-11
+
+### Top bar
+- The top bar is now always visible. Windows keeps the pixels of a window in its own surface and copies a frame only where it thinks the window changed. After the caption was removed the strip at the top could keep old pixels, so the bar seemed gone until something else repainted that strip. The launcher now asks for a full repaint after it shows the window and after every resize, maximize, restore and move.
+- A page draws only inside its own rectangle. Scrolled content no longer shows above the top bar and no longer shines through it.
+- On a narrow window the top bar leaves out the search field and the add button instead of drawing them over the title or outside the window. The status bar drops a text that no longer fits.
+
+### Version
+- `VERSION` holds `0.6.3`; `Cargo.toml` keeps the same number.
+
 ## 0.6.2 — 2026-12-11
 
 ### Update check
