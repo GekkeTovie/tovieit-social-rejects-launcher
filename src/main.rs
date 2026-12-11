@@ -696,6 +696,9 @@ async fn app_main() {
         app.draw(&fonts, &assets, !automated);
         if titlebar::enabled() {
             // The bar is drawn last, in screen space, so it stays on top.
+            // Any clip that is still open is cleared first: a clip would cut
+            // the bar away and leave the strip above the page empty.
+            crate::ui::clear_clips();
             set_default_camera();
             title_bar.draw(&fonts);
             // Windows keeps its own copy of the window and copies a frame only
