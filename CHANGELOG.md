@@ -2,6 +2,21 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## 0.6.10 — 2026-12-12
+
+### Settings page
+- The whole page scrolls now. The height left out the language card, so the theme swatches and the reset card stopped short of the end in the default window.
+- Scroll with the wheel, the arrow keys, Page Up and Page Down, or by dragging the page.
+- The page is clipped to its own area, so a scrolled card no longer draws over the title bar, the sidebar or the status bar.
+- Opening Settings starts at the top instead of 150 pixels down.
+
+### Window
+- The window stops at 1024x640, the smallest size where every page still fits.
+- In a narrow window the RAM pill on the Library hero is left out instead of running over the buttons.
+
+### Version
+- `VERSION` holds `0.6.10`; `Cargo.toml` keeps the first three numbers, `0.6.10`.
+
 ## 0.6.9 — 2026-12-11
 
 ### Pack files
@@ -72,7 +87,6 @@ All notable changes to TovieIT | Social Rejects Launcher.
 
 ### Version
 - `VERSION` holds `0.6.3`; `Cargo.toml` keeps the same number.
-
 ## 0.6.2 — 2026-12-11
 
 ### Update check
