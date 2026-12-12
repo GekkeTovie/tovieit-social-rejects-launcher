@@ -8007,6 +8007,10 @@ impl LauncherApp {
     }
 }
 
+#[cfg(all(windows, feature = "stillbell-upgrade-fixture"))]
+#[path = "stillbell_upgrade_fixture.rs"]
+pub(crate) mod stillbell_upgrade_fixture;
+
 fn draw_nav_icon(tab: NavTab, cx: f32, cy: f32, color: Color) {
     match tab {
         NavTab::Library => {
