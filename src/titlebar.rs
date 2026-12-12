@@ -587,7 +587,54 @@ pub fn install(hwnd: windows_sys::Win32::Foundation::HWND) {
             &thickness as *const u32 as *const core::ffi::c_void,
             std::mem::size_of::<u32>() as u32,
         );
+
+        // Below this size the cards no longer fit, so the drag stops there.
+        use windows_sys::Win32::UI::Shell::SetWindowSubclass;
+        let _ = SetWindowSubclass(hwnd, Some(min_size), 1, 0);
     }
+}
+
+/// Smallest client area the launcher is laid out for, in pixels.
+#[cfg(windows)]
+const MIN_CLIENT_W: i32 = 1024;
+#[cfg(windows)]
+const MIN_CLIENT_H: i32 = 640;
+
+#[cfg(windows)]
+unsafe extern "system" fn min_size(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+    _id: usize,
+    _data: usize,
+) -> isize {
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::UI::Shell::DefSubclassProc;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AdjustWindowRectEx, GetWindowLongW, MINMAXINFO, GWL_EXSTYLE, GWL_STYLE, WM_GETMINMAXINFO,
+    };
+    if msg == WM_GETMINMAXINFO {
+        // The message asks for the window size, so the frame of the current style is added.
+        let mut frame = RECT {
+            left: 0,
+            top: 0,
+            right: MIN_CLIENT_W,
+            bottom: MIN_CLIENT_H,
+        };
+        AdjustWindowRectEx(
+            &mut frame,
+            GetWindowLongW(hwnd, GWL_STYLE) as u32,
+            0,
+            GetWindowLongW(hwnd, GWL_EXSTYLE) as u32,
+        );
+        let info = &mut *(lparam as *mut MINMAXINFO);
+        info.ptMinTrackSize = POINT {
+            x: frame.right - frame.left,
+            y: frame.bottom - frame.top,
+        };
+    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
 }
 
 #[cfg(windows)]

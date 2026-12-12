@@ -1,8 +1,8 @@
 [package]
 name = "tovieit-social-rejects-launcher"
-# Cargo stops at three numbers. The release version (0.6.9) lives in VERSION and
+# Cargo stops at three numbers. The release version (0.6.10) lives in VERSION and
 # may carry any count of numbers; this line keeps its first three.
-version = "0.6.9"
+version = "0.6.10"
 edition = "2021"
 build = "build.rs"
 
@@ -19,6 +19,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Threading",
     "Win32_Networking_WinHttp",
     "Win32_System_Registry",
+    "Win32_UI_Shell",
     "Win32_Globalization",
     "Win32_System_DataExchange",
     "Win32_System_Memory",
