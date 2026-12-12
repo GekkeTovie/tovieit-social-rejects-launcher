@@ -59,3 +59,10 @@ downloaded assets match their `.sha256` files.
 - Next time: lees eerst de vorm van `library.json`, zet `config.last_update_check_at` op 0, start met `TOVIEIT_NET_TRACE=1` en bewijs met de trace (`releases/latest -> 302`, `expanded_assets/<tag> -> 200`) plus een PrintWindow-screenshot van de modal (`v0.6.1.2 -> v0.6.2`). Zet daarna de reservekopie van `library.json` terug.
 - Ook: `gh release download` overschrijft een bestaand bestand niet en faalt stil als je stderr weggooit; ik las zo de `FileVersion` van een oude exe (0.6.0). Verwijder de doelbestanden eerst en controleer dat de maat bij de release past.
 - Verified: release v0.6.2, modal `shots/update-prompt-062.png`, 56 tests, bestandsversie `0.6.2`, `0.6.1.2.3` en `0.6.2-beta` uit drie `VERSION`-waarden.
+
+## 2026-12-12 - Live invoer testen op de draaiende launcher
+
+- **Trigger:** je test scrollen, toetsen of slepen in de gebouwde launcher op deze pc.
+- **What happened:** de launcher heeft geen single-instance-slot. Een proces dat na een timeout bleef staan hield `MainWindowHandle` vast, dus de schermafbeelding toonde een tweede venster en de toetsen gingen naar het verkeerde venster. `PostMessage` met `WM_KEYDOWN` (ook met de juiste scancode) kwam niet in de toetsstatus van de app. Een gevraagd venster van 1920x1080 kwam terug als client 1440x755.
+- **Next time:** dood eerst elke `tovieit-social-rejects-launcher.exe` en tel de processen. Lees de echte clientmaat (`GetClientRect`) van het venster dat je test voordat je een maat in een verslag zet. Gebruik voor toetsen echte focus-invoer en bewijs het met een schermafbeelding; lukt injecteren niet, zeg dan dat de toets- en sleepbaan niet bewezen is.
+- **Check:** deze sessie; wiel-scrollen bewezen met twee schermafbeeldingen (boven en onder), toetsen en slepen niet bewezen.
