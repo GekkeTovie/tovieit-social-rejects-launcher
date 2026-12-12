@@ -308,6 +308,8 @@ pub struct LauncherApp {
     pub search_focused: bool,
     pub scroll_y: f32,
     pub target_scroll_y: f32,
+    /// Press point and scroll offset while the Settings page is dragged.
+    scroll_drag: Option<(f32, f32)>,
     pub show_changelog: bool,
     pub show_console: bool,
     pub modal: Option<EntryModal>,
@@ -572,6 +574,7 @@ impl LauncherApp {
             search_focused: false,
             scroll_y: 0.0,
             target_scroll_y: 0.0,
+            scroll_drag: None,
             show_changelog: false,
             show_console: false,
             modal: None,
@@ -688,9 +691,8 @@ impl LauncherApp {
 
     pub fn open_settings_tab(&mut self) {
         self.active_tab = NavTab::Settings;
-        // Scroll to the language card so it is visible without a click.
-        self.target_scroll_y = 150.0;
-        self.scroll_y = 150.0;
+        self.target_scroll_y = 0.0;
+        self.scroll_y = 0.0;
     }
 
     pub fn open_community_tab(&mut self) {
@@ -2338,6 +2340,26 @@ impl LauncherApp {
             self.poll_keyboard_input()
         };
 
+        // Drag to scroll the Settings page. A press that does not move stays a click.
+        if matches!(self.active_tab, NavTab::Settings) && !self.has_any_overlay() {
+            let (_, my) = mouse_position();
+            if is_mouse_button_pressed(MouseButton::Left) {
+                self.scroll_drag = Some((my, self.target_scroll_y));
+            }
+            if let Some((start_y, start_scroll)) = self.scroll_drag {
+                if is_mouse_button_down(MouseButton::Left) {
+                    let dy = my - start_y;
+                    if dy.abs() > 4.0 {
+                        self.target_scroll_y = (start_scroll - dy).max(0.0);
+                    }
+                } else {
+                    self.scroll_drag = None;
+                }
+            }
+        } else {
+            self.scroll_drag = None;
+        }
+
         if let Some(tab) = input.switch_tab {
             self.active_tab = tab;
             self.target_scroll_y = 0.0;
@@ -2738,6 +2760,20 @@ impl LauncherApp {
         let (_, wheel_y) = mouse_wheel();
         if wheel_y.abs() > 0.01 {
             self.target_scroll_y = (self.target_scroll_y - wheel_y * 42.0).max(0.0);
+        }
+
+        if matches!(self.active_tab, NavTab::Settings) {
+            let step = if is_key_pressed(KeyCode::PageDown) || is_key_pressed(KeyCode::PageUp) {
+                400.0
+            } else {
+                60.0
+            };
+            if is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::PageDown) {
+                self.target_scroll_y += step;
+            }
+            if is_key_pressed(KeyCode::Up) || is_key_pressed(KeyCode::PageUp) {
+                self.target_scroll_y = (self.target_scroll_y - step).max(0.0);
+            }
         }
 
         inp
@@ -4391,7 +4427,7 @@ impl LauncherApp {
             tf("card_version_last", &[&(entry.version), &(entry.last_played)])
         };
         let meta_w = fonts.measure_mono(&meta, 11.0).width;
-        if w > 720.0 {
+        if w > 860.0 {
             draw_rounded_rect(
                 x + w - meta_w - 34.0,
                 y + h - 38.0,
@@ -5232,16 +5268,23 @@ impl LauncherApp {
 
         let prism_card_h = 160.0 + prism_importable.len() as f32 * 40.0;
         let updater_card_h = 166.0;
-        let total_h = 24.0
+        let prefs_card_h = 216.0;
+        let lang_card_h = 122.0;
+        let theme_card_h = 152.0;
+        let storage_card_h = 74.0;
+        let gap = 18.0;
+        let total_h = 20.0
             + prism_card_h
-            + 18.0
+            + gap
             + updater_card_h
-            + 18.0
-            + 216.0
-            + 18.0
-            + 152.0
-            + 18.0
-            + 74.0
+            + gap
+            + prefs_card_h
+            + gap
+            + lang_card_h
+            + gap
+            + theme_card_h
+            + gap
+            + storage_card_h
             + 24.0;
         let max_scroll = (total_h - h).max(0.0);
         self.target_scroll_y = self.target_scroll_y.clamp(0.0, max_scroll);
@@ -5613,7 +5656,7 @@ impl LauncherApp {
         cy += updater_card_h + 18.0;
 
         // Card 2: Launcher Preferences
-        let card1_h = 216.0;
+        let card1_h = prefs_card_h;
         draw_rounded_rect(ix, cy, iw, card1_h, 16.0, palette::SURFACE);
         draw_rounded_rect_lines(ix, cy, iw, card1_h, 16.0, 1.0, palette::LINE2);
         fonts.draw(t("settings_title"), ix + 22.0, cy + 32.0, 17.0, palette::TXT, true);
@@ -5659,7 +5702,6 @@ impl LauncherApp {
         cy += card1_h + 18.0;
 
         // Language card: the languages come from the files in assets/i18n
-        let lang_card_h = 122.0;
         draw_rounded_rect(ix, cy, iw, lang_card_h, 16.0, palette::SURFACE);
         draw_rounded_rect_lines(ix, cy, iw, lang_card_h, 16.0, 1.0, palette::LINE2);
         fonts.draw(t("settings_language_title"), ix + 22.0, cy + 32.0, 17.0, palette::TXT, true);
@@ -5736,7 +5778,7 @@ impl LauncherApp {
         cy += lang_card_h + 18.0;
 
         // Card 2: Tovie.it.com Night Theme Showcase
-        let card2_h = 152.0;
+        let card2_h = theme_card_h;
         draw_rounded_rect(ix, cy, iw, card2_h, 16.0, palette::SURFACE);
         draw_rounded_rect_lines(ix, cy, iw, card2_h, 16.0, 1.0, palette::LINE2);
         fonts.draw(t("settings_theme_title"), ix + 22.0, cy + 32.0, 17.0, palette::TXT, true);
@@ -5763,7 +5805,7 @@ impl LauncherApp {
         cy += card2_h + 18.0;
 
         // Card 3: Reset Library
-        let card3_h = 74.0;
+        let card3_h = storage_card_h;
         draw_rounded_rect(ix, cy, iw, card3_h, 16.0, palette::SURFACE);
         draw_rounded_rect_lines(ix, cy, iw, card3_h, 16.0, 1.0, palette::LINE2);
         fonts.draw(t("settings_storage_title"), ix + 22.0, cy + 30.0, 15.0, palette::TXT, true);
@@ -5792,7 +5834,7 @@ impl LauncherApp {
         }
 
         self.hud.hero_drawn = true;
-        self.hud.cards_drawn = 4;
+        self.hud.cards_drawn = 5;
     }
 
     fn draw_statusbar(&self, fonts: &Fonts, x: f32, y: f32, w: f32, h: f32) {
