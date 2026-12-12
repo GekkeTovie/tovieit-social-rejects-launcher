@@ -23,6 +23,7 @@ package() {
     install -Dm644 "${srcdir}/${pkgname}-${pkgver}-linux-x86_64/assets/community/sidetone-logo.png" \
         "$pkgdir/usr/share/TovieITSocialRejectsLauncher/assets/community/sidetone-logo.png"
 
+    install -d "$pkgdir/usr/share/applications"
     cat > "$pkgdir/usr/share/applications/tovieit-social-rejects-launcher.desktop" <<EOF
 [Desktop Entry]
 Type=Application
