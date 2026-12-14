@@ -2,6 +2,15 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## 0.6.13 — 2026-12-14
+
+### Text
+- Bold text no longer turns into black blocks. macroquad rebuilds a font texture when its glyph atlas runs out of room, and the rebuilt texture could stay without data, so from the first frames on every bold glyph sampled black: measured 7 of 10 runs on 0.6.12 without the fix, 0 of 10 with it.
+- Every glyph size the UI draws (10 to 21, 24 and 27) is now cached before the first frame, so the atlas no longer grows while the window is on screen. That adds 20 ms to startup.
+
+### Version
+- `VERSION` holds `0.6.13`; `Cargo.toml` keeps the first three numbers, `0.6.13`.
+
 ## 0.6.12 — 2026-12-14
 
 ### Library news strip

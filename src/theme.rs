@@ -101,10 +101,33 @@ impl Fonts {
         .or_else(|| {
             find_font(&["dejavusansmono", "notosansmono", "liberationmono"])
         });
-        Self {
+        let fonts = Self {
             regular,
             bold,
             mono,
+        };
+        fonts.warm_glyph_cache();
+        fonts
+    }
+
+    /// Point sizes the UI draws with, after `draw_crisp_text` rounds them.
+    const USED_SIZES: [u16; 14] = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 24, 27];
+
+    /// Fills every glyph the UI can ask for before the first frame. macroquad
+    /// rebuilds a font texture when its atlas runs out of room, and miniquad
+    /// keeps the old texture bound after deleting it: if the rebuilt texture
+    /// gets the old name back, its upload goes to a deleted texture and every
+    /// bold glyph samples black for the rest of the run. Caching all used sizes
+    /// up front keeps the atlas from growing while the window is on screen.
+    fn warm_glyph_cache(&self) {
+        // Printable ASCII plus the two marks the bundled texts use.
+        let mut chars: Vec<char> = (0x20u8..=0x7e).map(char::from).collect();
+        chars.push('—');
+        chars.push('•');
+        for font in [&self.regular, &self.bold, &self.mono].into_iter().flatten() {
+            for size in Self::USED_SIZES {
+                font.populate_font_cache(&chars, size);
+            }
         }
     }
 
