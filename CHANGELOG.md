@@ -2,6 +2,18 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## 0.6.15 - 2026-12-14
+
+### Fullscreen and colour
+- F11 or Alt+Enter switches the launcher to fullscreen and back. The status bar shows the key.
+- Before a fullscreen switch, and before a Minecraft launch, the launcher records the HDR state of every active display and the mode of every attached display. When fullscreen ends, or the game exits, it puts back only the values that changed. This stops a fullscreen app from leaving the desktop washed out, tinted or at another resolution.
+- The HDR write uses the Windows 11 24H2+ packet on 24H2 and later, and the older advanced-colour packet before that. A display that no longer supports HDR is left alone.
+- The guard never writes a gamma ramp: Windows does not let the launcher read one on every system, and Microsoft marks gamma writes as undefined while HDR is on.
+- The game log and the launcher log get one line that says what was restored. The launcher log line goes into a problem report.
+
+### Version
+- `VERSION` holds `0.6.15`; `Cargo.toml` keeps the first three numbers, `0.6.15`.
+
 ## 0.6.14 - 2026-12-14
 
 ### Report a problem

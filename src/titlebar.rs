@@ -10,7 +10,10 @@
 
 use macroquad::miniquad::{window::set_mouse_cursor, CursorIcon};
 use macroquad::prelude::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
+use crate::display_guard::{self, DisplayState, RestoreReport};
 use crate::theme::palette;
 
 /// Height of the bar in pixels; same as the app's top bar.
@@ -711,6 +714,73 @@ fn is_maximized() -> bool {
 #[cfg(not(windows))]
 fn is_maximized() -> bool {
     false
+}
+
+/// True while the launcher is in its own fullscreen mode.
+static IS_FULLSCREEN: AtomicBool = AtomicBool::new(false);
+/// The display state from before fullscreen started, while it is on.
+static FULLSCREEN_DISPLAY_STATE: Mutex<Option<DisplayState>> = Mutex::new(None);
+/// Client size and window position from before fullscreen started.
+static FULLSCREEN_WINDOW: Mutex<Option<(u32, u32, i32, i32)>> = Mutex::new(None);
+
+pub fn is_fullscreen() -> bool {
+    IS_FULLSCREEN.load(Ordering::Relaxed)
+}
+
+/// F11 or Alt+Enter switches between the window and fullscreen.
+pub fn handle_fullscreen_shortcut() {
+    let alt_enter = is_key_down(KeyCode::LeftAlt) && is_key_pressed(KeyCode::Enter);
+    if is_key_pressed(KeyCode::F11) || alt_enter {
+        let _ = toggle_fullscreen();
+    }
+}
+
+/// Switches fullscreen on or off and guards the display state around it.
+///
+/// The state is recorded before Windows changes the window and restored after
+/// the window is back. The restore returns `None` when fullscreen was entered.
+pub fn toggle_fullscreen() -> Option<RestoreReport> {
+    let on = !IS_FULLSCREEN.load(Ordering::Relaxed);
+    if on {
+        if let Ok(mut slot) = FULLSCREEN_DISPLAY_STATE.lock() {
+            *slot = Some(display_guard::capture());
+        }
+        let size = (screen_width() as u32, screen_height() as u32);
+        let position = window_box()
+            .map(|(x, y, _, _)| (x, y))
+            .unwrap_or((0, 0));
+        if let Ok(mut slot) = FULLSCREEN_WINDOW.lock() {
+            *slot = Some((size.0, size.1, position.0, position.1));
+        }
+    }
+    macroquad::miniquad::window::set_fullscreen(on);
+    IS_FULLSCREEN.store(on, Ordering::Relaxed);
+    if on {
+        return None;
+    }
+    // Miniquad leaves the window at the monitor size after fullscreen. Put the
+    // window back where it was, so leaving fullscreen really returns the window.
+    if let Ok(mut slot) = FULLSCREEN_WINDOW.lock() {
+        if let Some((w, h, x, y)) = slot.take() {
+            macroquad::miniquad::window::set_window_size(w, h);
+            macroquad::miniquad::window::set_window_position(x.max(0) as u32, y.max(0) as u32);
+        }
+    }
+    let state = FULLSCREEN_DISPLAY_STATE
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    let state = state?;
+    let report = display_guard::restore(&state);
+    let _ = crate::report::log_event(&format!("fullscreen exit: {}", report.summary()));
+    Some(report)
+}
+
+/// Puts the display state back when the window closes while fullscreen.
+pub fn restore_display_before_exit() {
+    if is_fullscreen() {
+        let _ = toggle_fullscreen();
+    }
 }
 
 #[cfg(windows)]

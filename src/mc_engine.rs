@@ -270,6 +270,11 @@ impl GameRunner {
         let spec = build_launch_spec(profile, account)?;
         write_classpath_argfile(&spec)?;
 
+        // A fullscreen game can change the HDR state or the display mode and
+        // leave it that way. Record the state before Java starts, so the monitor
+        // thread can put it back when the game exits.
+        let display_state = crate::display_guard::capture();
+
         for sub in ["java", "jna", "lwjgl", "netty"] {
             let _ = fs::create_dir_all(spec.natives_dir.join(sub));
         }
@@ -419,6 +424,12 @@ impl GameRunner {
                         }
                     }
                 }
+                let restore = crate::display_guard::restore(&display_state);
+                append_state_log(
+                    &state_arc,
+                    &format!("[TovieIT | SR] {}", restore.summary()),
+                );
+                let _ = crate::report::log_event(&format!("game exit: {}", restore.summary()));
                 break;
             }
         });

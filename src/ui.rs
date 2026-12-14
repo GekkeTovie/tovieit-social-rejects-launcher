@@ -9190,9 +9190,9 @@ mod tests {
 
     #[test]
     fn the_status_bar_keeps_its_text_inside_the_window() {
-        // Measured on the 1280x760 screenshot: the shortcuts line runs 409
-        // pixels, the totals line 157.
-        let left_w = 409.0;
+        // Measured on the 1280x760 screenshot: the shortcuts line runs about
+        // 500 pixels with the F11 hint, the totals line 157.
+        let left_w = 500.0;
         let right_w = 157.0;
         let sidebar_w = 244.0;
         for window_w in [1280.0f32, 900.0, 600.0, 480.0, 360.0] {
@@ -9260,8 +9260,8 @@ mod tests {
 
     #[test]
     fn the_report_link_fits_beside_the_other_status_texts() {
-        // 11 px widths: shortcuts 409, totals 157, "Report a problem" 105.
-        let left_w = 409.0;
+        // 11 px widths: shortcuts about 500, totals 157, "Report a problem" 105.
+        let left_w = 500.0;
         let right_w = 157.0;
         let link_w = 105.0;
         let sidebar_w = 244.0;

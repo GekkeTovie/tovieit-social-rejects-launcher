@@ -2,6 +2,7 @@
 
 mod artwork;
 mod community;
+mod display_guard;
 mod i18n;
 mod installer;
 mod mc_auth;
@@ -49,6 +50,7 @@ struct CliOptions {
     preview_community: bool,
     preview_settings: bool,
     preview_report: bool,
+    fullscreen_test: Option<PathBuf>,
     lang: Option<String>,
     install_only: bool,
     uninstall: bool,
@@ -70,6 +72,7 @@ fn parse_cli() -> CliOptions {
     let mut preview_community = false;
     let mut preview_settings = false;
     let mut preview_report = false;
+    let mut fullscreen_test = None;
     let mut lang: Option<String> = None;
     let mut install_only = false;
     let mut uninstall = false;
@@ -126,6 +129,12 @@ fn parse_cli() -> CliOptions {
             "--preview-report" => {
                 preview_report = true;
             }
+            "--fullscreen-test" => {
+                if let Some(val) = args.get(i + 1) {
+                    fullscreen_test = Some(PathBuf::from(val));
+                    i += 1;
+                }
+            }
             "--lang" => {
                 if let Some(val) = args.get(i + 1) {
                     lang = Some(val.clone());
@@ -161,6 +170,7 @@ fn parse_cli() -> CliOptions {
         preview_community,
         preview_settings,
         preview_report,
+        fullscreen_test,
         lang,
         install_only,
         uninstall,
@@ -474,7 +484,9 @@ fn window_conf() -> Conf {
         let _ = installer::uninstall_from_programs();
         std::process::exit(0);
     }
-    let automated = cli.screenshot_path.is_some() || cli.self_test_path.is_some();
+    let automated = cli.screenshot_path.is_some()
+        || cli.self_test_path.is_some()
+        || cli.fullscreen_test.is_some();
     if !automated && !cli.no_self_install && !cli.just_installed {
         if installer::maybe_auto_install_and_relaunch() {
             std::process::exit(0);
@@ -726,7 +738,9 @@ fn run_linux_check() -> i32 {
 
 async fn app_main() {
     let cli = parse_cli();
-    let automated = cli.screenshot_path.is_some() || cli.self_test_path.is_some();
+    let automated = cli.screenshot_path.is_some()
+        || cli.self_test_path.is_some()
+        || cli.fullscreen_test.is_some();
     let fonts = Fonts::load();
     let assets = StillBellAssets::load();
     let mut app = LauncherApp::new(!automated);
@@ -771,6 +785,14 @@ async fn app_main() {
         title_bar.load_icon();
     }
 
+    let save_shot = |path: &std::path::Path| {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let image = get_screen_data();
+        image.export_png(path.to_string_lossy().as_ref());
+    };
+    let mut fullscreen_report: Option<crate::display_guard::RestoreReport> = None;
     let mut frame_count: u32 = 0;
     let mut window_positioned = false;
     let mut window_shown = false;
@@ -780,8 +802,12 @@ async fn app_main() {
 
     loop {
         if is_quit_requested() {
+            titlebar::restore_display_before_exit();
             std::process::exit(0);
         }
+
+        // F11 and Alt+Enter switch fullscreen; the display state is guarded.
+        titlebar::handle_fullscreen_shortcut();
 
         // Did the window move or change size since the last frame?
         let box_changed = titlebar::enabled()
@@ -857,6 +883,30 @@ async fn app_main() {
         }
 
         frame_count += 1;
+
+        if let Some(dir) = &cli.fullscreen_test {
+            match frame_count {
+                60 => {
+                    save_shot(&dir.join("fullscreen-before.png"));
+                    let _ = titlebar::toggle_fullscreen();
+                }
+                360 => save_shot(&dir.join("fullscreen-during.png")),
+                361 => fullscreen_report = titlebar::toggle_fullscreen(),
+                480 => {
+                    save_shot(&dir.join("fullscreen-after.png"));
+                    if let Some(report) = &fullscreen_report {
+                        let line = report.summary();
+                        println!("{}", line);
+                        let _ = std::fs::write(
+                            dir.join("fullscreen-report.txt"),
+                            format!("{}\n", line),
+                        );
+                    }
+                    std::process::exit(0);
+                }
+                _ => {}
+            }
+        }
 
         if let Some(shot_path) = &cli.screenshot_path {
             if frame_count == 120 {
