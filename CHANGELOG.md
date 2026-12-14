@@ -2,6 +2,22 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## 0.6.14 - 2026-12-14
+
+### Report a problem
+- Settings has a "Report a problem" card, and the status bar has the same link. Both open a form with a short text box and "Include my logs" (on by default).
+- The form shows the whole report before anything is sent: launcher version and build, Windows version and build number, launcher language, per display the resolution, refresh rate, scaling and HDR state, the desktop colour depth, the run mode and HDR state at that moment, the GPU and driver, and the last 200 lines of the launcher log.
+- The form says what is not included: the user name, paths that hold it, account tokens, chat and profile content. The launcher removes the user name from the log and redacts token-like strings.
+- "Create GitHub issue" opens a prefilled new issue on GitHub. The user still presses "Submit new issue"; the launcher never posts.
+- The link stays under 8000 characters. A long log is cut first and the body says the log was shortened; the system data is kept whole.
+- When the link cannot be built or the browser does not open, the same text appears in a window with "Copy", a line to paste it into a new issue, and the issues link as plain text.
+
+### Log
+- The launcher writes its last session to `launcher.log` in the launcher data folder and rotates the file above 128 KB.
+
+### Version
+- `VERSION` holds `0.6.14`; `Cargo.toml` keeps the first three numbers, `0.6.14`.
+
 ## 0.6.13 — 2026-12-14
 
 ### Text

@@ -13,6 +13,7 @@ mod news;
 mod pack_updater;
 mod paths;
 mod release_source;
+mod report;
 mod titlebar;
 mod selftest;
 mod theme;
@@ -47,6 +48,7 @@ struct CliOptions {
     preview_patchnotes: bool,
     preview_community: bool,
     preview_settings: bool,
+    preview_report: bool,
     lang: Option<String>,
     install_only: bool,
     uninstall: bool,
@@ -67,6 +69,7 @@ fn parse_cli() -> CliOptions {
     let mut preview_patchnotes = false;
     let mut preview_community = false;
     let mut preview_settings = false;
+    let mut preview_report = false;
     let mut lang: Option<String> = None;
     let mut install_only = false;
     let mut uninstall = false;
@@ -120,6 +123,9 @@ fn parse_cli() -> CliOptions {
             "--preview-settings" => {
                 preview_settings = true;
             }
+            "--preview-report" => {
+                preview_report = true;
+            }
             "--lang" => {
                 if let Some(val) = args.get(i + 1) {
                     lang = Some(val.clone());
@@ -154,6 +160,7 @@ fn parse_cli() -> CliOptions {
         preview_patchnotes,
         preview_community,
         preview_settings,
+        preview_report,
         lang,
         install_only,
         uninstall,
@@ -731,6 +738,12 @@ async fn app_main() {
         app.config.language = code.clone();
         app.refresh_language_texts();
     }
+    // The launcher keeps its own session log for report forms. Normal runs and
+    // the report preview write it; other automated runs leave the disk alone.
+    if !automated || cli.preview_report {
+        let facts = crate::report::ReportData::collect_system();
+        crate::report::log_session_start(&facts);
+    }
     if cli.just_installed {
         app.push_toast(
             crate::i18n::t("toast_installed_programs"),
@@ -749,6 +762,8 @@ async fn app_main() {
         app.open_community_tab();
     } else if cli.preview_settings {
         app.open_settings_tab();
+    } else if cli.preview_report {
+        app.open_report_preview("HDR colours look washed out in fullscreen");
     }
     let mut self_test = cli.self_test_path.as_ref().map(|_| SelfTestRunner::new(&app));
     let mut title_bar = titlebar::TitleBar::new();

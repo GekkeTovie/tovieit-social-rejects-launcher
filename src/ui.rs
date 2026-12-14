@@ -30,6 +30,7 @@ use crate::pack_updater::{
     PackCheckResult, PackManifest, PackSyncProgress, ToneboxCheckResult, ToneboxInstallJobState,
     STILLBELL_TEST_SERVER_ADDR, STILLBELL_TEST_SERVER_NAME, TONEBOX_GITHUB_REPO,
 };
+use crate::report;
 use crate::theme::{
     draw_horizontal_gradient, draw_rounded_rect, draw_rounded_rect_gradient,
     draw_rounded_rect_lines, draw_tovie_background, draw_vertical_gradient, lerp_color,
@@ -59,6 +60,9 @@ pub const STATUS_BAR_H: f32 = 30.0;
 /// Inner margin of the status bar on both sides. It is the same 24 pixels the
 /// top bar keeps, so the two bars line up on the right edge.
 pub const BAR_INSET: f32 = 24.0;
+
+/// Height of the scrollable "what is sent" panel in the report form.
+const REPORT_VIEW_H: f32 = 296.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavTab {
@@ -289,6 +293,56 @@ impl FeedbackModal {
     }
 }
 
+/// State of the "Report a problem" form and its copy fallback.
+#[derive(Debug, Clone)]
+pub struct ReportModal {
+    pub problem: String,
+    pub include_logs: bool,
+    pub data: report::ReportData,
+    pub preview: report::PreparedReport,
+    /// Set when the browser did not open or the link was too long.
+    pub fallback: Option<report::PreparedReport>,
+    pub rows_form: Vec<String>,
+    pub rows_fallback: Vec<String>,
+    pub dirty: bool,
+    pub scroll_y: f32,
+    pub status: Option<(String, bool)>,
+    pub copied: bool,
+}
+
+impl ReportModal {
+    pub fn new() -> Self {
+        let data = report::ReportData::collect();
+        let preview = report::prepare(&data, "", true);
+        Self {
+            problem: String::new(),
+            include_logs: true,
+            data,
+            preview,
+            fallback: None,
+            rows_form: Vec::new(),
+            rows_fallback: Vec::new(),
+            dirty: true,
+            scroll_y: 0.0,
+            status: None,
+            copied: false,
+        }
+    }
+
+    pub fn with_problem(problem: &str) -> Self {
+        let mut modal = Self::new();
+        modal.problem = problem.to_string();
+        modal.refresh();
+        modal
+    }
+
+    /// Rebuilds the text shown in the form after the problem text or checkbox changes.
+    pub fn refresh(&mut self) {
+        self.preview = report::prepare(&self.data, &self.problem, self.include_logs);
+        self.dirty = true;
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct FrameInput {
     pub move_left: bool,
@@ -325,6 +379,7 @@ pub struct LauncherApp {
     pub update_modal: Option<UpdatePromptModal>,
     pub dev_code_modal: Option<DevCodeModal>,
     pub feedback_modal: Option<FeedbackModal>,
+    pub report_modal: Option<ReportModal>,
     pub patch_notes_modal: Option<PatchNotesModal>,
     pub toast: Option<Toast>,
     pub time: f32,
@@ -590,6 +645,7 @@ impl LauncherApp {
             update_modal: None,
             dev_code_modal: None,
             feedback_modal: None,
+            report_modal: None,
             patch_notes_modal: None,
             toast: None,
             time: 0.0,
@@ -716,6 +772,7 @@ impl LauncherApp {
             || self.update_modal.is_some()
             || self.dev_code_modal.is_some()
             || self.feedback_modal.is_some()
+            || self.report_modal.is_some()
             || self.patch_notes_modal.is_some()
             || self.show_console
     }
@@ -790,6 +847,50 @@ impl LauncherApp {
                 .unwrap_or_else(|| self.account.username.clone())
         };
         self.feedback_modal = Some(FeedbackModal::new(default_name));
+    }
+
+    pub fn open_report_modal(&mut self) {
+        if self.report_modal.is_none() {
+            self.report_modal = Some(ReportModal::new());
+            report::log_event("report: form opened");
+        }
+    }
+
+    pub fn open_report_preview(&mut self, problem: &str) {
+        self.report_modal = Some(ReportModal::with_problem(problem));
+    }
+
+    /// Makes the issue link and opens it in the browser. When the browser does
+    /// not open or the link is too long, the same text is shown to copy.
+    fn create_report_issue(&mut self) {
+        let Some(modal) = self.report_modal.as_mut() else {
+            return;
+        };
+        let clean = report::clean_problem(&modal.problem);
+        if clean.chars().count() < 8 {
+            modal.status = Some((t("report_need_text").to_string(), true));
+            return;
+        }
+        modal.preview = report::prepare(&modal.data, &modal.problem, modal.include_logs);
+        let prepared = modal.preview.clone();
+        if !prepared.url.is_empty()
+            && prepared.url.len() < report::MAX_URL_LEN
+            && open_url(&prepared.url)
+        {
+            let title = prepared.title.clone();
+            self.report_modal = None;
+            report::log_event(&format!("report: opened GitHub issue page: {}", title));
+            self.push_toast(t("toast_report_opened"), palette::ONLINE);
+            return;
+        }
+        if let Some(modal) = self.report_modal.as_mut() {
+            modal.fallback = Some(prepared);
+            modal.dirty = true;
+            modal.scroll_y = 0.0;
+            modal.status = None;
+            modal.copied = false;
+        }
+        report::log_event("report: copy window shown (link too long or browser did not open)");
     }
 
     fn submit_dev_code_modal(&mut self) {
@@ -2477,6 +2578,75 @@ impl LauncherApp {
             return inp;
         }
 
+        // Report a problem modal keyboard handling
+        if self.report_modal.is_some() {
+            if is_key_pressed(KeyCode::Escape) {
+                self.report_modal = None;
+                return inp;
+            }
+            let (_, wheel_y) = mouse_wheel();
+            if wheel_y.abs() > 0.01 {
+                if let Some(m) = &mut self.report_modal {
+                    m.scroll_y = (m.scroll_y - wheel_y * 32.0).max(0.0);
+                }
+            }
+            let in_fallback = self
+                .report_modal
+                .as_ref()
+                .map(|m| m.fallback.is_some())
+                .unwrap_or(false);
+            if in_fallback {
+                while get_char_pressed().is_some() {}
+                return inp;
+            }
+            if is_key_pressed(KeyCode::Tab) {
+                if let Some(m) = &mut self.report_modal {
+                    m.include_logs = !m.include_logs;
+                    m.scroll_y = 0.0;
+                    m.refresh();
+                }
+            }
+            if is_key_pressed(KeyCode::Enter) {
+                self.create_report_issue();
+                return inp;
+            }
+            if is_key_pressed(KeyCode::Backspace) {
+                if let Some(m) = &mut self.report_modal {
+                    m.problem.pop();
+                    m.refresh();
+                }
+            }
+            if is_ctrl_v_pressed() {
+                if let Some(clip) = read_clipboard_text() {
+                    if let Some(m) = &mut self.report_modal {
+                        let clean: String = clip.chars().filter(|c| !c.is_control()).collect();
+                        let rem = report::MAX_PROBLEM_CHARS
+                            .saturating_sub(m.problem.chars().count());
+                        let add: String = clean.chars().take(rem).collect();
+                        m.problem.push_str(&add);
+                        m.refresh();
+                    }
+                }
+            }
+            let mut changed = false;
+            while let Some(ch) = get_char_pressed() {
+                if !ch.is_control() {
+                    if let Some(m) = &mut self.report_modal {
+                        if m.problem.chars().count() < report::MAX_PROBLEM_CHARS {
+                            m.problem.push(ch);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if changed {
+                if let Some(m) = &mut self.report_modal {
+                    m.refresh();
+                }
+            }
+            return inp;
+        }
+
         // StillBell Feedback modal keyboard handling
         if self.feedback_modal.is_some() {
             if is_key_pressed(KeyCode::Escape) {
@@ -2971,7 +3141,9 @@ impl LauncherApp {
         // 5. Bottom Status Bar
         //    The status bar ends at the window edge too, so its texts keep their
         //    margin on a narrow window.
-        self.draw_statusbar(fonts, sidebar_w, sh - statusbar_h, topbar_w, statusbar_h);
+        self.draw_statusbar(
+            fonts, sidebar_w, sh - statusbar_h, topbar_w, statusbar_h, mx, my, clicked,
+        );
         self.hud.status_bar_drawn = true;
 
         // 6. Floating Toast
@@ -2982,6 +3154,8 @@ impl LauncherApp {
             self.draw_console_overlay(fonts, sw, sh, mx, my, overlay_clicked);
         } else if self.patch_notes_modal.is_some() {
             self.draw_patch_notes_modal(fonts, sw, sh, mx, my, overlay_clicked);
+        } else if self.report_modal.is_some() {
+            self.draw_report_modal(fonts, sw, sh, mx, my, overlay_clicked);
         } else if self.feedback_modal.is_some() {
             self.draw_feedback_modal(fonts, sw, sh, mx, my, overlay_clicked);
         } else if self.dev_code_modal.is_some() {
@@ -5298,6 +5472,7 @@ impl LauncherApp {
         let prefs_card_h = 216.0;
         let lang_card_h = 122.0;
         let theme_card_h = 152.0;
+        let report_card_h = 100.0;
         let storage_card_h = 74.0;
         let gap = 18.0;
         let total_h = 20.0
@@ -5310,6 +5485,8 @@ impl LauncherApp {
             + lang_card_h
             + gap
             + theme_card_h
+            + gap
+            + report_card_h
             + gap
             + storage_card_h
             + 24.0;
@@ -5682,6 +5859,45 @@ impl LauncherApp {
 
         cy += updater_card_h + 18.0;
 
+        // Card: Report a problem (GitHub issue with the launcher data)
+        draw_rounded_rect(ix, cy, iw, report_card_h, 16.0, palette::SURFACE);
+        draw_rounded_rect_lines(ix, cy, iw, report_card_h, 16.0, 1.0, palette::LINE2);
+        fonts.draw(t("report_card_title"), ix + 22.0, cy + 30.0, 17.0, palette::TXT, true);
+        let rep_btn_w = 172.0;
+        let rep_btn_h = 34.0;
+        let rep_btn_x = ix + iw - rep_btn_w - 20.0;
+        let rep_btn_y = cy + 20.0;
+        let rep_btn_hov = point_in_rect(mx, my, rep_btn_x, rep_btn_y, rep_btn_w, rep_btn_h);
+        let rep_desc = truncate_text(fonts, t("report_card_desc"), 12.0, false, iw - 250.0);
+        fonts.draw(&rep_desc, ix + 22.0, cy + 52.0, 12.0, palette::MUTED, false);
+        let rep_note = truncate_text(fonts, t("report_not_included"), 11.0, false, iw - 250.0);
+        fonts.draw(&rep_note, ix + 22.0, cy + 74.0, 11.0, palette::FAINT, false);
+        draw_rounded_rect_gradient(
+            rep_btn_x,
+            rep_btn_y,
+            rep_btn_w,
+            rep_btn_h,
+            9.0,
+            palette::ACCENT3,
+            palette::ACCENT,
+            palette::ACCENT2,
+        );
+        let rep_lbl = t("report_open_btn");
+        let rep_tw = fonts.measure(rep_lbl, 12.5, true).width;
+        fonts.draw(
+            rep_lbl,
+            rep_btn_x + (rep_btn_w - rep_tw) * 0.5,
+            rep_btn_y + 21.5,
+            12.5,
+            palette::BTN_INK,
+            true,
+        );
+        if clicked && rep_btn_hov {
+            self.open_report_modal();
+        }
+
+        cy += report_card_h + 18.0;
+
         // Card 2: Launcher Preferences
         let card1_h = prefs_card_h;
         draw_rounded_rect(ix, cy, iw, card1_h, 16.0, palette::SURFACE);
@@ -5861,10 +6077,20 @@ impl LauncherApp {
         }
 
         self.hud.hero_drawn = true;
-        self.hud.cards_drawn = 5;
+        self.hud.cards_drawn = 6;
     }
 
-    fn draw_statusbar(&self, fonts: &Fonts, x: f32, y: f32, w: f32, h: f32) {
+    fn draw_statusbar(
+        &mut self,
+        fonts: &Fonts,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        mx: f32,
+        my: f32,
+        clicked: bool,
+    ) {
         draw_rectangle(x, y, w, h, palette::BG2);
         draw_line(x, y, x + w, y, 1.0, palette::LINE);
 
@@ -5879,15 +6105,45 @@ impl LauncherApp {
             tf("status_totals", &[&(self.entries.len()), &(self.pending_update_count())])
         };
         let rw = fonts.measure(&right, 11.0, false).width;
-        // Only a text that fits between the two 22 pixel margins is drawn, so
-        // nothing runs into the edge of a narrow window.
-        let (show_left, show_right) = statusbar_room(left_w, rw, w);
+
+        // "Report a problem" sits at the right end of the footer, so it is in
+        // view on every page. The texts beside it keep their room to the edges.
+        let link = t("report_footer_link");
+        let link_w = fonts.measure(link, 11.0, true).width;
+        let room = (w - BAR_INSET * 2.0).max(0.0);
+        let show_link = link_w <= room;
+        let link_space = if show_link { link_w + 18.0 } else { 0.0 };
+        // Only a text that fits between the two margins is drawn, so nothing
+        // runs into the edge of a narrow window.
+        let (show_left, show_right) = statusbar_room(left_w, rw, w - link_space);
+        if show_link {
+            let rx = x + w - BAR_INSET - link_w;
+            let hov = point_in_rect(mx, my, rx - 4.0, y + 4.0, link_w + 8.0, h - 8.0);
+            fonts.draw(
+                link,
+                rx,
+                y + 19.0,
+                11.0,
+                if hov { palette::ACCENT3 } else { palette::ACCENT },
+                true,
+            );
+            if clicked && hov {
+                self.open_report_modal();
+            }
+        }
         if show_left {
             // MUTED, not FAINT: FAINT on the bar was 5.50:1, this is 8.16:1.
             fonts.draw(left, x + BAR_INSET, y + 19.0, 11.0, palette::MUTED, false);
         }
         if show_right {
-            fonts.draw(&right, x + w - rw - BAR_INSET, y + 19.0, 11.0, palette::MUTED, false);
+            fonts.draw(
+                &right,
+                x + w - link_space - rw - BAR_INSET,
+                y + 19.0,
+                11.0,
+                palette::MUTED,
+                false,
+            );
         }
     }
 
@@ -7810,6 +8066,499 @@ impl LauncherApp {
     }
 
     // ========================================================================
+    // Report a problem -> GitHub issue form (with copy fallback)
+    // ========================================================================
+
+    fn draw_report_modal(
+        &mut self,
+        fonts: &Fonts,
+        sw: f32,
+        sh: f32,
+        mx: f32,
+        my: f32,
+        clicked: bool,
+    ) {
+        draw_rectangle(0.0, 0.0, sw, sh, palette::SCRIM);
+
+        let mw = 760.0_f32;
+        let mh = 640.0_f32.min(sh - 16.0);
+        let mx0 = ((sw - mw) * 0.5).round();
+        let my0 = ((sh - mh) * 0.5).round();
+
+        draw_rounded_rect(mx0, my0, mw, mh, 18.0, palette::SURFACE);
+        draw_rounded_rect_lines(mx0, my0, mw, mh, 18.0, 1.3, palette::LINE2);
+        draw_rounded_rect_gradient(
+            mx0 + 24.0,
+            my0 + 1.0,
+            mw - 48.0,
+            3.0,
+            1.5,
+            palette::ACCENT3,
+            palette::ACCENT,
+            palette::ACCENT2,
+        );
+
+        let mut action_create = false;
+        let mut action_close = false;
+        let mut action_copy = false;
+        let mut action_back = false;
+        let mut toggle_logs = false;
+
+        if let Some(m) = &mut self.report_modal {
+            if m.dirty {
+                let cpl = mono_chars_per_line(fonts, 10.5, mw - 48.0 - 28.0);
+                m.rows_form = mono_rows(&m.preview.body, cpl);
+                m.rows_fallback = match &m.fallback {
+                    Some(fb) => mono_rows(&fb.plain_text(), cpl),
+                    None => Vec::new(),
+                };
+                m.dirty = false;
+            }
+            let by = my0 + mh - 54.0;
+
+            if m.fallback.is_some() {
+                // Copy fallback: the same title and body, ready to paste.
+                fonts.draw(
+                    t("report_fallback_title"),
+                    mx0 + 24.0,
+                    my0 + 38.0,
+                    20.0,
+                    palette::TXT,
+                    true,
+                );
+                fonts.draw(
+                    t("report_fallback_why"),
+                    mx0 + 24.0,
+                    my0 + 60.0,
+                    12.0,
+                    palette::MUTED,
+                    false,
+                );
+                let paste_lbl = t("report_fallback_paste");
+                fonts.draw(paste_lbl, mx0 + 24.0, my0 + 80.0, 12.0, palette::MUTED, false);
+                let paste_w = fonts.measure(paste_lbl, 12.0, false).width;
+                fonts.draw(
+                    report::ISSUES_PAGE_URL,
+                    mx0 + 24.0 + paste_w + 6.0,
+                    my0 + 80.0,
+                    12.0,
+                    palette::ACCENT3,
+                    true,
+                );
+
+                let box_x = mx0 + 24.0;
+                let box_y = my0 + 94.0;
+                let box_w = mw - 48.0;
+                let box_h = (mh - 94.0 - 106.0).max(120.0);
+                draw_rounded_rect(box_x, box_y, box_w, box_h, 12.0, palette::BG2);
+                draw_rounded_rect_lines(box_x, box_y, box_w, box_h, 12.0, 1.0, palette::LINE2);
+                let view_h = box_h - 20.0;
+                let total_h = m.rows_fallback.len() as f32 * 15.0;
+                let max_scroll = (total_h - view_h).max(0.0);
+                m.scroll_y = m.scroll_y.clamp(0.0, max_scroll);
+                clip_push(box_x, box_y, box_w, box_h);
+                let first = (m.scroll_y / 15.0).floor() as usize;
+                let count = (view_h / 15.0).ceil() as usize + 1;
+                for (i, row) in m.rows_fallback.iter().enumerate().skip(first).take(count) {
+                    let ry = box_y + 16.0 + i as f32 * 15.0 - m.scroll_y;
+                    fonts.draw_mono(row, box_x + 14.0, ry, 10.5, palette::TXT);
+                }
+                clip_pop();
+                if max_scroll > 1.0 {
+                    let track_x = box_x + box_w - 8.0;
+                    let track_y = box_y + 10.0;
+                    let track_h = box_h - 20.0;
+                    draw_rounded_rect(track_x, track_y, 3.0, track_h, 1.5, palette::SURFACE2);
+                    let thumb_h = (track_h * (view_h / total_h.max(1.0))).clamp(24.0, track_h);
+                    let thumb_y = track_y + (track_h - thumb_h) * (m.scroll_y / max_scroll);
+                    draw_rounded_rect(track_x, thumb_y, 3.0, thumb_h, 1.5, palette::ACCENT);
+                }
+
+                if let Some((msg, is_err)) = &m.status {
+                    fonts.draw(
+                        msg,
+                        mx0 + 24.0,
+                        my0 + mh - 74.0,
+                        11.5,
+                        if *is_err { palette::DESTRUCTIVE } else { palette::ACCENT3 },
+                        false,
+                    );
+                } else {
+                    fonts.draw(
+                        t("report_never_posts"),
+                        mx0 + 24.0,
+                        my0 + mh - 74.0,
+                        11.5,
+                        palette::MUTED,
+                        false,
+                    );
+                }
+
+                // Copy: puts the title and body on the clipboard.
+                let copy_w = 148.0;
+                let copy_x = mx0 + mw - 24.0 - copy_w;
+                let copy_hov = point_in_rect(mx, my, copy_x, by, copy_w, 36.0);
+                draw_rounded_rect_gradient(
+                    copy_x,
+                    by,
+                    copy_w,
+                    36.0,
+                    9.0,
+                    palette::ACCENT3,
+                    palette::ACCENT,
+                    palette::ACCENT2,
+                );
+                let copy_lbl = t("report_copy_btn");
+                let copy_tw = fonts.measure(copy_lbl, 13.0, true).width;
+                fonts.draw(
+                    copy_lbl,
+                    copy_x + (copy_w - copy_tw) * 0.5,
+                    by + 23.0,
+                    13.0,
+                    palette::BTN_INK,
+                    true,
+                );
+                if clicked && copy_hov {
+                    action_copy = true;
+                }
+
+                // Back to the form.
+                let back_w = 96.0;
+                let back_x = copy_x - back_w - 10.0;
+                let back_hov = point_in_rect(mx, my, back_x, by, back_w, 36.0);
+                draw_rounded_rect(
+                    back_x,
+                    by,
+                    back_w,
+                    36.0,
+                    9.0,
+                    if back_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
+                );
+                draw_rounded_rect_lines(
+                    back_x,
+                    by,
+                    back_w,
+                    36.0,
+                    9.0,
+                    1.0,
+                    if back_hov { palette::ACCENT } else { palette::LINE2 },
+                );
+                let back_lbl = t("report_back_btn");
+                let back_tw = fonts.measure(back_lbl, 12.5, true).width;
+                fonts.draw(
+                    back_lbl,
+                    back_x + (back_w - back_tw) * 0.5,
+                    by + 23.0,
+                    12.5,
+                    palette::TXT,
+                    true,
+                );
+                if clicked && back_hov {
+                    action_back = true;
+                }
+
+                // Close.
+                let cl_w = 92.0;
+                let cl_x = mx0 + 24.0;
+                let cl_hov = point_in_rect(mx, my, cl_x, by, cl_w, 36.0);
+                draw_rounded_rect(cl_x, by, cl_w, 36.0, 9.0, palette::SURFACE2);
+                draw_rounded_rect_lines(cl_x, by, cl_w, 36.0, 9.0, 1.0, palette::LINE2);
+                let cl_lbl = t("action_close");
+                let cl_tw = fonts.measure(cl_lbl, 13.0, false).width;
+                fonts.draw(
+                    cl_lbl,
+                    cl_x + (cl_w - cl_tw) * 0.5,
+                    by + 23.0,
+                    13.0,
+                    palette::MUTED,
+                    false,
+                );
+                if clicked && cl_hov {
+                    action_close = true;
+                }
+            } else {
+                // Form: what went wrong, the log checkbox and the full preview.
+                fonts.draw(t("report_title"), mx0 + 24.0, my0 + 38.0, 20.0, palette::TXT, true);
+                fonts.draw(
+                    t("report_sub"),
+                    mx0 + 24.0,
+                    my0 + 58.0,
+                    12.0,
+                    palette::MUTED,
+                    false,
+                );
+
+                let bw = mw - 48.0;
+                fonts.draw(
+                    t("report_problem_label"),
+                    mx0 + 24.0,
+                    my0 + 84.0,
+                    12.0,
+                    palette::MUTED,
+                    false,
+                );
+                let pbox_y = my0 + 92.0;
+                let pbox_h = 62.0;
+                let pbox_hov = point_in_rect(mx, my, mx0 + 24.0, pbox_y, bw, pbox_h);
+                draw_rounded_rect(mx0 + 24.0, pbox_y, bw, pbox_h, 9.0, palette::BG2);
+                draw_rounded_rect_lines(
+                    mx0 + 24.0,
+                    pbox_y,
+                    bw,
+                    pbox_h,
+                    9.0,
+                    1.5,
+                    if pbox_hov { palette::ACCENT } else { palette::ACCENT2 },
+                );
+                let caret = if (self.time * 2.2) as i32 % 2 == 0 { "|" } else { "" };
+                if m.problem.is_empty() {
+                    fonts.draw(
+                        t("report_problem_ph"),
+                        mx0 + 36.0,
+                        pbox_y + 24.0,
+                        12.5,
+                        palette::FAINT,
+                        false,
+                    );
+                } else {
+                    let wrapped = wrap_lines(
+                        fonts,
+                        &format!("{}{}", m.problem, caret),
+                        12.5,
+                        bw - 24.0,
+                        2,
+                    );
+                    for (i, line) in wrapped.iter().enumerate() {
+                        fonts.draw(
+                            line,
+                            mx0 + 36.0,
+                            pbox_y + 24.0 + i as f32 * 19.0,
+                            12.5,
+                            palette::TXT,
+                            false,
+                        );
+                    }
+                }
+
+                // Checkbox: include my logs.
+                let cb_x = mx0 + 24.0;
+                let cb_y = my0 + 166.0;
+                let cb = 18.0;
+                let cb_hov = point_in_rect(mx, my, cb_x - 2.0, cb_y - 3.0, bw, 24.0);
+                draw_rounded_rect(
+                    cb_x,
+                    cb_y,
+                    cb,
+                    cb,
+                    5.0,
+                    if m.include_logs { palette::ACCENT } else { palette::BG2 },
+                );
+                draw_rounded_rect_lines(
+                    cb_x,
+                    cb_y,
+                    cb,
+                    cb,
+                    5.0,
+                    1.0,
+                    if cb_hov {
+                        palette::ACCENT3
+                    } else if m.include_logs {
+                        palette::ACCENT
+                    } else {
+                        palette::LINE_STRONG
+                    },
+                );
+                if m.include_logs {
+                    draw_line(cb_x + 4.0, cb_y + 9.5, cb_x + 7.5, cb_y + 13.0, 2.0, palette::BTN_INK);
+                    draw_line(cb_x + 7.5, cb_y + 13.0, cb_x + 14.0, cb_y + 5.0, 2.0, palette::BTN_INK);
+                }
+                fonts.draw(
+                    t("report_include_logs"),
+                    cb_x + 28.0,
+                    cb_y + 14.0,
+                    12.0,
+                    palette::TXT,
+                    false,
+                );
+                if clicked && cb_hov {
+                    toggle_logs = true;
+                }
+
+                // What is not included, in one line.
+                let ni = truncate_text(fonts, t("report_not_included"), 11.0, false, bw);
+                fonts.draw(&ni, mx0 + 24.0, my0 + 204.0, 11.0, palette::MUTED, false);
+
+                // Preview header: link length and whether the log was cut.
+                fonts.draw(
+                    t("report_sent_title"),
+                    mx0 + 24.0,
+                    my0 + 228.0,
+                    12.5,
+                    palette::ACCENT,
+                    true,
+                );
+                let sent_w = fonts.measure(t("report_sent_title"), 12.5, true).width;
+                if m.preview.log_cut {
+                    let cut_lbl = tf("report_log_cut_hint", &[&(m.preview.log_kept)]);
+                    fonts.draw(
+                        &cut_lbl,
+                        mx0 + 24.0 + sent_w + 12.0,
+                        my0 + 228.0,
+                        11.0,
+                        palette::ACCENT3,
+                        false,
+                    );
+                }
+                let size_lbl = tf("report_link_size", &[&(m.preview.url.len())]);
+                let size_w = fonts.measure_mono(&size_lbl, 10.5).width;
+                fonts.draw_mono(
+                    &size_lbl,
+                    mx0 + mw - 24.0 - size_w,
+                    my0 + 228.0,
+                    10.5,
+                    if m.preview.url.is_empty() {
+                        palette::DESTRUCTIVE
+                    } else {
+                        palette::FAINT
+                    },
+                );
+
+                let box_x = mx0 + 24.0;
+                let box_y = my0 + 238.0;
+                let box_w = mw - 48.0;
+                let box_h = (mh - 238.0 - 112.0).max(120.0).min(REPORT_VIEW_H);
+                draw_rounded_rect(box_x, box_y, box_w, box_h, 12.0, palette::BG2);
+                draw_rounded_rect_lines(box_x, box_y, box_w, box_h, 12.0, 1.0, palette::LINE2);
+                let view_h = box_h - 20.0;
+                let total_h = m.rows_form.len() as f32 * 15.0;
+                let max_scroll = (total_h - view_h).max(0.0);
+                m.scroll_y = m.scroll_y.clamp(0.0, max_scroll);
+                clip_push(box_x, box_y, box_w, box_h);
+                let first = (m.scroll_y / 15.0).floor() as usize;
+                let count = (view_h / 15.0).ceil() as usize + 1;
+                for (i, row) in m.rows_form.iter().enumerate().skip(first).take(count) {
+                    let ry = box_y + 16.0 + i as f32 * 15.0 - m.scroll_y;
+                    fonts.draw_mono(row, box_x + 14.0, ry, 10.5, palette::TXT);
+                }
+                clip_pop();
+                if max_scroll > 1.0 {
+                    let track_x = box_x + box_w - 8.0;
+                    let track_y = box_y + 10.0;
+                    let track_h = box_h - 20.0;
+                    draw_rounded_rect(track_x, track_y, 3.0, track_h, 1.5, palette::SURFACE2);
+                    let thumb_h = (track_h * (view_h / total_h.max(1.0))).clamp(24.0, track_h);
+                    let thumb_y = track_y + (track_h - thumb_h) * (m.scroll_y / max_scroll);
+                    draw_rounded_rect(track_x, thumb_y, 3.0, thumb_h, 1.5, palette::ACCENT);
+                }
+
+                // Status line: an error, or that nothing is posted by itself.
+                if let Some((msg, is_err)) = &m.status {
+                    let shown = truncate_text(fonts, msg, 11.5, false, bw);
+                    fonts.draw(
+                        &shown,
+                        mx0 + 24.0,
+                        my0 + mh - 74.0,
+                        11.5,
+                        if *is_err { palette::DESTRUCTIVE } else { palette::ACCENT3 },
+                        false,
+                    );
+                } else {
+                    fonts.draw(
+                        t("report_never_posts"),
+                        mx0 + 24.0,
+                        my0 + mh - 74.0,
+                        11.5,
+                        palette::MUTED,
+                        false,
+                    );
+                }
+
+                // Create GitHub issue (primary) and Cancel.
+                let create_w = 196.0;
+                let create_x = mx0 + mw - 24.0 - create_w;
+                let create_hov = point_in_rect(mx, my, create_x, by, create_w, 36.0);
+                draw_rounded_rect_gradient(
+                    create_x,
+                    by,
+                    create_w,
+                    36.0,
+                    9.0,
+                    palette::ACCENT3,
+                    palette::ACCENT,
+                    palette::ACCENT2,
+                );
+                let create_lbl = t("report_create_btn");
+                let create_tw = fonts.measure(create_lbl, 13.0, true).width;
+                fonts.draw(
+                    create_lbl,
+                    create_x + (create_w - create_tw) * 0.5,
+                    by + 23.0,
+                    13.0,
+                    palette::BTN_INK,
+                    true,
+                );
+                if clicked && create_hov {
+                    action_create = true;
+                }
+
+                let cancel_w = 96.0;
+                let cancel_x = create_x - cancel_w - 10.0;
+                let cancel_hov = point_in_rect(mx, my, cancel_x, by, cancel_w, 36.0);
+                draw_rounded_rect(cancel_x, by, cancel_w, 36.0, 9.0, palette::SURFACE2);
+                draw_rounded_rect_lines(cancel_x, by, cancel_w, 36.0, 9.0, 1.0, palette::LINE2);
+                let cancel_lbl = t("action_cancel");
+                let cancel_tw = fonts.measure(cancel_lbl, 13.0, false).width;
+                fonts.draw(
+                    cancel_lbl,
+                    cancel_x + (cancel_w - cancel_tw) * 0.5,
+                    by + 23.0,
+                    13.0,
+                    palette::MUTED,
+                    false,
+                );
+                if clicked && cancel_hov {
+                    action_close = true;
+                }
+            }
+        }
+
+        if action_copy {
+            let text = self
+                .report_modal
+                .as_ref()
+                .and_then(|m| m.fallback.as_ref())
+                .map(|fb| fb.plain_text());
+            if let Some(text) = text {
+                copy_to_clipboard(&text);
+                if let Some(m) = &mut self.report_modal {
+                    m.copied = true;
+                    m.status = Some((t("report_copied_toast").to_string(), false));
+                }
+                self.push_toast(t("report_copied_toast"), palette::ONLINE);
+            }
+        } else if action_back {
+            if let Some(m) = &mut self.report_modal {
+                m.fallback = None;
+                m.scroll_y = 0.0;
+                m.status = None;
+                m.copied = false;
+                m.dirty = true;
+            }
+        } else if toggle_logs {
+            if let Some(m) = &mut self.report_modal {
+                m.include_logs = !m.include_logs;
+                m.scroll_y = 0.0;
+                m.status = None;
+                m.refresh();
+            }
+        } else if action_close {
+            self.report_modal = None;
+        } else if action_create {
+            self.create_report_issue();
+        }
+    }
+
+    // ========================================================================
     // Readable Patch Notes & Update Modal (StillBell, SocialRejectsSMP, Tonebox)
     // ========================================================================
 
@@ -8325,26 +9074,84 @@ fn copy_to_clipboard(text: &str) {
     }
 }
 
-fn open_url(url: &str) {
-    if url.trim().is_empty() {
-        return;
+/// Opens `url` in the default browser. Returns false when the system refused.
+fn open_url(url: &str) -> bool {
+    let url = url.trim();
+    if url.is_empty() {
+        return false;
     }
     #[cfg(windows)]
     {
-        let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let op: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+        let target: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        (result as isize) > 32
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = Command::new("open").arg(url).spawn();
+        Command::new("open").arg(url).spawn().is_ok()
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         // xdg-open comes with xdg-utils; gio is the fallback on minimal systems.
         let opened = Command::new("xdg-open").arg(url).spawn().is_ok();
-        if !opened {
-            let _ = Command::new("gio").args(["open", url]).spawn();
+        if opened {
+            true
+        } else {
+            Command::new("gio").args(["open", url]).spawn().is_ok()
         }
     }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = url;
+        false
+    }
+}
+
+/// How many characters of the mono font at `size` fit in `max_w` pixels.
+fn mono_chars_per_line(fonts: &Fonts, size: f32, max_w: f32) -> usize {
+    let advance = fonts.measure_mono("M", size).width;
+    if advance <= 0.1 {
+        return 80;
+    }
+    ((max_w / advance).floor() as usize).max(20)
+}
+
+/// Breaks text into fixed-width rows for the report preview.
+///
+/// The preview keeps printable ASCII only: the glyph cache holds printable
+/// ASCII plus two marks (0.6.13), and a glyph outside that set would make the
+/// font atlas grow while the window is on screen.
+fn mono_rows(text: &str, chars_per_line: usize) -> Vec<String> {
+    let mut rows = Vec::new();
+    for raw in text.replace('\t', "    ").lines() {
+        if raw.is_empty() {
+            rows.push(String::new());
+            continue;
+        }
+        let chars: Vec<char> = raw
+            .chars()
+            .map(|c| if c == ' ' || c.is_ascii_graphic() { c } else { '?' })
+            .collect();
+        let mut i = 0usize;
+        while i < chars.len() {
+            let end = (i + chars_per_line).min(chars.len());
+            rows.push(chars[i..end].iter().collect());
+            i = end;
+        }
+    }
+    rows
 }
 
 fn open_folder(path: &str) {
@@ -8435,5 +9242,55 @@ mod tests {
         // search does not.
         assert!(control_fits(244.0, 276.0, 114.0, 24.0, 363.0));
         assert!(!control_fits(244.0, 276.0, 180.0, 24.0, 363.0));
+    }
+
+    #[test]
+    fn the_report_preview_only_holds_cached_glyphs() {
+        // Non-ASCII and marks outside the glyph cache become '?', so the font
+        // atlas never has to grow for the preview (0.6.13).
+        let rows = mono_rows("HDR \u{2014} caf\u{e9}\n\nnext", 10);
+        assert_eq!(rows[0], "HDR ? caf?");
+        assert_eq!(rows[1], "");
+        assert_eq!(rows[2], "next");
+        let long = "abcdefghij".repeat(3);
+        let rows = mono_rows(&long, 10);
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|r| r.chars().count() == 10));
+    }
+
+    #[test]
+    fn the_report_link_fits_beside_the_other_status_texts() {
+        // 11 px widths: shortcuts 409, totals 157, "Report a problem" 105.
+        let left_w = 409.0;
+        let right_w = 157.0;
+        let link_w = 105.0;
+        let sidebar_w = 244.0;
+        let mut seen_link_and_right = false;
+        for window_w in [1280.0f32, 900.0, 600.0, 480.0, 360.0] {
+            let w = (window_w - sidebar_w).max(1.0);
+            let room = (w - BAR_INSET * 2.0).max(0.0);
+            let show_link = link_w <= room;
+            let link_space = if show_link { link_w + 18.0 } else { 0.0 };
+            let (show_left, show_right) = statusbar_room(left_w, right_w, w - link_space);
+            if show_link {
+                assert!(w - BAR_INSET - link_w >= BAR_INSET);
+                if show_right {
+                    seen_link_and_right = true;
+                    // The totals stop 18 px before the link starts.
+                    let right_x = w - link_space - right_w - BAR_INSET;
+                    assert!(right_x >= BAR_INSET + if show_left { left_w + 24.0 } else { 0.0 });
+                    assert!(w - BAR_INSET - link_w - (right_x + right_w) >= 18.0);
+                }
+            }
+        }
+        assert!(seen_link_and_right);
+        assert_eq!(
+            statusbar_room(left_w, right_w, 1280.0 - sidebar_w - (link_w + 18.0)),
+            (true, true)
+        );
+        // A 360 px window has no room for any of the three texts.
+        let w360 = (360.0 - sidebar_w).max(1.0);
+        assert!(link_w > (w360 - BAR_INSET * 2.0).max(0.0));
+        assert_eq!(statusbar_room(left_w, right_w, w360), (false, false));
     }
 }
