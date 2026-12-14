@@ -803,6 +803,9 @@ async fn app_main() {
     loop {
         if is_quit_requested() {
             titlebar::restore_display_before_exit();
+            if let Some(report) = crate::display_guard::restore_pending() {
+                let _ = crate::report::log_event(&format!("launcher exit: {}", report.summary()));
+            }
             std::process::exit(0);
         }
 

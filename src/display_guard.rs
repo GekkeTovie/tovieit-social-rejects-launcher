@@ -25,6 +25,7 @@ pub struct Mode {
 impl Mode {
     /// True when the picture really changed. A refresh rate or bit depth of 0
     /// means Windows did not report it, so it cannot count as a change.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn differs_from(&self, other: &Mode) -> bool {
         self.width != other.width
             || self.height != other.height
@@ -64,12 +65,14 @@ pub struct HdrTarget {
 }
 
 impl HdrTarget {
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn differs_from(&self, other: &HdrTarget) -> bool {
         self.hdr_on != other.hdr_on
     }
 }
 
 /// What to do with one HDR target during a restore.
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, PartialEq, Eq)]
 enum HdrAction {
     None,
@@ -77,6 +80,7 @@ enum HdrAction {
     Restore,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn hdr_action(saved: &HdrTarget, current: &HdrTarget) -> HdrAction {
     if !saved.differs_from(current) {
         HdrAction::None
@@ -88,6 +92,7 @@ fn hdr_action(saved: &HdrTarget, current: &HdrTarget) -> HdrAction {
 }
 
 /// One attached display and its mode.
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Debug)]
 pub struct ModeEntry {
     pub device: String,
@@ -172,14 +177,14 @@ pub fn capture() -> DisplayState {
 
 /// Puts back only the HDR states and modes that differ from the snapshot.
 pub fn restore(state: &DisplayState) -> RestoreReport {
-    if state.hdr.is_empty() && state.modes.is_empty() {
-        return RestoreReport {
-            failed: 1,
-            ..Default::default()
-        };
-    }
     #[cfg(windows)]
     {
+        if state.hdr.is_empty() && state.modes.is_empty() {
+            return RestoreReport {
+                failed: 1,
+                ..Default::default()
+            };
+        }
         platform::restore(state)
     }
     #[cfg(not(windows))]
@@ -202,6 +207,28 @@ pub fn reset_colours() -> usize {
     {
         0
     }
+}
+
+/// The display state of a game that is still running, so a launcher exit can
+/// still put the desktop back.
+static PENDING: std::sync::Mutex<Option<DisplayState>> = std::sync::Mutex::new(None);
+
+pub fn remember_pending(state: &DisplayState) {
+    if let Ok(mut slot) = PENDING.lock() {
+        *slot = Some(state.clone());
+    }
+}
+
+pub fn clear_pending() {
+    if let Ok(mut slot) = PENDING.lock() {
+        *slot = None;
+    }
+}
+
+/// Restores the state of a game that was still running when the launcher closed.
+pub fn restore_pending() -> Option<RestoreReport> {
+    let state = PENDING.lock().ok().and_then(|mut slot| slot.take())?;
+    Some(restore(&state))
 }
 
 #[cfg(windows)]

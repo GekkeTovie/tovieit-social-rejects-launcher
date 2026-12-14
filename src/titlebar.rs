@@ -727,10 +727,9 @@ pub fn is_fullscreen() -> bool {
     IS_FULLSCREEN.load(Ordering::Relaxed)
 }
 
-/// F11 or Alt+Enter switches between the window and fullscreen.
+/// F11 switches between the window and fullscreen.
 pub fn handle_fullscreen_shortcut() {
-    let alt_enter = is_key_down(KeyCode::LeftAlt) && is_key_pressed(KeyCode::Enter);
-    if is_key_pressed(KeyCode::F11) || alt_enter {
+    if is_key_pressed(KeyCode::F11) {
         let _ = toggle_fullscreen();
     }
 }
