@@ -2,6 +2,21 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## 0.6.11 — 2026-12-14
+
+### Sidebar
+- The account pill fits its label again. The pill was a fixed 32 pixels wide, so "Account" ran 9 pixels past its right edge, onto the card border. The pill now measures its label, centres it with 6 pixels on both sides, and keeps the same 14 pixel inset as the card lines.
+- The two bottom cards stop above the status bar. They were anchored to the window edge, so their last 14 pixels and the version line were drawn into the status bar. The version line now sits inside the card.
+
+### Text
+- Text is rasterised at its own pixel size and drawn 1:1. The 2x supersample drew every glyph at half scale, which split each 1 pixel stem into two half-lit pixels: 11 pixel text read as grey.
+- The font atlas uses nearest sampling. With linear sampling at whole-size glyphs the bold text came out as solid black boxes.
+- The status bar line uses MUTED instead of FAINT: 8.16:1 against the bar instead of 5.50:1.
+- The status bar keeps 24 pixels on both sides, the same as the top bar, so the two bars line up on the right edge.
+
+### Version
+- `VERSION` holds `0.6.11`; `Cargo.toml` keeps the first three numbers, `0.6.11`.
+
 ## 0.6.10 — 2026-12-12
 
 ### Settings page

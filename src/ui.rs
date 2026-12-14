@@ -53,6 +53,13 @@ use std::sync::{Arc, Mutex};
 /// the title bar, so the list starts at the top of the sidebar.
 pub const NAV_LIST_TOP: f32 = 40.0;
 
+/// Height of the bottom status bar. The sidebar cards stop above it.
+pub const STATUS_BAR_H: f32 = 30.0;
+
+/// Inner margin of the status bar on both sides. It is the same 24 pixels the
+/// top bar keeps, so the two bars line up on the right edge.
+pub const BAR_INSET: f32 = 24.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavTab {
     Library,
@@ -2915,7 +2922,7 @@ impl LauncherApp {
 
         let sidebar_w = 244.0_f32;
         let topbar_h = 66.0_f32;
-        let statusbar_h = 30.0_f32;
+        let statusbar_h = STATUS_BAR_H;
 
         // 2. Main content area
         let content_x = sidebar_w;
@@ -3091,7 +3098,9 @@ impl LauncherApp {
         // Compact Minecraft Account Card above TovieIT Hub card
         let card_h = 112.0;
         let card_x = x + 14.0;
-        let card_y = y + h - card_h - 16.0;
+        // The cards sit above the status bar, not above the window edge: with
+        // the old anchor their bottom 14 pixels were drawn into the status bar.
+        let card_y = y + h - STATUS_BAR_H - card_h - 16.0;
         let card_w = w - 28.0;
 
         let acc_h = 60.0;
@@ -3134,9 +3143,22 @@ impl LauncherApp {
         };
         let status_short = truncate_text(fonts, &status_lbl, 10.5, false, card_w - 28.0);
         fonts.draw(&status_short, card_x + 14.0, acc_y + 46.0, 10.5, palette::MUTED, false);
-        // Right subtle "Auth" pill
-        draw_rounded_rect(card_x + card_w - 42.0, acc_y + 11.0, 32.0, 19.0, 6.0, palette::BG2);
-        fonts.draw(t("sidebar_auth"), card_x + card_w - 37.0, acc_y + 24.0, 9.5, palette::ACCENT3, true);
+        // Right subtle "Auth" pill. Its width follows the label, so the text is
+        // centred in it and keeps the same 14 pixel inset as the card lines; the
+        // old 32 pixel pill let the label run 9 pixels past its right edge.
+        let auth_lbl = t("sidebar_auth");
+        let auth_tw = fonts.measure(auth_lbl, 9.5, true).width;
+        let auth_w = (auth_tw + 12.0).round();
+        let auth_x = card_x + card_w - 14.0 - auth_w;
+        draw_rounded_rect(auth_x, acc_y + 11.0, auth_w, 19.0, 6.0, palette::BG2);
+        fonts.draw(
+            auth_lbl,
+            auth_x + (auth_w - auth_tw) * 0.5,
+            acc_y + 24.0,
+            9.5,
+            palette::ACCENT3,
+            true,
+        );
         if clicked && acc_hov {
             self.open_account_modal();
         }
@@ -5856,10 +5878,11 @@ impl LauncherApp {
         // nothing runs into the edge of a narrow window.
         let (show_left, show_right) = statusbar_room(left_w, rw, w);
         if show_left {
-            fonts.draw(left, x + 22.0, y + 19.0, 11.0, palette::FAINT, false);
+            // MUTED, not FAINT: FAINT on the bar was 5.50:1, this is 8.16:1.
+            fonts.draw(left, x + BAR_INSET, y + 19.0, 11.0, palette::MUTED, false);
         }
         if show_right {
-            fonts.draw(&right, x + w - rw - 22.0, y + 19.0, 11.0, palette::MUTED, false);
+            fonts.draw(&right, x + w - rw - BAR_INSET, y + 19.0, 11.0, palette::MUTED, false);
         }
     }
 
@@ -8198,11 +8221,11 @@ fn read_clipboard_text() -> Option<String> {
 
 /// Which of the two status bar texts fit in `w` pixels.
 ///
-/// The texts are drawn 22 pixels from each side and need 24 pixels between them.
-/// A text that does not fit is left out, so it never runs into the window edge
-/// or over the other text.
+/// The texts are drawn `BAR_INSET` pixels from each side and need 24 pixels
+/// between them. A text that does not fit is left out, so it never runs into the
+/// window edge or over the other text.
 fn statusbar_room(left_w: f32, right_w: f32, w: f32) -> (bool, bool) {
-    let room = (w - 44.0).max(0.0);
+    let room = (w - BAR_INSET * 2.0).max(0.0);
     if left_w + right_w + 24.0 <= room {
         (true, true)
     } else if right_w <= room {
@@ -8355,29 +8378,29 @@ mod tests {
 
     #[test]
     fn the_status_bar_keeps_its_text_inside_the_window() {
-        // Measured once on a real window at 11 px: the shortcuts line and the
-        // totals line.
-        let left_w = 381.0;
-        let right_w = 151.0;
+        // Measured on the 1280x760 screenshot: the shortcuts line runs 409
+        // pixels, the totals line 157.
+        let left_w = 409.0;
+        let right_w = 157.0;
         let sidebar_w = 244.0;
         for window_w in [1280.0f32, 900.0, 600.0, 480.0, 360.0] {
             let w = (window_w - sidebar_w).max(1.0);
             let (show_left, show_right) = statusbar_room(left_w, right_w, w);
             if show_left {
                 assert!(
-                    22.0 + left_w <= w - 22.0,
+                    BAR_INSET + left_w <= w - BAR_INSET,
                     "the left text runs into the edge of a {window_w} px wide window"
                 );
             }
             if show_right {
                 assert!(
-                    w - 22.0 - right_w >= 22.0,
+                    w - BAR_INSET - right_w >= BAR_INSET,
                     "the right text runs into the edge of a {window_w} px wide window"
                 );
             }
             if show_left && show_right {
                 assert!(
-                    22.0 + left_w + 24.0 <= w - 22.0 - right_w,
+                    BAR_INSET + left_w + 24.0 <= w - BAR_INSET - right_w,
                     "the two texts overlap in a {window_w} px wide window"
                 );
             }

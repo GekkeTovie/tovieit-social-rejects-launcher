@@ -206,7 +206,7 @@ fn load_system_font(paths: &[&str]) -> Option<Font> {
     for path in paths {
         if let Ok(bytes) = std::fs::read(path) {
             if let Ok(mut font) = load_ttf_font_from_bytes(&bytes) {
-                font.set_filter(FilterMode::Linear);
+                font.set_filter(FilterMode::Nearest);
                 return Some(font);
             }
         }
@@ -214,35 +214,18 @@ fn load_system_font(paths: &[&str]) -> Option<Font> {
     None
 }
 
-/// Supersampled crisp text rendering (2x rasterization at 0.5x scale) to avoid blurry glyphs in macroquad.
+/// Text is rasterised at its own pixel size and drawn 1:1. The earlier 2x
+/// supersample drew every glyph at half scale, which turned each 1 pixel stem
+/// into two half-lit pixels: 11 pixel text ended up mostly grey.
 fn draw_crisp_text(text: &str, x: f32, y: f32, size: f32, color: Color, font: Option<&Font>) {
-    // The built-in macroquad font is a small bitmap atlas: supersampling it
-    // smears the glyphs, so it is drawn at its own size.
-    if font.is_none() {
-        draw_text_ex(
-            text,
-            x.round(),
-            y.round(),
-            TextParams {
-                font: None,
-                font_size: size.round() as u16,
-                font_scale: 1.0,
-                color,
-                ..Default::default()
-            },
-        );
-        return;
-    }
-    let supersample = 2.0_f32;
-    let font_size = (size * supersample).round().clamp(12.0, 128.0) as u16;
     draw_text_ex(
         text,
         x.round(),
         y.round(),
         TextParams {
             font,
-            font_size,
-            font_scale: 1.0 / supersample,
+            font_size: size.round().clamp(1.0, 255.0) as u16,
+            font_scale: 1.0,
             color,
             ..Default::default()
         },
@@ -250,12 +233,7 @@ fn draw_crisp_text(text: &str, x: f32, y: f32, size: f32, color: Color, font: Op
 }
 
 fn measure_crisp_text(text: &str, size: f32, font: Option<&Font>) -> TextDimensions {
-    if font.is_none() {
-        return measure_text(text, None, size.round() as u16, 1.0);
-    }
-    let supersample = 2.0_f32;
-    let font_size = (size * supersample).round().clamp(12.0, 128.0) as u16;
-    measure_text(text, font, font_size, 1.0 / supersample)
+    measure_text(text, font, size.round().clamp(1.0, 255.0) as u16, 1.0)
 }
 
 pub fn with_alpha(c: Color, a: f32) -> Color {
