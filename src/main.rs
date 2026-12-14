@@ -803,13 +803,15 @@ async fn app_main() {
     loop {
         if is_quit_requested() {
             titlebar::restore_display_before_exit();
-            if let Some(report) = crate::display_guard::restore_pending() {
-                let _ = crate::report::log_event(&format!("launcher exit: {}", report.summary()));
+            if !app.runner.is_running() {
+                if let Some(report) = crate::display_guard::restore_pending() {
+                    let _ = crate::report::log_event(&format!("launcher exit: {}", report.summary()));
+                }
             }
             std::process::exit(0);
         }
 
-        // F11 and Alt+Enter switch fullscreen; the display state is guarded.
+        // F11 switches fullscreen; the display state is guarded.
         titlebar::handle_fullscreen_shortcut();
 
         // Did the window move or change size since the last frame?

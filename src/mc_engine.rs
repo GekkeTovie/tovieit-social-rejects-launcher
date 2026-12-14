@@ -274,7 +274,6 @@ impl GameRunner {
         // leave it that way. Record the state before Java starts, so the monitor
         // thread can put it back when the game exits.
         let display_state = crate::display_guard::capture();
-        crate::display_guard::remember_pending(&display_state);
 
         for sub in ["java", "jna", "lwjgl", "netty"] {
             let _ = fs::create_dir_all(spec.natives_dir.join(sub));
@@ -304,6 +303,7 @@ impl GameRunner {
                 e
             )
         })?;
+        crate::display_guard::remember_pending(&display_state);
 
         let pid = child.id();
         let stdout = child.stdout.take();

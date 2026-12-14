@@ -244,17 +244,29 @@ fn redact_tokens(raw: &str) -> String {
     for needle in [
         "--accessToken ",
         "accessToken=",
+        "accessToken:",
         "accessToken\": \"",
         "refreshToken=",
+        "refreshToken:",
         "refreshToken\": \"",
         "token=",
+        "token:",
         "session=",
+        "session:",
         "Bearer ",
         "X-Dev-Code:",
     ] {
+        let needle_lower = needle.to_ascii_lowercase();
         let mut from = 0usize;
-        while let Some(pos) = out[from..].find(needle) {
-            let start = from + pos + needle.len();
+        loop {
+            let lower = out.to_ascii_lowercase();
+            let Some(pos) = lower[from..].find(&needle_lower) else {
+                break;
+            };
+            let mut start = from + pos + needle.len();
+            while start < out.len() && out.as_bytes()[start].is_ascii_whitespace() {
+                start += 1;
+            }
             let end = out[start..]
                 .find(|c: char| c.is_whitespace() || c == '"' || c == ',' || c == '}' || c == '&')
                 .map(|o| start + o)
@@ -1176,10 +1188,11 @@ mod tests {
         let data = sample_data();
         let rep = prepare_with_names(
             &data,
-            "login failed token=abc123secret and Bearer xyz789",
+            "login failed Token: abc123secret and bearer xyz789",
             false,
             &[],
         );
+        assert!(!rep.title.contains("abc123secret"));
         assert!(!rep.body.contains("abc123secret"));
         assert!(!rep.body.contains("xyz789"));
         assert!(!rep.url.contains("abc123secret"));
