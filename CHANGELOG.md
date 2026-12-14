@@ -6,7 +6,7 @@ All notable changes to TovieIT | Social Rejects Launcher.
 
 ### Text
 - Bold text no longer turns into black blocks. macroquad rebuilds a font texture when its glyph atlas runs out of room, and the rebuilt texture could stay without data, so from the first frames on every bold glyph sampled black: measured 7 of 10 runs on 0.6.12 without the fix, 0 of 10 with it.
-- Every glyph size the UI draws (10 to 21, 24 and 27) is now cached before the first frame, so the atlas no longer grows while the window is on screen. That adds 20 ms to startup.
+- Every glyph size the UI draws (10 to 21, 24 and 27) is now cached before the first frame, so the atlas no longer grows for the launcher's own text while the window is on screen. That adds 20 ms to startup.
 
 ### Version
 - `VERSION` holds `0.6.13`; `Cargo.toml` keeps the first three numbers, `0.6.13`.
@@ -27,7 +27,7 @@ All notable changes to TovieIT | Social Rejects Launcher.
 
 ### Text
 - Text is rasterised at its own pixel size and drawn 1:1. The 2x supersample drew every glyph at half scale, which split each 1 pixel stem into two half-lit pixels: 11 pixel text read as grey.
-- The font atlas uses nearest sampling. With linear sampling at whole-size glyphs the bold text came out as solid black boxes.
+- The font atlas uses nearest sampling for crisp glyphs. The bold text still came out as solid black boxes in some runs; see 0.6.13 for the real cause.
 - The status bar line uses MUTED instead of FAINT: 8.16:1 against the bar instead of 5.50:1.
 - The status bar keeps 24 pixels on both sides, the same as the top bar, so the two bars line up on the right edge.
 

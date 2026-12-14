@@ -118,7 +118,8 @@ impl Fonts {
     /// keeps the old texture bound after deleting it: if the rebuilt texture
     /// gets the old name back, its upload goes to a deleted texture and every
     /// bold glyph samples black for the rest of the run. Caching all used sizes
-    /// up front keeps the atlas from growing while the window is on screen.
+    /// up front keeps the atlas from growing for the launcher's own text while
+    /// the window is on screen.
     fn warm_glyph_cache(&self) {
         // Printable ASCII plus the two marks the bundled texts use.
         let mut chars: Vec<char> = (0x20u8..=0x7e).map(char::from).collect();
