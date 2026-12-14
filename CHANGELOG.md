@@ -2,6 +2,17 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## 0.6.16 - 2026-12-14
+
+### Fullscreen and colour
+- After any Minecraft exit, when the HDR state and display mode are unchanged, the launcher asks Windows to reload the display mode once. This clears a gamma or colour table the game left behind, also when the saved game profile is windowed and the game went fullscreen with its own key.
+- Leaving the launcher's own fullscreen (F11) does the same when no HDR or mode change was found.
+- Removed an unused pending-display snapshot that could not restore after the launcher closed while the game was running.
+- The report form now redacts tokens typed into the problem text (case-insensitive, `token:`, `accessToken:`, `Bearer` and similar). This was in 0.6.15 but missing from its changelog.
+
+### Version
+- `VERSION` holds `0.6.16`; `Cargo.toml` keeps the first three numbers, `0.6.16`.
+
 ## 0.6.15 - 2026-12-14
 
 ### Fullscreen and colour

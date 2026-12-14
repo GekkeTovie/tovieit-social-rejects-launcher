@@ -303,7 +303,6 @@ impl GameRunner {
                 e
             )
         })?;
-        crate::display_guard::remember_pending(&display_state);
 
         let pid = child.id();
         let stdout = child.stdout.take();
@@ -388,13 +387,11 @@ impl GameRunner {
 
         let state_arc = Arc::clone(&self.state);
         let child_arc = Arc::clone(&self.child_handle);
-        let fullscreen = profile.fullscreen;
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_millis(250));
             let exit_status = {
                 let Ok(mut guard) = child_arc.lock() else {
                     let restore = crate::display_guard::restore(&display_state);
-                    crate::display_guard::clear_pending();
                     append_state_log(
                         &state_arc,
                         &format!("[TovieIT | SR] {}", restore.summary()),
@@ -439,7 +436,7 @@ impl GameRunner {
                     }
                 }
                 let mut restore = crate::display_guard::restore(&display_state);
-                if fullscreen && !restore.changed() {
+                if !restore.changed() {
                     let reset = crate::display_guard::reset_colours();
                     if reset > 0 {
                         restore.colours_reset = reset;
@@ -449,7 +446,6 @@ impl GameRunner {
                     &state_arc,
                     &format!("[TovieIT | SR] {}", restore.summary()),
                 );
-                crate::display_guard::clear_pending();
                 let _ = crate::report::log_event(&format!("game exit: {}", restore.summary()));
                 break;
             }

@@ -770,7 +770,13 @@ pub fn toggle_fullscreen() -> Option<RestoreReport> {
         .ok()
         .and_then(|mut slot| slot.take());
     let state = state?;
-    let report = display_guard::restore(&state);
+    let mut report = display_guard::restore(&state);
+    if !report.changed() {
+        let reset = display_guard::reset_colours();
+        if reset > 0 {
+            report.colours_reset = reset;
+        }
+    }
     let _ = crate::report::log_event(&format!("fullscreen exit: {}", report.summary()));
     Some(report)
 }
