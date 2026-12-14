@@ -238,23 +238,35 @@ fn line_is_cut(raw: &str) -> bool {
     raw.replace('\t', "    ").chars().count() > MAX_LOG_LINE_CHARS
 }
 
-/// Removes credentials and very long content from one log line.
-pub fn sanitize_line(raw: &str) -> String {
+/// Removes credentials from one line of text.
+fn redact_tokens(raw: &str) -> String {
     let mut out = raw.replace('\t', "    ");
     for needle in [
         "--accessToken ",
         "accessToken=",
+        "accessToken:",
         "accessToken\": \"",
         "refreshToken=",
+        "refreshToken:",
         "refreshToken\": \"",
         "token=",
+        "token:",
         "session=",
+        "session:",
         "Bearer ",
         "X-Dev-Code:",
     ] {
+        let needle_lower = needle.to_ascii_lowercase();
         let mut from = 0usize;
-        while let Some(pos) = out[from..].find(needle) {
-            let start = from + pos + needle.len();
+        loop {
+            let lower = out.to_ascii_lowercase();
+            let Some(pos) = lower[from..].find(&needle_lower) else {
+                break;
+            };
+            let mut start = from + pos + needle.len();
+            while start < out.len() && out.as_bytes()[start].is_ascii_whitespace() {
+                start += 1;
+            }
             let end = out[start..]
                 .find(|c: char| c.is_whitespace() || c == '"' || c == ',' || c == '}' || c == '&')
                 .map(|o| start + o)
@@ -267,6 +279,12 @@ pub fn sanitize_line(raw: &str) -> String {
             }
         }
     }
+    out
+}
+
+/// Removes credentials and very long content from one log line.
+pub fn sanitize_line(raw: &str) -> String {
+    let out = redact_tokens(raw);
     let chars: Vec<char> = out.chars().collect();
     if chars.len() > MAX_LOG_LINE_CHARS {
         let mut cut: String = chars[..MAX_LOG_LINE_CHARS].iter().collect();
@@ -452,7 +470,7 @@ pub fn prepare_with_names(
     include_logs: bool,
     names: &[String],
 ) -> PreparedReport {
-    let problem = redact_with(&clean_problem(problem_raw), names);
+    let problem = redact_with(&redact_tokens(&clean_problem(problem_raw)), names);
     let title = redact_with(&build_title(&data.version, &problem), names);
     let log_lines: Vec<String> = if include_logs {
         clean_log_lines(data, names)
@@ -1163,6 +1181,22 @@ mod tests {
             hdr_now: "on (1 of 2 displays)".into(),
             log: vec!["launcher started".into(), "pack sync ok".into()],
         }
+    }
+
+    #[test]
+    fn a_token_in_the_problem_text_is_redacted() {
+        let data = sample_data();
+        let rep = prepare_with_names(
+            &data,
+            "login failed Token: abc123secret and bearer xyz789",
+            false,
+            &[],
+        );
+        assert!(!rep.title.contains("abc123secret"));
+        assert!(!rep.body.contains("abc123secret"));
+        assert!(!rep.body.contains("xyz789"));
+        assert!(!rep.url.contains("abc123secret"));
+        assert!(rep.body.contains("[REDACTED]"));
     }
 
     #[test]
