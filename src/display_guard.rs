@@ -209,27 +209,6 @@ pub fn reset_colours() -> usize {
     }
 }
 
-/// The display state of a game that is still running, so a launcher exit can
-/// still put the desktop back.
-static PENDING: std::sync::Mutex<Option<DisplayState>> = std::sync::Mutex::new(None);
-
-pub fn remember_pending(state: &DisplayState) {
-    if let Ok(mut slot) = PENDING.lock() {
-        *slot = Some(state.clone());
-    }
-}
-
-pub fn clear_pending() {
-    if let Ok(mut slot) = PENDING.lock() {
-        *slot = None;
-    }
-}
-
-/// Restores the state of a game that was still running when the launcher closed.
-pub fn restore_pending() -> Option<RestoreReport> {
-    let state = PENDING.lock().ok().and_then(|mut slot| slot.take())?;
-    Some(restore(&state))
-}
 
 #[cfg(windows)]
 mod platform {
