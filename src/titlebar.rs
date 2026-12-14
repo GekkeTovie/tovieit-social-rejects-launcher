@@ -721,7 +721,7 @@ static IS_FULLSCREEN: AtomicBool = AtomicBool::new(false);
 /// The display state from before fullscreen started, while it is on.
 static FULLSCREEN_DISPLAY_STATE: Mutex<Option<DisplayState>> = Mutex::new(None);
 /// Client size and window position from before fullscreen started.
-static FULLSCREEN_WINDOW: Mutex<Option<(u32, u32, i32, i32)>> = Mutex::new(None);
+static FULLSCREEN_WINDOW: Mutex<Option<(u32, u32, Option<(i32, i32)>)>> = Mutex::new(None);
 
 pub fn is_fullscreen() -> bool {
     IS_FULLSCREEN.load(Ordering::Relaxed)
@@ -746,11 +746,9 @@ pub fn toggle_fullscreen() -> Option<RestoreReport> {
             *slot = Some(display_guard::capture());
         }
         let size = (screen_width() as u32, screen_height() as u32);
-        let position = window_box()
-            .map(|(x, y, _, _)| (x, y))
-            .unwrap_or((0, 0));
+        let position = window_box().map(|(x, y, _, _)| (x, y));
         if let Ok(mut slot) = FULLSCREEN_WINDOW.lock() {
-            *slot = Some((size.0, size.1, position.0, position.1));
+            *slot = Some((size.0, size.1, position));
         }
     }
     macroquad::miniquad::window::set_fullscreen(on);
@@ -761,9 +759,11 @@ pub fn toggle_fullscreen() -> Option<RestoreReport> {
     // Miniquad leaves the window at the monitor size after fullscreen. Put the
     // window back where it was, so leaving fullscreen really returns the window.
     if let Ok(mut slot) = FULLSCREEN_WINDOW.lock() {
-        if let Some((w, h, x, y)) = slot.take() {
+        if let Some((w, h, position)) = slot.take() {
             macroquad::miniquad::window::set_window_size(w, h);
-            macroquad::miniquad::window::set_window_position(x.max(0) as u32, y.max(0) as u32);
+            if let Some((x, y)) = position {
+                place_window(x, y);
+            }
         }
     }
     let state = FULLSCREEN_DISPLAY_STATE
@@ -774,6 +774,40 @@ pub fn toggle_fullscreen() -> Option<RestoreReport> {
     let report = display_guard::restore(&state);
     let _ = crate::report::log_event(&format!("fullscreen exit: {}", report.summary()));
     Some(report)
+}
+
+/// Puts the window back at a signed screen position.
+///
+/// Miniquad's `set_window_position` takes unsigned numbers, so a monitor left of
+/// the primary (negative x) cannot use it. On Windows the window is moved with
+/// `SetWindowPos`, which keeps the sign.
+#[cfg(windows)]
+fn place_window(x: i32, y: i32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+    let handle = hwnd();
+    if handle.is_null() {
+        return;
+    }
+    unsafe {
+        SetWindowPos(
+            handle,
+            std::ptr::null_mut(),
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn place_window(x: i32, y: i32) {
+    if x >= 0 && y >= 0 {
+        macroquad::miniquad::window::set_window_position(x as u32, y as u32);
+    }
 }
 
 /// Puts the display state back when the window closes while fullscreen.

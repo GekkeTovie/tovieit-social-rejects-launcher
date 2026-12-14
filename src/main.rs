@@ -902,6 +902,7 @@ async fn app_main() {
                             format!("{}\n", line),
                         );
                     }
+                    titlebar::restore_display_before_exit();
                     std::process::exit(0);
                 }
                 _ => {}

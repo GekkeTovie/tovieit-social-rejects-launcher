@@ -69,6 +69,24 @@ impl HdrTarget {
     }
 }
 
+/// What to do with one HDR target during a restore.
+#[derive(Debug, PartialEq, Eq)]
+enum HdrAction {
+    None,
+    SkipUnsupported,
+    Restore,
+}
+
+fn hdr_action(saved: &HdrTarget, current: &HdrTarget) -> HdrAction {
+    if !saved.differs_from(current) {
+        HdrAction::None
+    } else if !current.supported {
+        HdrAction::SkipUnsupported
+    } else {
+        HdrAction::Restore
+    }
+}
+
 /// One attached display and its mode.
 #[derive(Clone, Debug)]
 pub struct ModeEntry {
@@ -89,13 +107,14 @@ pub struct RestoreReport {
     pub displays_checked: usize,
     pub hdr_restored: usize,
     pub modes_restored: usize,
+    pub colours_reset: usize,
     pub skipped_unsupported: usize,
     pub failed: usize,
 }
 
 impl RestoreReport {
     pub fn changed(&self) -> bool {
-        self.hdr_restored > 0 || self.modes_restored > 0
+        self.hdr_restored > 0 || self.modes_restored > 0 || self.colours_reset > 0
     }
 
     /// One line for the log. It never names a user or a path.
@@ -108,6 +127,12 @@ impl RestoreReport {
             if self.modes_restored > 0 {
                 parts.push(format!("{} display mode(s)", self.modes_restored));
             }
+            if self.colours_reset > 0 {
+                parts.push(format!(
+                    "{} display colour table(s) reloaded",
+                    self.colours_reset
+                ));
+            }
             let mut line = format!("Display settings restored: {}.", parts.join(" and "));
             if self.failed > 0 {
                 line.push_str(&format!(" {} call(s) failed.", self.failed));
@@ -116,12 +141,18 @@ impl RestoreReport {
         }
         if self.failed > 0 {
             return format!(
-                "Display settings could not be read back ({} check(s) failed).",
+                "Display settings could not be fully restored ({} check(s) failed).",
                 self.failed
             );
         }
+        if self.skipped_unsupported > 0 {
+            return format!(
+                "Display settings were unchanged ({} display setting(s) checked; {} left alone because HDR is not supported).",
+                self.displays_checked, self.skipped_unsupported
+            );
+        }
         format!(
-            "Display settings were unchanged ({} display(s) checked).",
+            "Display settings were unchanged ({} display setting(s) checked).",
             self.displays_checked
         )
     }
@@ -141,6 +172,12 @@ pub fn capture() -> DisplayState {
 
 /// Puts back only the HDR states and modes that differ from the snapshot.
 pub fn restore(state: &DisplayState) -> RestoreReport {
+    if state.hdr.is_empty() && state.modes.is_empty() {
+        return RestoreReport {
+            failed: 1,
+            ..Default::default()
+        };
+    }
     #[cfg(windows)]
     {
         platform::restore(state)
@@ -152,9 +189,25 @@ pub fn restore(state: &DisplayState) -> RestoreReport {
     }
 }
 
+/// Asks Windows to reload the current display mode once, which clears a gamma or
+/// colour table a fullscreen game left behind. Returns the number of displays
+/// that accepted the reset. This is the only recovery for a gamma table Windows
+/// does not let the launcher read.
+pub fn reset_colours() -> usize {
+    #[cfg(windows)]
+    {
+        platform::reset_colours()
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
 #[cfg(windows)]
 mod platform {
-    use super::{DisplayState, HdrTarget, Mode, ModeEntry, RestoreReport};
+    use super::{DisplayState, HdrAction, HdrTarget, Mode, ModeEntry, RestoreReport, hdr_action};
+    use std::sync::OnceLock;
     use windows_sys::Win32::Devices::Display::*;
     use windows_sys::Win32::Foundation::*;
     use windows_sys::Win32::Graphics::Gdi::*;
@@ -198,6 +251,41 @@ mod platform {
         out
     }
 
+    /// Windows build number, cached. 24H2 is 26100 and later.
+    fn windows_build() -> u32 {
+        static BUILD: OnceLock<u32> = OnceLock::new();
+        *BUILD.get_or_init(|| unsafe {
+            use windows_sys::Win32::System::Registry::*;
+            let mut key: HKEY = std::ptr::null_mut();
+            let path = wide(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+            if RegOpenKeyExW(HKEY_LOCAL_MACHINE, path.as_ptr(), 0, KEY_READ, &mut key)
+                != ERROR_SUCCESS
+            {
+                return 0;
+            }
+            let name = wide("CurrentBuildNumber");
+            let mut buf = [0u16; 32];
+            let mut size = (buf.len() * 2) as u32;
+            let status = RegQueryValueExW(
+                key,
+                name.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                buf.as_mut_ptr() as *mut u8,
+                &mut size,
+            );
+            RegCloseKey(key);
+            if status != ERROR_SUCCESS {
+                return 0;
+            }
+            let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            String::from_utf16_lossy(&buf[..len])
+                .trim()
+                .parse()
+                .unwrap_or(0)
+        })
+    }
+
     /// One active display target, or `None` when Windows cannot describe it.
     unsafe fn hdr_target(path: &DISPLAYCONFIG_PATH_INFO) -> HdrTarget {
         let mut info: GetAdvancedColorInfo2 = std::mem::zeroed();
@@ -213,6 +301,19 @@ mod platform {
                 hdr_on: info.active_color_mode == ADVANCED_COLOR_MODE_HDR,
                 // Bit 4 is `highDynamicRangeSupported`.
                 supported: info.value & (1 << 4) != 0,
+                modern: true,
+            };
+        }
+
+        // On 24H2 and later the old setter changes wide colour, not HDR. If the
+        // new query failed there, leave the target alone instead of guessing.
+        if windows_build() >= 26100 {
+            return HdrTarget {
+                adapter_low: path.targetInfo.adapterId.LowPart,
+                adapter_high: path.targetInfo.adapterId.HighPart,
+                target_id: path.targetInfo.id,
+                hdr_on: false,
+                supported: false,
                 modern: true,
             };
         }
@@ -369,6 +470,43 @@ mod platform {
         ) == 0
     }
 
+    /// Reloads the current mode on every attached display. Windows rebuilds the
+    /// colour pipeline from the display profile, which clears a stuck gamma table.
+    pub fn reset_colours() -> usize {
+        let entries = unsafe { mode_entries() };
+        let mut count = 0;
+        for entry in &entries {
+            if unsafe { reset_mode(entry) } {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    unsafe fn reset_mode(entry: &ModeEntry) -> bool {
+        let device = wide(&entry.device);
+        let mut packet: DEVMODEW = std::mem::zeroed();
+        packet.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+        packet.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+        packet.dmPelsWidth = entry.mode.width;
+        packet.dmPelsHeight = entry.mode.height;
+        if entry.mode.refresh_hz != 0 {
+            packet.dmFields |= DM_DISPLAYFREQUENCY;
+            packet.dmDisplayFrequency = entry.mode.refresh_hz;
+        }
+        if entry.mode.bits != 0 {
+            packet.dmFields |= DM_BITSPERPEL;
+            packet.dmBitsPerPel = entry.mode.bits;
+        }
+        ChangeDisplaySettingsExW(
+            device.as_ptr(),
+            &packet,
+            std::ptr::null_mut(),
+            CDS_RESET,
+            std::ptr::null(),
+        ) == 0
+    }
+
     pub fn restore(state: &DisplayState) -> RestoreReport {
         let mut report = RestoreReport::default();
         unsafe {
@@ -382,17 +520,16 @@ mod platform {
                     continue;
                 };
                 report.displays_checked += 1;
-                if !saved.differs_from(current) {
-                    continue;
-                }
-                if !current.supported {
-                    report.skipped_unsupported += 1;
-                    continue;
-                }
-                if set_hdr(current, saved.hdr_on) {
-                    report.hdr_restored += 1;
-                } else {
-                    report.failed += 1;
+                match hdr_action(saved, current) {
+                    HdrAction::None => {}
+                    HdrAction::SkipUnsupported => report.skipped_unsupported += 1,
+                    HdrAction::Restore => {
+                        if set_hdr(current, saved.hdr_on) {
+                            report.hdr_restored += 1;
+                        } else {
+                            report.failed += 1;
+                        }
+                    }
                 }
             }
 
@@ -476,6 +613,7 @@ mod tests {
             displays_checked: 3,
             hdr_restored: 1,
             modes_restored: 1,
+            colours_reset: 0,
             skipped_unsupported: 0,
             failed: 0,
         };
@@ -495,21 +633,51 @@ mod tests {
         assert!(!report.changed());
         assert_eq!(
             report.summary(),
-            "Display settings were unchanged (3 display(s) checked)."
+            "Display settings were unchanged (3 display setting(s) checked)."
         );
     }
 
     #[test]
-    fn a_restore_skips_a_target_that_lost_hdr_support() {
+    fn a_changed_hdr_state_on_an_unsupported_target_is_skipped() {
+        assert_eq!(
+            hdr_action(&hdr(7, true, true, true), &hdr(7, false, false, true)),
+            HdrAction::SkipUnsupported
+        );
+        assert_eq!(
+            hdr_action(&hdr(7, true, true, true), &hdr(7, false, true, true)),
+            HdrAction::Restore
+        );
+        assert_eq!(
+            hdr_action(&hdr(7, false, true, true), &hdr(7, false, true, true)),
+            HdrAction::None
+        );
+    }
+
+    #[test]
+    fn a_reloaded_colour_table_is_reported() {
         let report = RestoreReport {
-            displays_checked: 1,
-            skipped_unsupported: 1,
+            displays_checked: 3,
+            colours_reset: 3,
             ..Default::default()
         };
-        assert!(!report.changed());
+        assert!(report.changed());
         assert_eq!(
             report.summary(),
-            "Display settings were unchanged (1 display(s) checked)."
+            "Display settings restored: 3 display colour table(s) reloaded."
+        );
+    }
+
+    #[test]
+    fn a_failed_restore_is_reported() {
+        let report = RestoreReport {
+            displays_checked: 1,
+            hdr_restored: 1,
+            failed: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            report.summary(),
+            "Display settings restored: 1 HDR state(s). 1 call(s) failed."
         );
     }
 }

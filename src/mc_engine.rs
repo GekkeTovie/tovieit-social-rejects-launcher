@@ -309,7 +309,13 @@ impl GameRunner {
         let stderr = child.stderr.take();
 
         {
-            let mut st = self.state.lock().map_err(|_| "Lock error".to_string())?;
+            let mut st = match self.state.lock() {
+                Ok(guard) => guard,
+                Err(_) => {
+                    let _ = child.kill();
+                    return Err("Lock error".to_string());
+                }
+            };
             let mut logs = VecDeque::with_capacity(300);
             logs.push_back(format!(
                 "[TovieIT | SR] Launching {} ({} / {}) directly — no PrismLauncher!",
@@ -381,10 +387,16 @@ impl GameRunner {
 
         let state_arc = Arc::clone(&self.state);
         let child_arc = Arc::clone(&self.child_handle);
+        let fullscreen = profile.fullscreen;
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_millis(250));
             let exit_status = {
                 let Ok(mut guard) = child_arc.lock() else {
+                    let restore = crate::display_guard::restore(&display_state);
+                    append_state_log(
+                        &state_arc,
+                        &format!("[TovieIT | SR] {}", restore.summary()),
+                    );
                     break;
                 };
                 match guard.as_mut() {
@@ -424,7 +436,13 @@ impl GameRunner {
                         }
                     }
                 }
-                let restore = crate::display_guard::restore(&display_state);
+                let mut restore = crate::display_guard::restore(&display_state);
+                if fullscreen && !restore.changed() {
+                    let reset = crate::display_guard::reset_colours();
+                    if reset > 0 {
+                        restore.colours_reset = reset;
+                    }
+                }
                 append_state_log(
                     &state_arc,
                     &format!("[TovieIT | SR] {}", restore.summary()),
