@@ -3526,6 +3526,11 @@ impl LauncherApp {
 
         let mut hit: Option<usize> = None;
         let mid_y = y + h * 0.5;
+        // Title, line and View label share one baseline, 4 pixels below the
+        // middle, as the label already had. Measured on the 1280x760 screenshot:
+        // the dot and the chip centre on row 176.5, the 9 pixel caps fill
+        // 172..180, so the text block centres on the same row.
+        let text_y = (mid_y + 4.0).round();
         let mut base = -offset;
         while base < w {
             let mut bx = base;
@@ -3557,9 +3562,9 @@ impl LauncherApp {
                     }
                     draw_rounded_rect(cx, mid_y - 3.0, 6.0, 6.0, 3.0, block.accent);
                     cx += 12.0;
-                    fonts.draw(&block.title, cx, mid_y - 1.0, title_size, palette::TXT, true);
+                    fonts.draw(&block.title, cx, text_y, title_size, palette::TXT, true);
                     cx += block.title_w + 10.0;
-                    fonts.draw(&block.text, cx, mid_y + 1.0, text_size, palette::MUTED, false);
+                    fonts.draw(&block.text, cx, text_y, text_size, palette::MUTED, false);
                     cx += block.text_w + 12.0;
 
                     let chip_w = block.label_w + 22.0;
@@ -3586,7 +3591,7 @@ impl LauncherApp {
                     fonts.draw(
                         view_label,
                         cx + 11.0,
-                        mid_y + 4.0,
+                        text_y,
                         11.5,
                         palette::TXT,
                         true,

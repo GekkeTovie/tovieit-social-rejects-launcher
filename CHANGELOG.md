@@ -2,6 +2,14 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## 0.6.12 — 2026-12-14
+
+### Library news strip
+- The banner title and its line sit on the same line as the status dot and the View button again. The title stood 5.5 pixels too high and the line 3.5 pixels, because their baselines were pinned 1 pixel above and below the middle of the strip. All three now use the same whole-pixel baseline as the View label: the caps fill rows 172..180 and centre on the dot and the chip, which both sit on row 176.5.
+
+### Version
+- `VERSION` holds `0.6.12`; `Cargo.toml` keeps the first three numbers, `0.6.12`.
+
 ## 0.6.11 — 2026-12-14
 
 ### Sidebar
