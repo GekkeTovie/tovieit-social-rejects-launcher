@@ -2,6 +2,16 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## 0.6.17 - 2026-12-15
+
+### Safe StillBell downloads and pack recovery
+- StillBell dev codes and other private request headers go only to the trusted first-party HTTPS origin, with an exact scheme, host and port match. External downloads, including the official Punchy and Punchy Moves files, start without private headers. The launcher checks every redirect, and once a download leaves the trusted origin the private headers stay off for the rest of the redirect chain, also when it returns. StillBell manifest and service requests reject redirects to another origin.
+- Every pack file is checked for expected size and SHA-256 before it replaces an installed file. A failed or interrupted StillBell update records the target version before the first managed change. Play stays locked while that record exists, and a lower manifest cannot replace the interrupted target. A retry downloads only the remaining changed files, verifies the pack against the manifest, commits the pack state atomically and clears the lock.
+- Saved access, settings, worlds and files outside the managed pack folders stay in place. A lower StillBell manifest is no longer selected as an update or repair.
+
+### Version
+- `VERSION` holds `0.6.17`; `Cargo.toml` keeps the first three numbers, `0.6.17`.
+
 ## 0.6.16 - 2026-12-14
 
 ### Fullscreen and colour

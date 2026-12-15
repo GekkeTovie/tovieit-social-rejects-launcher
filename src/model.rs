@@ -113,6 +113,16 @@ impl LibraryEntry {
         if !self.installed {
             return false;
         }
+        if self.is_stillbell()
+            && self.pack_manifest_url.is_some()
+            && !self.latest_version.is_empty()
+        {
+            return match crate::updater::compare_versions(&self.latest_version, &self.version) {
+                std::cmp::Ordering::Greater => true,
+                std::cmp::Ordering::Equal => self.needs_repair,
+                std::cmp::Ordering::Less => false,
+            };
+        }
         self.needs_repair
             || (!self.latest_version.is_empty() && self.version != self.latest_version)
     }

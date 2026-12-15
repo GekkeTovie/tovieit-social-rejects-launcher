@@ -26,7 +26,7 @@ use crate::pack_updater::{
     check_needs_pack_update, collect_sanitized_log_tail, detect_tonebox_install,
     ensure_minecraft_server_entry, spawn_pack_install_or_update, spawn_pack_manifest_check,
     spawn_submit_stillbell_feedback, spawn_tonebox_check, spawn_tonebox_installer_job,
-    spawn_verify_stillbell_code, DevCodeVerifyResult, FeedbackRequest, FeedbackSubmitResult,
+    spawn_verify_stillbell_code, stillbell_pack_sync_pending, DevCodeVerifyResult, FeedbackRequest, FeedbackSubmitResult,
     PackCheckResult, PackManifest, PackSyncProgress, ToneboxCheckResult, ToneboxInstallJobState,
     STILLBELL_TEST_SERVER_ADDR, STILLBELL_TEST_SERVER_NAME, TONEBOX_GITHUB_REPO,
 };
@@ -121,6 +121,48 @@ pub struct Toast {
     pub message: String,
     pub accent: Color,
     pub timer: f32,
+    copy_address: Option<String>,
+}
+
+struct ManualConnectToastLayout {
+    panel: Rect,
+    copy: Rect,
+    lines: Vec<String>,
+}
+
+impl Toast {
+    fn manual_connect_layout(&self, fonts: &Fonts, sw: f32, bottom_y: f32) -> ManualConnectToastLayout {
+        let copy_width = fonts.measure(t("action_copy_ip"), 12.0, true).width + 24.0;
+        let text_width = fonts.measure(&self.message, 13.0, false).width;
+        let width = (text_width + 40.0).max(copy_width + 36.0).min(sw - 260.0);
+        let content_width = width - 30.0;
+        let mut lines = Vec::new();
+        for line in wrap_lines(fonts, &self.message, 13.0, content_width, usize::MAX) {
+            if fonts.measure(&line, 13.0, false).width <= content_width {
+                lines.push(line);
+                continue;
+            }
+            // A long address can be wider than a line even after word wrapping.
+            let mut part = String::new();
+            for ch in line.chars() {
+                part.push(ch);
+                if part.len() > ch.len_utf8() && fonts.measure(&part, 13.0, false).width > content_width {
+                    part.pop();
+                    lines.push(std::mem::take(&mut part));
+                    part.push(ch);
+                }
+            }
+            lines.push(part);
+        }
+        let x = sw - width - 22.0;
+        let bottom = bottom_y - 14.0;
+        let height = 46.0 + 17.0 * lines.len() as f32;
+        ManualConnectToastLayout {
+            panel: Rect::new(x, bottom - height, width, height),
+            copy: Rect::new(x + 18.0, bottom - 36.0, copy_width, 26.0),
+            lines,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1064,6 +1106,16 @@ impl LauncherApp {
             message: message.into(),
             accent,
             timer: 3.4,
+            copy_address: None,
+        });
+    }
+
+    fn push_manual_connect_toast(&mut self, address: &str) {
+        self.toast = Some(Toast {
+            message: tf("toast_stillbell_direct_connection", &[&address]),
+            accent: palette::ACCENT3,
+            timer: 3.4,
+            copy_address: Some(address.to_string()),
         });
     }
 
@@ -1266,6 +1318,32 @@ impl LauncherApp {
 
     /// `verify_pack` is false when the pack check or sync this launch waited for has
     /// just finished, so the game starts without asking for another one.
+    fn pack_recovery_pending(entry: &LibraryEntry) -> bool {
+        entry.is_stillbell()
+            && entry.minecraft.as_ref().is_some_and(|profile| {
+                stillbell_pack_sync_pending(Path::new(&profile.game_dir))
+            })
+    }
+
+    fn reject_stillbell_manifest_below_target(&mut self, entry_id: &str, manifest: &PackManifest) -> bool {
+        if entry_id != "stillbell" {
+            return false;
+        }
+        let Some(profile) = self.entries.iter().find(|entry| entry.id == entry_id)
+            .and_then(|entry| entry.minecraft.as_ref()) else {
+            return false;
+        };
+        let message = match crate::pack_updater::stillbell_pending_target(Path::new(&profile.game_dir)) {
+            Ok(Some(target)) if crate::updater::is_newer_version(&manifest.version, &target) =>
+                tf("toast_pack_recovery_older_manifest", &[&target, &manifest.version]),
+            Ok(_) => return false,
+            Err(_) => t("toast_pack_recovery_target_unreadable").into(),
+        };
+        self.remote_manifests.remove(entry_id);
+        self.push_toast(message, palette::DESTRUCTIVE);
+        true
+    }
+
     fn primary_action(&mut self, idx: usize, verify_pack: bool) {
         let Some(entry_snapshot) = self.entries.get(idx).cloned() else {
             return;
@@ -1323,8 +1401,9 @@ impl LauncherApp {
         }
 
         // Real VPS modpack install / delta update (StillBell & SocialRejectsSMP)
+        let recovery_pending = self.persist_changes && Self::pack_recovery_pending(&entry_snapshot);
         if entry_snapshot.pack_manifest_url.is_some()
-            && (!entry_snapshot.installed || entry_snapshot.has_update())
+            && (!entry_snapshot.installed || entry_snapshot.has_update() || recovery_pending)
         {
             if !self.persist_changes {
                 if let Some(entry) = self.entries.get_mut(idx) {
@@ -1345,6 +1424,9 @@ impl LauncherApp {
                 return;
             }
             if let Some(manifest) = self.remote_manifests.get(&entry_snapshot.id).cloned() {
+                if self.reject_stillbell_manifest_below_target(&entry_snapshot.id, &manifest) {
+                    return;
+                }
                 let folder_name = if entry_snapshot.id == "stillbell" {
                     "StillBell".to_string()
                 } else if entry_snapshot.id == "socialrejectssmp" {
@@ -1380,6 +1462,14 @@ impl LauncherApp {
                     palette::ACCENT3,
                 );
             } else if let Some(url) = entry_snapshot.pack_manifest_url.clone() {
+                if recovery_pending {
+                    if !verify_pack {
+                        self.push_toast(t("toast_pack_recovery_pending"), palette::DESTRUCTIVE);
+                        return;
+                    }
+                    self.launch_after_pack_check =
+                        Some((entry_snapshot.id.clone(), PACK_CHECK_BEFORE_LAUNCH_SECS));
+                }
                 let gdir = entry_snapshot
                     .minecraft
                     .as_ref()
@@ -1560,7 +1650,7 @@ impl LauncherApp {
         let Some(idx) = self.entries.iter().position(|e| e.id == entry_id) else {
             return;
         };
-        let needs_sync = self.entries[idx].has_update();
+        let needs_sync = self.entries[idx].has_update() || Self::pack_recovery_pending(&self.entries[idx]);
         self.primary_action(idx, false);
         if needs_sync && self.entries.get(idx).map(|e| e.updating).unwrap_or(false) {
             self.launch_after_pack_sync = Some(entry_id.to_string());
@@ -1573,18 +1663,30 @@ impl LauncherApp {
         entry: &LibraryEntry,
         profile: &MinecraftProfile,
     ) {
-        if entry.is_stillbell() {
+        let manual_connect_address = if entry.is_stillbell() {
+            if stillbell_pack_sync_pending(Path::new(&profile.game_dir)) {
+                self.push_toast(t("toast_pack_recovery_pending"), palette::DESTRUCTIVE);
+                return;
+            }
             let addr = entry
                 .server_address
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(STILLBELL_TEST_SERVER_ADDR);
-            let _ = ensure_minecraft_server_entry(
+            let server_list = ensure_minecraft_server_entry(
                 Path::new(&profile.game_dir),
                 STILLBELL_TEST_SERVER_NAME,
                 addr,
             );
-        }
+            let has_quick_play = profile
+                .quick_play_world
+                .as_deref()
+                .or(profile.quick_play_server.as_deref())
+                .is_some_and(|target| !target.trim().is_empty());
+            (server_list.is_err() && !has_quick_play).then_some(addr)
+        } else {
+            None
+        };
         let launch_acc = self.account.to_launch_account();
         match self
             .runner
@@ -1592,10 +1694,14 @@ impl LauncherApp {
         {
             Ok(pid) => {
                 self.last_exit_seen = None;
-                self.push_toast(
-                    tf("toast_launched_java", &[&(entry.name), &(pid)]),
-                    palette::ONLINE,
-                );
+                if let Some(addr) = manual_connect_address {
+                    self.push_manual_connect_toast(addr);
+                } else {
+                    self.push_toast(
+                        tf("toast_launched_java", &[&(entry.name), &(pid)]),
+                        palette::ONLINE,
+                    );
+                }
             }
             Err(err) => {
                 self.push_toast(tf("error_launch_failed", &[&(err)]), palette::DESTRUCTIVE);
@@ -2096,7 +2202,39 @@ impl LauncherApp {
                 .as_ref()
                 .map(|(id, _)| id == &res.entry_id)
                 .unwrap_or(false);
-            if let Some(manifest) = res.manifest {
+            if let Some(manifest) = res.manifest.as_ref() {
+                if self.reject_stillbell_manifest_below_target(&res.entry_id, manifest) {
+                    self.stillbell_needs_code = false;
+                    if launching {
+                        self.launch_after_pack_check = None;
+                    }
+                    continue;
+                }
+            }
+            let installed_for_older_offer = res.local_version.as_deref().filter(|installed| {
+                res.manifest.as_ref().is_some_and(|manifest| {
+                    crate::pack_updater::is_older_stillbell_manifest(
+                        &res.entry_id, installed, &manifest.version,
+                    )
+                })
+            });
+            if let Some(installed) = installed_for_older_offer {
+                self.stillbell_needs_code = false;
+                let current_manifest = self.remote_manifests.get(&res.entry_id).is_some_and(|cached| {
+                    crate::updater::compare_versions(&cached.version, installed).is_eq()
+                });
+                if !current_manifest {
+                    self.remote_manifests.remove(&res.entry_id);
+                }
+                if let Some(entry) = self.entries.iter_mut().find(|e| e.id == res.entry_id) {
+                    entry.needs_repair &= current_manifest
+                        && crate::updater::compare_versions(&entry.version, installed).is_eq();
+                    entry.version = installed.to_owned();
+                    entry.latest_version = installed.to_owned();
+                    entry.installed = true;
+                }
+                self.save();
+            } else if let Some(manifest) = res.manifest {
                 if res.entry_id == "stillbell" {
                     self.stillbell_needs_code = false;
                 }
@@ -3082,7 +3220,8 @@ impl LauncherApp {
         let (mx, mut my) = mouse_position();
         my -= crate::titlebar::inset();
         let overlay_open = self.has_any_overlay();
-        let clicked = interactive && is_mouse_button_pressed(MouseButton::Left) && !overlay_open;
+        let clicked = interactive && is_mouse_button_pressed(MouseButton::Left) && !overlay_open
+            && !self.manual_toast_click(fonts, sw, sh - STATUS_BAR_H, mx, my);
         let overlay_clicked = interactive && is_mouse_button_pressed(MouseButton::Left);
 
         self.hud = HudMetrics::default();
@@ -3147,7 +3286,8 @@ impl LauncherApp {
         self.hud.status_bar_drawn = true;
 
         // 6. Floating Toast
-        self.draw_toast(fonts, sw, sh - statusbar_h);
+        let toast_pointer = (interactive && !self.has_any_overlay()).then_some((mx, my));
+        self.draw_toast(fonts, sw, sh - statusbar_h, toast_pointer);
 
         // 7. Modals & Console Overlay
         if self.show_console {
@@ -6147,22 +6287,59 @@ impl LauncherApp {
         }
     }
 
-    fn draw_toast(&self, fonts: &Fonts, sw: f32, bottom_y: f32) {
+    fn manual_toast_click(&mut self, fonts: &Fonts, sw: f32, bottom_y: f32, mx: f32, my: f32) -> bool {
+        let Some(toast) = &self.toast else { return false; };
+        let Some(address) = toast.copy_address.as_deref() else { return false; };
+        let layout = toast.manual_connect_layout(fonts, sw, bottom_y);
+        let Rect { x, y, w, h } = layout.panel;
+        if !point_in_rect(mx, my, x, y, w, h) {
+            return false;
+        }
+        let Rect { x, y, w, h } = layout.copy;
+        if point_in_rect(mx, my, x, y, w, h) {
+            if self.persist_changes {
+                copy_to_clipboard(address);
+            }
+            let message = tf("toast_copied_ip", &[&address]);
+            self.push_toast(message, palette::ONLINE);
+        }
+        true
+    }
+
+    fn draw_toast(&self, fonts: &Fonts, sw: f32, bottom_y: f32, pointer: Option<(f32, f32)>) {
         let Some(toast) = &self.toast else {
             return;
         };
+        let manual = toast.copy_address.as_ref().map(|_| toast.manual_connect_layout(fonts, sw, bottom_y));
         let alpha = (toast.timer / 0.45).min(1.0);
-        let tw = fonts.measure(&toast.message, 13.0, false).width;
-        let bw = (tw + 40.0).min(sw - 260.0);
-        let bh = 40.0;
-        let bx = sw - bw - 22.0;
-        let by = bottom_y - bh - 14.0;
+        let Rect { x: bx, y: by, w: bw, h: bh } = if let Some(layout) = &manual {
+            layout.panel
+        } else {
+            let tw = fonts.measure(&toast.message, 13.0, false).width;
+            let width = (tw + 40.0).min(sw - 260.0);
+            Rect::new(sw - width - 22.0, bottom_y - 54.0, width, 40.0)
+        };
 
         draw_rounded_rect(bx, by, bw, bh, 11.0, with_alpha(palette::SURFACE_ELEVATED, 0.96 * alpha));
         draw_rounded_rect_lines(bx, by, bw, bh, 11.0, 1.2, with_alpha(palette::LINE_STRONG, alpha));
         draw_rounded_rect(bx + 4.0, by + 8.0, 4.0, bh - 16.0, 2.0, with_alpha(toast.accent, alpha));
-        let msg = truncate_text(fonts, &toast.message, 13.0, false, bw - 30.0);
-        fonts.draw(&msg, bx + 18.0, by + 25.0, 13.0, with_alpha(palette::TXT, alpha), false);
+        if let Some(layout) = manual {
+            for (i, line) in layout.lines.iter().enumerate() {
+                fonts.draw(line, bx + 18.0, by + 20.0 + 17.0 * i as f32, 13.0, with_alpha(palette::TXT, alpha), false);
+            }
+            let Rect { x, y, w, h } = layout.copy;
+            let hover = pointer.is_some_and(|(mx, my)| point_in_rect(mx, my, x, y, w, h));
+            let bg = if hover { palette::SURFACE_ELEVATED } else { palette::SURFACE2 };
+            let border = if hover { palette::ACCENT } else { palette::LINE2 };
+            draw_rounded_rect(x, y, w, h, 8.0, with_alpha(bg, alpha));
+            draw_rounded_rect_lines(x, y, w, h, 8.0, 1.0, with_alpha(border, alpha));
+            let label = t("action_copy_ip");
+            let tw = fonts.measure(label, 12.0, true).width;
+            fonts.draw(label, x + (w - tw) * 0.5, y + 17.0, 12.0, with_alpha(palette::TXT, alpha), true);
+        } else {
+            let msg = truncate_text(fonts, &toast.message, 13.0, false, bw - 30.0);
+            fonts.draw(&msg, bx + 18.0, by + 25.0, 13.0, with_alpha(palette::TXT, alpha), false);
+        }
     }
 
     // ========================================================================
