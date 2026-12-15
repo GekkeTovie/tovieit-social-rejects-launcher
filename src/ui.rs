@@ -34,7 +34,7 @@ use crate::report;
 use crate::theme::{
     draw_horizontal_gradient, draw_rounded_rect, draw_rounded_rect_gradient,
     draw_rounded_rect_lines, draw_tovie_background, draw_vertical_gradient, lerp_color,
-    mask_rounded_corners, palette, truncate_text, with_alpha, Fonts,
+    mask_rounded_corners, palette, point_in, truncate_text, with_alpha, Fonts,
 };
 use crate::updater::{
     apply_downloaded_update_and_relaunch, format_bytes, normalize_github_repo,
@@ -3344,7 +3344,7 @@ impl LauncherApp {
             let bw = w - 24.0;
             let bh = 38.0;
             let active = self.active_tab == tab;
-            let hovered = point_in_rect(mx, my, bx, ny, bw, bh);
+            let hovered = point_in(mx, my, bx, ny, bw, bh);
 
             if active {
                 draw_rounded_rect(bx, ny, bw, bh, 10.0, palette::SURFACE2);
@@ -3433,7 +3433,7 @@ impl LauncherApp {
         if acc_y < ny + 8.0 {
             return;
         }
-        let acc_hov = point_in_rect(mx, my, card_x, acc_y, card_w, acc_h);
+        let acc_hov = point_in(mx, my, card_x, acc_y, card_w, acc_h);
         draw_rounded_rect(
             card_x,
             acc_y,
@@ -3540,7 +3540,7 @@ impl LauncherApp {
         let btn_y = card_y + 56.0;
         let btn_w = card_w - 24.0;
         let btn_h = 30.0;
-        let btn_hov = point_in_rect(mx, my, btn_x, btn_y, btn_w, btn_h);
+        let btn_hov = point_in(mx, my, btn_x, btn_y, btn_w, btn_h);
         if has_launcher_update && !is_game_running {
             draw_rounded_rect_gradient(
                 btn_x,
@@ -3663,7 +3663,7 @@ impl LauncherApp {
         let add_x = x + w - add_w - 24.0;
         let add_y = y + (h - add_h) * 0.5;
         let add_visible = control_fits(x, w, add_w, 24.0, controls_min);
-        let add_hov = add_visible && point_in_rect(mx, my, add_x, add_y, add_w, add_h);
+        let add_hov = add_visible && point_in(mx, my, add_x, add_y, add_w, add_h);
         if add_visible {
             draw_rounded_rect(
                 add_x,
@@ -3708,7 +3708,7 @@ impl LauncherApp {
         let search_visible = control_fits(x, w, search_w, 24.0, controls_min)
             && (!add_visible || search_x >= controls_min);
         let search_hov =
-            search_visible && point_in_rect(mx, my, search_x, search_y, search_w, search_h);
+            search_visible && point_in(mx, my, search_x, search_y, search_w, search_h);
         if search_visible {
             draw_rounded_rect(search_x, search_y, search_w, search_h, 10.0, palette::SURFACE);
             draw_rounded_rect_lines(
@@ -3770,7 +3770,7 @@ impl LauncherApp {
         clicked: bool,
     ) {
         let lang = crate::i18n::current();
-        let hovered = point_in_rect(mx, my, x, y, w, h);
+        let hovered = point_in(mx, my, x, y, w, h);
         let view_label = t("news_view");
         let title_size = 13.0f32;
         let text_size = 11.5f32;
@@ -3893,7 +3893,7 @@ impl LauncherApp {
                     let chip_w = block.label_w + 22.0;
                     let chip_h = 26.0;
                     let chip_y = mid_y - chip_h * 0.5;
-                    let chip_hov = hovered && point_in_rect(mx, my, cx, chip_y, chip_w, chip_h);
+                    let chip_hov = hovered && point_in(mx, my, cx, chip_y, chip_w, chip_h);
                     draw_rounded_rect(
                         cx,
                         chip_y,
@@ -4008,7 +4008,7 @@ impl LauncherApp {
             let py = cursor_y + 1.0;
             let ph = 24.0;
             let active = self.filter == flt;
-            let hov = point_in_rect(mx, my, fx, py, pw, ph);
+            let hov = point_in(mx, my, fx, py, pw, ph);
             draw_rounded_rect(
                 fx,
                 py,
@@ -4112,7 +4112,7 @@ impl LauncherApp {
         let add_row = add_i / cols;
         let ax = inner_x + add_col as f32 * (card_w + card_gap);
         let ay = cursor_y + add_row as f32 * (card_h + card_gap);
-        let add_hov = point_in_rect(mx, my, ax, ay, card_w, card_h);
+        let add_hov = point_in(mx, my, ax, ay, card_w, card_h);
         draw_rounded_rect(
             ax,
             ay,
@@ -4220,7 +4220,7 @@ impl LauncherApp {
             for (si, slbl) in labels.iter().enumerate() {
                 let sx_p = pill_x + 3.0 + si as f32 * seg_w;
                 let active = self.stillbell_scene == si;
-                let hov = point_in_rect(mx, my, sx_p, pill_y + 2.0, seg_w, pill_h - 4.0);
+                let hov = point_in(mx, my, sx_p, pill_y + 2.0, seg_w, pill_h - 4.0);
                 if active {
                     draw_rounded_rect(
                         sx_p,
@@ -4395,7 +4395,7 @@ impl LauncherApp {
         // not all fit, so the last ones are left out instead of running past
         // the card edge.
         let action_right = x + w - 22.0;
-        let primary_hov = point_in_rect(mx, my, left_x, btn_y, primary_w, btn_h);
+        let primary_hov = point_in(mx, my, left_x, btn_y, primary_w, btn_h);
 
         if let Some(m) = mig {
             draw_rounded_rect(left_x, btn_y, primary_w, btn_h, 10.0, palette::SURFACE2);
@@ -4476,7 +4476,7 @@ impl LauncherApp {
         if entry.is_stillbell() {
             // Patch Notes & Update Checker button (always accessible on StillBell!)
             let pn_w = 96.0;
-            let pn_hov = point_in_rect(mx, my, sx_btn, btn_y, pn_w, btn_h);
+            let pn_hov = point_in(mx, my, sx_btn, btn_y, pn_w, btn_h);
             let has_upd = entry.has_update();
             draw_rounded_rect(
                 sx_btn,
@@ -4519,7 +4519,7 @@ impl LauncherApp {
             // Dev Code button
             let unlocked = self.stillbell_has_dev_code();
             let code_w = 88.0;
-            let code_hov = point_in_rect(mx, my, sx_btn, btn_y, code_w, btn_h);
+            let code_hov = point_in(mx, my, sx_btn, btn_y, code_w, btn_h);
             draw_rounded_rect(
                 sx_btn,
                 btn_y,
@@ -4564,7 +4564,7 @@ impl LauncherApp {
 
             // Feedback -> GitHub Issues button
             let fb_w = 84.0;
-            let fb_hov = point_in_rect(mx, my, sx_btn, btn_y, fb_w, btn_h);
+            let fb_hov = point_in(mx, my, sx_btn, btn_y, fb_w, btn_h);
             draw_rounded_rect(
                 sx_btn,
                 btn_y,
@@ -4605,7 +4605,7 @@ impl LauncherApp {
         if entry.is_minecraft() {
             // Profile & Runtime button
             let prof_w = if entry.is_stillbell() { 68.0 } else { 112.0 };
-            let prof_hov = point_in_rect(mx, my, sx_btn, btn_y, prof_w, btn_h);
+            let prof_hov = point_in(mx, my, sx_btn, btn_y, prof_w, btn_h);
             draw_rounded_rect(
                 sx_btn,
                 btn_y,
@@ -4635,7 +4635,7 @@ impl LauncherApp {
         // Logs / Console button; dropped when the row has no room left.
         let log_w = if entry.is_stillbell() { 54.0 } else { 82.0 };
         if entry.is_minecraft() && sx_btn + log_w <= action_right {
-            let log_hov = point_in_rect(mx, my, sx_btn, btn_y, log_w, btn_h);
+            let log_hov = point_in(mx, my, sx_btn, btn_y, log_w, btn_h);
             draw_rounded_rect(
                 sx_btn,
                 btn_y,
@@ -4669,7 +4669,7 @@ impl LauncherApp {
             .as_ref()
             .filter(|_| sx_btn + copy_w <= action_right)
         {
-            let copy_hov = point_in_rect(mx, my, sx_btn, btn_y, copy_w, btn_h);
+            let copy_hov = point_in(mx, my, sx_btn, btn_y, copy_w, btn_h);
             draw_rounded_rect(
                 sx_btn,
                 btn_y,
@@ -4700,7 +4700,7 @@ impl LauncherApp {
         } else if entry.server_address.is_none() {
             // Patch Notes button for Tonebox / non-server entries
             let chg_w = 104.0;
-            let chg_hov = point_in_rect(mx, my, sx_btn, btn_y, chg_w, btn_h);
+            let chg_hov = point_in(mx, my, sx_btn, btn_y, chg_w, btn_h);
             draw_rounded_rect(
                 sx_btn,
                 btn_y,
@@ -4730,7 +4730,7 @@ impl LauncherApp {
         // Configure button (if room remains on hero row; StillBell keeps compact row so meta pill never overlaps)
         if !entry.is_stillbell() && (!entry.is_minecraft() || w > 900.0) {
             let cfg_w = 96.0;
-            let cfg_hov = point_in_rect(mx, my, sx_btn, btn_y, cfg_w, btn_h);
+            let cfg_hov = point_in(mx, my, sx_btn, btn_y, cfg_w, btn_h);
             draw_rounded_rect(
                 sx_btn,
                 btn_y,
@@ -4806,7 +4806,7 @@ impl LauncherApp {
     ) {
         let entry = self.entries[idx].clone();
         let is_running = self.is_entry_running(&entry.id);
-        let hovered = point_in_rect(mx, my, x, y, w, h);
+        let hovered = point_in(mx, my, x, y, w, h);
 
         let bg = if hovered || selected {
             palette::SURFACE2
@@ -4972,7 +4972,7 @@ impl LauncherApp {
             let act_x = x + w - act_w - 12.0;
             let act_y = foot_y + 1.0;
             let act_h = 24.0;
-            let act_hov = point_in_rect(mx, my, act_x, act_y, act_w, act_h);
+            let act_hov = point_in(mx, my, act_x, act_y, act_w, act_h);
 
             if is_running {
                 draw_rounded_rect(act_x, act_y, act_w, act_h, 7.0, with_alpha(palette::DESTRUCTIVE, 0.20));
@@ -5163,7 +5163,7 @@ impl LauncherApp {
                 ),
             };
             let primary_w = (fonts.measure(&primary_label, 12.5, true).width + 34.0).max(170.0);
-            let primary_hov = point_in_rect(mx, my, tx, btn_y, primary_w, btn_h);
+            let primary_hov = point_in(mx, my, tx, btn_y, primary_w, btn_h);
             draw_rounded_rect_gradient(
                 tx,
                 btn_y,
@@ -5192,7 +5192,7 @@ impl LauncherApp {
                 (t("action_github"), project.repo_url.clone(), 88.0),
                 (t("community_releases"), project.releases_url.clone(), 108.0),
             ] {
-                let hov = point_in_rect(mx, my, bx, btn_y, width, btn_h);
+                let hov = point_in(mx, my, bx, btn_y, width, btn_h);
                 draw_rounded_rect(
                     bx,
                     btn_y,
@@ -5262,7 +5262,7 @@ impl LauncherApp {
 
         let link_h = 40.0;
         let first_y = cy + right_h - 106.0;
-        let discord_hov = point_in_rect(mx, my, rx, first_y, rw, link_h);
+        let discord_hov = point_in(mx, my, rx, first_y, rw, link_h);
         draw_rounded_rect_gradient(
             rx,
             first_y,
@@ -5281,7 +5281,7 @@ impl LauncherApp {
         }
 
         let second_y = first_y + link_h + 10.0;
-        let gh_hov = point_in_rect(mx, my, rx, second_y, rw, link_h);
+        let gh_hov = point_in(mx, my, rx, second_y, rw, link_h);
         draw_rounded_rect(
             rx,
             second_y,
@@ -5355,7 +5355,7 @@ impl LauncherApp {
         let btn_h = 38.0;
         let btn_x = ix + iw - btn_w - 20.0;
         let btn_y = cy + 22.0;
-        let btn_hov = point_in_rect(mx, my, btn_x, btn_y, btn_w, btn_h);
+        let btn_hov = point_in(mx, my, btn_x, btn_y, btn_w, btn_h);
         if self.pending_update_count() > 0 {
             draw_rounded_rect_gradient(
                 btn_x,
@@ -5414,7 +5414,7 @@ impl LauncherApp {
             let act_h = 34.0;
             let act_x = ix + iw - act_w - 18.0;
             let act_y = cy + 25.0;
-            let act_hov = point_in_rect(mx, my, act_x, act_y, act_w, act_h);
+            let act_hov = point_in(mx, my, act_x, act_y, act_w, act_h);
             draw_rounded_rect_gradient(
                 act_x,
                 act_y,
@@ -5465,11 +5465,11 @@ impl LauncherApp {
             let act_h = 34.0;
             let act_x = ix + iw - act_w - 18.0;
             let act_y = cy + 26.0;
-            let act_hov = point_in_rect(mx, my, act_x, act_y, act_w, act_h);
+            let act_hov = point_in(mx, my, act_x, act_y, act_w, act_h);
 
             let pn_w = 104.0;
             let pn_x = act_x - pn_w - 10.0;
-            let pn_hov = point_in_rect(mx, my, pn_x, act_y, pn_w, act_h);
+            let pn_hov = point_in(mx, my, pn_x, act_y, pn_w, act_h);
             draw_rounded_rect(
                 pn_x,
                 act_y,
@@ -5552,7 +5552,7 @@ impl LauncherApp {
             let pn_w = 96.0;
             let pn_x = ix + iw - pn_w - 14.0;
             let pn_y = cy + 9.0;
-            let pn_hov = point_in_rect(mx, my, pn_x, pn_y, pn_w, 28.0);
+            let pn_hov = point_in(mx, my, pn_x, pn_y, pn_w, 28.0);
             draw_rounded_rect(
                 pn_x,
                 pn_y,
@@ -5686,7 +5686,7 @@ impl LauncherApp {
             self.save();
         }
         let sync_now_x = ix + iw - 196.0;
-        let sync_hov = point_in_rect(mx, my, sync_now_x, as_y + 2.0, 114.0, 28.0);
+        let sync_hov = point_in(mx, my, sync_now_x, as_y + 2.0, 114.0, 28.0);
         draw_rounded_rect(
             sync_now_x,
             as_y + 2.0,
@@ -5723,7 +5723,7 @@ impl LauncherApp {
         let mbtn_h = 34.0;
         let mbtn_x = ix + iw - mbtn_w - 20.0;
         let mbtn_y = cy + 20.0;
-        let mbtn_hov = point_in_rect(mx, my, mbtn_x, mbtn_y, mbtn_w, mbtn_h);
+        let mbtn_hov = point_in(mx, my, mbtn_x, mbtn_y, mbtn_w, mbtn_h);
 
         if let Some(m) = mig_snap.filter(|m| m.running) {
             draw_rounded_rect(mbtn_x, mbtn_y, mbtn_w, mbtn_h, 9.0, palette::SURFACE2);
@@ -5802,7 +5802,7 @@ impl LauncherApp {
                 fonts.draw_mono(&info, ix + 270.0, py + 20.5, 10.5, palette::MUTED);
 
                 let imp_x = ix + iw - 108.0;
-                let imp_hov = point_in_rect(mx, my, imp_x, py + 4.0, 76.0, 24.0);
+                let imp_hov = point_in(mx, my, imp_x, py + 4.0, 76.0, 24.0);
                 draw_rounded_rect(
                     imp_x,
                     py + 4.0,
@@ -5858,7 +5858,7 @@ impl LauncherApp {
         let chk_h = 32.0;
         let chk_x = ix + iw - chk_w - 20.0;
         let chk_y = cy + 18.0;
-        let chk_hov = point_in_rect(mx, my, chk_x, chk_y, chk_w, chk_h);
+        let chk_hov = point_in(mx, my, chk_x, chk_y, chk_w, chk_h);
         draw_rounded_rect_gradient(
             chk_x,
             chk_y,
@@ -5890,7 +5890,7 @@ impl LauncherApp {
         // Secondary Preview / View Release button next to Check Now
         let prev_w = 118.0;
         let prev_x = chk_x - prev_w - 10.0;
-        let prev_hov = point_in_rect(mx, my, prev_x, chk_y, prev_w, chk_h);
+        let prev_hov = point_in(mx, my, prev_x, chk_y, prev_w, chk_h);
         draw_rounded_rect(
             prev_x,
             chk_y,
@@ -5942,7 +5942,7 @@ impl LauncherApp {
         let rbox_y = repo_lbl_y + 10.0;
         let rbox_w = iw - 44.0;
         let rbox_h = 34.0;
-        let rbox_hov = point_in_rect(mx, my, ix + 22.0, rbox_y, rbox_w, rbox_h);
+        let rbox_hov = point_in(mx, my, ix + 22.0, rbox_y, rbox_w, rbox_h);
         draw_rounded_rect(ix + 22.0, rbox_y, rbox_w, rbox_h, 9.0, palette::BG2);
         draw_rounded_rect_lines(
             ix + 22.0,
@@ -6016,7 +6016,7 @@ impl LauncherApp {
         let rep_btn_h = 34.0;
         let rep_btn_x = ix + iw - rep_btn_w - 20.0;
         let rep_btn_y = cy + 20.0;
-        let rep_btn_hov = point_in_rect(mx, my, rep_btn_x, rep_btn_y, rep_btn_w, rep_btn_h);
+        let rep_btn_hov = point_in(mx, my, rep_btn_x, rep_btn_y, rep_btn_w, rep_btn_h);
         let rep_desc = truncate_text(fonts, t("report_card_desc"), 12.0, false, iw - 250.0);
         fonts.draw(&rep_desc, ix + 22.0, cy + 52.0, 12.0, palette::MUTED, false);
         let rep_note = truncate_text(fonts, t("report_not_included"), 11.0, false, iw - 250.0);
@@ -6076,7 +6076,7 @@ impl LauncherApp {
         let t3_y = t2_y + 62.0;
         fonts.draw(t("settings_channel"), ix + 22.0, t3_y + 18.0, 14.0, palette::TXT, false);
         let ch_btn_x = ix + iw - 144.0;
-        let ch_hov = point_in_rect(mx, my, ch_btn_x, t3_y, 122.0, 30.0);
+        let ch_hov = point_in(mx, my, ch_btn_x, t3_y, 122.0, 30.0);
         draw_rounded_rect(ch_btn_x, t3_y, 122.0, 30.0, 8.0, palette::SURFACE2);
         draw_rounded_rect_lines(ch_btn_x, t3_y, 122.0, 30.0, 8.0, 1.0, if ch_hov { palette::ACCENT } else { palette::LINE2 });
         let ch_lbl = tf("updates_channel", &[&(self.config.release_channel)]);
@@ -6117,7 +6117,7 @@ impl LauncherApp {
             } else {
                 crate::i18n::current() == *code
             };
-            let chip_hov = point_in_rect(mx, my, lang_x, lang_y, chip_w, 32.0);
+            let chip_hov = point_in(mx, my, lang_x, lang_y, chip_w, 32.0);
             if selected {
                 draw_rounded_rect_gradient(
                     lang_x,
@@ -6204,7 +6204,7 @@ impl LauncherApp {
         fonts.draw(t("settings_storage_desc"), ix + 22.0, cy + 50.0, 12.0, palette::MUTED, false);
         let rst_x = ix + iw - 148.0;
         let rst_y = cy + 20.0;
-        let rst_hov = point_in_rect(mx, my, rst_x, rst_y, 126.0, 34.0);
+        let rst_hov = point_in(mx, my, rst_x, rst_y, 126.0, 34.0);
         draw_rounded_rect(rst_x, rst_y, 126.0, 34.0, 9.0, palette::SURFACE2);
         draw_rounded_rect_lines(
             rst_x,
@@ -6267,7 +6267,7 @@ impl LauncherApp {
         let (show_left, show_right) = statusbar_room(left_w, rw, w - link_space);
         if show_link {
             let rx = x + w - BAR_INSET - link_w;
-            let hov = point_in_rect(mx, my, rx - 4.0, y + 4.0, link_w + 8.0, h - 8.0);
+            let hov = point_in(mx, my, rx - 4.0, y + 4.0, link_w + 8.0, h - 8.0);
             fonts.draw(
                 link,
                 rx,
@@ -6301,11 +6301,11 @@ impl LauncherApp {
         let Some(address) = toast.copy_address.as_deref() else { return false; };
         let layout = toast.manual_connect_layout(fonts, sw, bottom_y);
         let Rect { x, y, w, h } = layout.panel;
-        if !point_in_rect(mx, my, x, y, w, h) {
+        if !point_in(mx, my, x, y, w, h) {
             return false;
         }
         let Rect { x, y, w, h } = layout.copy;
-        if point_in_rect(mx, my, x, y, w, h) {
+        if point_in(mx, my, x, y, w, h) {
             if self.persist_changes {
                 copy_to_clipboard(address);
             }
@@ -6337,7 +6337,7 @@ impl LauncherApp {
                 fonts.draw(line, bx + 18.0, by + 20.0 + 17.0 * i as f32, 13.0, with_alpha(palette::TXT, alpha), false);
             }
             let Rect { x, y, w, h } = layout.copy;
-            let hover = pointer.is_some_and(|(mx, my)| point_in_rect(mx, my, x, y, w, h));
+            let hover = pointer.is_some_and(|(mx, my)| point_in(mx, my, x, y, w, h));
             let bg = if hover { palette::SURFACE_ELEVATED } else { palette::SURFACE2 };
             let border = if hover { palette::ACCENT } else { palette::LINE2 };
             draw_rounded_rect(x, y, w, h, 8.0, with_alpha(bg, alpha));
@@ -6612,7 +6612,7 @@ impl LauncherApp {
             // Primary YES button (or Cancel Download while downloading)
             let yes_w = 216.0;
             let yes_x = mx0 + 24.0;
-            let yes_hov = point_in_rect(mx, my, yes_x, btn_y, yes_w, btn_h);
+            let yes_hov = point_in(mx, my, yes_x, btn_y, yes_w, btn_h);
             if is_downloading {
                 draw_rounded_rect(
                     yes_x,
@@ -6665,7 +6665,7 @@ impl LauncherApp {
             // Secondary NO button ("No, Later")
             let no_x = yes_x + yes_w + 10.0;
             let no_w = 122.0;
-            let no_hov = point_in_rect(mx, my, no_x, btn_y, no_w, btn_h);
+            let no_hov = point_in(mx, my, no_x, btn_y, no_w, btn_h);
             draw_rounded_rect(
                 no_x,
                 btn_y,
@@ -6693,7 +6693,7 @@ impl LauncherApp {
             // Right utility buttons: GitHub link + Skip Version
             let gh_w = 78.0;
             let gh_x = mx0 + mw - 24.0 - gh_w;
-            let gh_hov = point_in_rect(mx, my, gh_x, btn_y, gh_w, btn_h);
+            let gh_hov = point_in(mx, my, gh_x, btn_y, gh_w, btn_h);
             draw_rounded_rect(
                 gh_x,
                 btn_y,
@@ -6720,7 +6720,7 @@ impl LauncherApp {
             if !rel.is_preview && !is_downloading {
                 let sk_w = 104.0;
                 let sk_x = gh_x - sk_w - 8.0;
-                let sk_hov = point_in_rect(mx, my, sk_x, btn_y, sk_w, btn_h);
+                let sk_hov = point_in(mx, my, sk_x, btn_y, sk_w, btn_h);
                 draw_rounded_rect(
                     sk_x,
                     btn_y,
@@ -6892,7 +6892,7 @@ impl LauncherApp {
                 let lbl = tf("profile_gb", &[&(mb / 1024)]);
                 let bw = 72.0;
                 let active = pm.profile.max_ram_mb == mb;
-                let hov = point_in_rect(mx, my, rx, ry + 22.0, bw, 30.0);
+                let hov = point_in(mx, my, rx, ry + 22.0, bw, 30.0);
                 if active {
                     draw_rounded_rect_gradient(rx, ry + 22.0, bw, 30.0, 8.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
                     let tw = fonts.measure(&lbl, 12.0, true).width;
@@ -6917,7 +6917,7 @@ impl LauncherApp {
                 let lbl = mode.label();
                 let bw = fonts.measure(lbl, 12.0, true).width + 24.0;
                 let active = pm.profile.gc_mode == mode;
-                let hov = point_in_rect(mx, my, gx, gy + 22.0, bw, 30.0);
+                let hov = point_in(mx, my, gx, gy + 22.0, bw, 30.0);
                 if active {
                     draw_rounded_rect_gradient(gx, gy + 22.0, bw, 30.0, 8.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
                     fonts.draw(lbl, gx + 12.0, gy + 41.0, 12.0, palette::BTN_INK, true);
@@ -6937,7 +6937,7 @@ impl LauncherApp {
             fonts.draw(t("profile_jvm"), mx0 + 24.0, jy + 14.0, 12.0, palette::MUTED, false);
             let jbox_y = jy + 22.0;
             let jbox_w = mw - 48.0;
-            let jhov = point_in_rect(mx, my, mx0 + 24.0, jbox_y, jbox_w, 34.0);
+            let jhov = point_in(mx, my, mx0 + 24.0, jbox_y, jbox_w, 34.0);
             draw_rounded_rect(mx0 + 24.0, jbox_y, jbox_w, 34.0, 9.0, palette::BG2);
             draw_rounded_rect_lines(
                 mx0 + 24.0,
@@ -6976,7 +6976,7 @@ impl LauncherApp {
                     .filter(|s| !s.is_empty())
                     .unwrap_or(t("profile_world_default"));
                 let wbtn_w = mw - 180.0;
-                let whov = point_in_rect(mx, my, mx0 + 24.0, wy + 22.0, wbtn_w, 32.0);
+                let whov = point_in(mx, my, mx0 + 24.0, wy + 22.0, wbtn_w, 32.0);
                 draw_rounded_rect(mx0 + 24.0, wy + 22.0, wbtn_w, 32.0, 8.0, palette::BG2);
                 draw_rounded_rect_lines(mx0 + 24.0, wy + 22.0, wbtn_w, 32.0, 8.0, 1.0, if whov { palette::ACCENT } else { palette::LINE2 });
                 let wt = truncate_text(fonts, cur_world, 12.5, false, wbtn_w - 24.0);
@@ -6984,7 +6984,7 @@ impl LauncherApp {
 
                 let cyc_x = mx0 + 24.0 + wbtn_w + 10.0;
                 let cyc_w = 122.0;
-                let cyc_hov = point_in_rect(mx, my, cyc_x, wy + 22.0, cyc_w, 32.0);
+                let cyc_hov = point_in(mx, my, cyc_x, wy + 22.0, cyc_w, 32.0);
                 draw_rounded_rect(cyc_x, wy + 22.0, cyc_w, 32.0, 8.0, if cyc_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 });
                 draw_rounded_rect_lines(cyc_x, wy + 22.0, cyc_w, 32.0, 8.0, 1.0, if cyc_hov { palette::ACCENT } else { palette::LINE2 });
                 let clbl = t("action_next_world");
@@ -7077,7 +7077,7 @@ impl LauncherApp {
             } else {
                 let act_w = 216.0;
                 let act_y = py + 96.0;
-                let act_hov = point_in_rect(mx, my, mx0 + 38.0, act_y, act_w, 32.0);
+                let act_hov = point_in(mx, my, mx0 + 38.0, act_y, act_w, 32.0);
                 draw_rounded_rect_gradient(
                     mx0 + 38.0,
                     act_y,
@@ -7102,7 +7102,7 @@ impl LauncherApp {
                 // Instant Sync Prism Now button
                 let sy_x = mx0 + 38.0 + act_w + 10.0;
                 let sy_w = 128.0;
-                let sy_hov = point_in_rect(mx, my, sy_x, act_y, sy_w, 32.0);
+                let sy_hov = point_in(mx, my, sy_x, act_y, sy_w, 32.0);
                 draw_rounded_rect(sy_x, act_y, sy_w, 32.0, 8.0, if sy_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 });
                 draw_rounded_rect_lines(sy_x, act_y, sy_w, 32.0, 8.0, 1.0, if sy_hov { palette::ACCENT } else { palette::LINE2 });
                 let sylbl = if self.pending_prism_sync.is_some() {
@@ -7119,7 +7119,7 @@ impl LauncherApp {
                 if pm.profile.standalone_migrated && pm.profile.source_prism_instance.is_some() {
                     let sw_x = sy_x + sy_w + 10.0;
                     let sw_w = 152.0;
-                    let sw_hov = point_in_rect(mx, my, sw_x, act_y, sw_w, 32.0);
+                    let sw_hov = point_in(mx, my, sw_x, act_y, sw_w, 32.0);
                     draw_rounded_rect(sw_x, act_y, sw_w, 32.0, 8.0, palette::SURFACE2);
                     draw_rounded_rect_lines(sw_x, act_y, sw_w, 32.0, 8.0, 1.0, if sw_hov { palette::ACCENT } else { palette::LINE2 });
                     let slbl = t("action_use_live_prism");
@@ -7134,7 +7134,7 @@ impl LauncherApp {
             // Bottom action row
             let by = my0 + mh - 54.0;
             let open_w = 148.0;
-            let open_hov = point_in_rect(mx, my, mx0 + 24.0, by, open_w, 34.0);
+            let open_hov = point_in(mx, my, mx0 + 24.0, by, open_w, 34.0);
             draw_rounded_rect(mx0 + 24.0, by, open_w, 34.0, 9.0, palette::SURFACE2);
             draw_rounded_rect_lines(mx0 + 24.0, by, open_w, 34.0, 9.0, 1.0, if open_hov { palette::ACCENT } else { palette::LINE2 });
             let olbl = t("action_open_game_folder");
@@ -7145,7 +7145,7 @@ impl LauncherApp {
             }
 
             let save_x = mx0 + mw - 134.0;
-            let save_hov = point_in_rect(mx, my, save_x, by, 110.0, 34.0);
+            let save_hov = point_in(mx, my, save_x, by, 110.0, 34.0);
             draw_rounded_rect_gradient(save_x, by, 110.0, 34.0, 9.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
             let slbl = t("action_save");
             let tw = fonts.measure(slbl, 13.0, true).width;
@@ -7155,7 +7155,7 @@ impl LauncherApp {
             }
 
             let cancel_x = save_x - 102.0;
-            let cancel_hov = point_in_rect(mx, my, cancel_x, by, 92.0, 34.0);
+            let cancel_hov = point_in(mx, my, cancel_x, by, 92.0, 34.0);
             draw_rounded_rect(cancel_x, by, 92.0, 34.0, 9.0, palette::SURFACE2);
             draw_rounded_rect_lines(cancel_x, by, 92.0, 34.0, 9.0, 1.0, palette::LINE2);
             let clbl = t("action_close");
@@ -7291,7 +7291,7 @@ impl LauncherApp {
                         .clone()
                         .unwrap_or_else(|| "https://www.microsoft.com/link".to_string());
                     let b_x = mx0 + mw - 220.0;
-                    let b_hov = point_in_rect(mx, my, b_x, sy + 36.0, 180.0, 34.0);
+                    let b_hov = point_in(mx, my, b_x, sy + 36.0, 180.0, 34.0);
                     draw_rounded_rect_gradient(b_x, sy + 36.0, 180.0, 34.0, 8.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
                     fonts.draw(t("action_copy_code"), b_x + 16.0, sy + 57.0, 12.0, palette::BTN_INK, true);
                     if clicked && b_hov {
@@ -7303,7 +7303,7 @@ impl LauncherApp {
 
                 let cx = mx0 + 40.0;
                 let cy_b = sy + 98.0;
-                let chov = point_in_rect(mx, my, cx, cy_b, 110.0, 22.0);
+                let chov = point_in(mx, my, cx, cy_b, 110.0, 22.0);
                 fonts.draw(t("action_cancel_signin"), cx, cy_b + 15.0, 11.5, if chov { palette::DESTRUCTIVE } else { palette::MUTED }, true);
                 if clicked && chov {
                     cancel_device_flow = true;
@@ -7313,7 +7313,7 @@ impl LauncherApp {
                 let box_y = sy + 42.0;
                 let box_w = mw - 48.0;
                 let active = am.active_field == 0;
-                let hov = point_in_rect(mx, my, mx0 + 24.0, box_y, box_w, 32.0);
+                let hov = point_in(mx, my, mx0 + 24.0, box_y, box_w, 32.0);
                 draw_rounded_rect(mx0 + 24.0, box_y, box_w, 32.0, 8.0, palette::BG2);
                 draw_rounded_rect_lines(mx0 + 24.0, box_y, box_w, 32.0, 8.0, if active { 1.5 } else { 1.0 }, if active { palette::ACCENT } else { palette::LINE2 });
                 let caret = if active && ((self.time * 2.2) as i32 % 2 == 0) { "|" } else { "" };
@@ -7330,7 +7330,7 @@ impl LauncherApp {
                 // 3 Microsoft action buttons
                 let by = sy + 86.0;
                 let b1_w = 176.0;
-                let b1_hov = point_in_rect(mx, my, mx0 + 24.0, by, b1_w, 34.0);
+                let b1_hov = point_in(mx, my, mx0 + 24.0, by, b1_w, 34.0);
                 draw_rounded_rect_gradient(mx0 + 24.0, by, b1_w, 34.0, 9.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
                 fonts.draw(t("action_signin_ms"), mx0 + 40.0, by + 21.5, 12.5, palette::BTN_INK, true);
                 if clicked && b1_hov {
@@ -7339,7 +7339,7 @@ impl LauncherApp {
 
                 let b2_x = mx0 + 24.0 + b1_w + 10.0;
                 let b2_w = 148.0;
-                let b2_hov = point_in_rect(mx, my, b2_x, by, b2_w, 34.0);
+                let b2_hov = point_in(mx, my, b2_x, by, b2_w, 34.0);
                 draw_rounded_rect(b2_x, by, b2_w, 34.0, 9.0, if b2_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 });
                 draw_rounded_rect_lines(b2_x, by, b2_w, 34.0, 9.0, 1.0, if b2_hov { palette::ACCENT } else { palette::LINE2 });
                 fonts.draw(t("action_refresh_session"), b2_x + 22.0, by + 21.5, 12.0, palette::TXT, true);
@@ -7349,7 +7349,7 @@ impl LauncherApp {
 
                 let b3_x = b2_x + b2_w + 10.0;
                 let b3_w = 168.0;
-                let b3_hov = point_in_rect(mx, my, b3_x, by, b3_w, 34.0);
+                let b3_hov = point_in(mx, my, b3_x, by, b3_w, 34.0);
                 draw_rounded_rect(b3_x, by, b3_w, 34.0, 9.0, if b3_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 });
                 draw_rounded_rect_lines(b3_x, by, b3_w, 34.0, 9.0, 1.0, if b3_hov { palette::ACCENT } else { palette::LINE2 });
                 fonts.draw(t("action_import_prism"), b3_x + 24.0, by + 21.5, 12.0, palette::ACCENT3, true);
@@ -7367,7 +7367,7 @@ impl LauncherApp {
             let ob_y = oy + 42.0;
             let ob_w = mw - 220.0;
             let o_active = am.active_field == 1;
-            let o_hov = point_in_rect(mx, my, mx0 + 24.0, ob_y, ob_w, 34.0);
+            let o_hov = point_in(mx, my, mx0 + 24.0, ob_y, ob_w, 34.0);
             draw_rounded_rect(mx0 + 24.0, ob_y, ob_w, 34.0, 8.0, palette::BG2);
             draw_rounded_rect_lines(mx0 + 24.0, ob_y, ob_w, 34.0, 8.0, if o_active { 1.5 } else { 1.0 }, if o_active { palette::ACCENT } else { palette::LINE2 });
             let caret = if o_active && ((self.time * 2.2) as i32 % 2 == 0) { "|" } else { "" };
@@ -7378,7 +7378,7 @@ impl LauncherApp {
 
             let obtn_x = mx0 + 24.0 + ob_w + 12.0;
             let obtn_w = 160.0;
-            let obtn_hov = point_in_rect(mx, my, obtn_x, ob_y, obtn_w, 34.0);
+            let obtn_hov = point_in(mx, my, obtn_x, ob_y, obtn_w, 34.0);
             draw_rounded_rect(obtn_x, ob_y, obtn_w, 34.0, 9.0, if obtn_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 });
             draw_rounded_rect_lines(obtn_x, ob_y, obtn_w, 34.0, 9.0, 1.0, if obtn_hov { palette::ACCENT } else { palette::LINE2 });
             fonts.draw(t("action_use_offline"), obtn_x + 28.0, ob_y + 21.5, 12.5, palette::TXT, true);
@@ -7389,7 +7389,7 @@ impl LauncherApp {
             // Close button
             let c_x = mx0 + mw - 118.0;
             let c_y = my0 + mh - 52.0;
-            let c_hov = point_in_rect(mx, my, c_x, c_y, 94.0, 34.0);
+            let c_hov = point_in(mx, my, c_x, c_y, 94.0, 34.0);
             draw_rounded_rect(c_x, c_y, 94.0, 34.0, 9.0, palette::SURFACE2);
             draw_rounded_rect_lines(c_x, c_y, 94.0, 34.0, 9.0, 1.0, if c_hov { palette::ACCENT } else { palette::LINE2 });
             let tw = fonts.measure(t("action_done"), 13.0, true).width;
@@ -7545,7 +7545,7 @@ impl LauncherApp {
         // Bottom buttons
         let by = my0 + mh - 50.0;
         if sess.as_ref().map(|s| s.running).unwrap_or(false) {
-            let stop_hov = point_in_rect(mx, my, mx0 + 24.0, by, 118.0, 34.0);
+            let stop_hov = point_in(mx, my, mx0 + 24.0, by, 118.0, 34.0);
             draw_rounded_rect(mx0 + 24.0, by, 118.0, 34.0, 9.0, with_alpha(palette::DESTRUCTIVE, 0.20));
             draw_rounded_rect_lines(mx0 + 24.0, by, 118.0, 34.0, 9.0, 1.0, palette::DESTRUCTIVE);
             fonts.draw(t("action_stop_game"), mx0 + 47.0, by + 21.5, 12.5, palette::DESTRUCTIVE, true);
@@ -7556,7 +7556,7 @@ impl LauncherApp {
         }
 
         let cp_x = mx0 + mw - 230.0;
-        let cp_hov = point_in_rect(mx, my, cp_x, by, 102.0, 34.0);
+        let cp_hov = point_in(mx, my, cp_x, by, 102.0, 34.0);
         draw_rounded_rect(cp_x, by, 102.0, 34.0, 9.0, palette::SURFACE2);
         draw_rounded_rect_lines(cp_x, by, 102.0, 34.0, 9.0, 1.0, if cp_hov { palette::ACCENT } else { palette::LINE2 });
         fonts.draw(t("action_copy_logs"), cp_x + 18.0, by + 21.5, 12.5, palette::TXT, false);
@@ -7568,7 +7568,7 @@ impl LauncherApp {
         }
 
         let cl_x = mx0 + mw - 118.0;
-        let cl_hov = point_in_rect(mx, my, cl_x, by, 94.0, 34.0);
+        let cl_hov = point_in(mx, my, cl_x, by, 94.0, 34.0);
         draw_rounded_rect_gradient(cl_x, by, 94.0, 34.0, 9.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
         let tw = fonts.measure(t("action_close"), 13.0, true).width;
         fonts.draw(t("action_close"), cl_x + (94.0 - tw) * 0.5, by + 22.0, 13.0, palette::BTN_INK, true);
@@ -7631,7 +7631,7 @@ impl LauncherApp {
                 let lbl = k.label();
                 let kw = fonts.measure(lbl, 11.0, true).width + 22.0;
                 let active = m.kind == k;
-                let hov = point_in_rect(mx, my, kx, ky, kw, 26.0);
+                let hov = point_in(mx, my, kx, ky, kw, 26.0);
                 if active {
                     draw_rounded_rect_gradient(kx, ky, kw, 26.0, 8.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
                     fonts.draw(lbl, kx + 11.0, ky + 17.0, 11.0, palette::BTN_INK, true);
@@ -7672,7 +7672,7 @@ impl LauncherApp {
                 let box_w = mw - 48.0;
                 let box_h = 36.0;
                 let active = m.active_field == fi;
-                let hov = point_in_rect(mx, my, mx0 + 24.0, box_y, box_w, box_h);
+                let hov = point_in(mx, my, mx0 + 24.0, box_y, box_w, box_h);
                 draw_rounded_rect(mx0 + 24.0, box_y, box_w, box_h, 9.0, palette::BG2);
                 draw_rounded_rect_lines(
                     mx0 + 24.0,
@@ -7704,7 +7704,7 @@ impl LauncherApp {
 
             let by = my0 + mh - 56.0;
             let save_x = mx0 + mw - 134.0;
-            let save_hov = point_in_rect(mx, my, save_x, by, 110.0, 36.0);
+            let save_hov = point_in(mx, my, save_x, by, 110.0, 36.0);
             draw_rounded_rect_gradient(save_x, by, 110.0, 36.0, 9.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
             let slbl = t("action_save");
             let tw = fonts.measure(slbl, 13.5, true).width;
@@ -7714,7 +7714,7 @@ impl LauncherApp {
             }
 
             let cancel_x = save_x - 104.0;
-            let cancel_hov = point_in_rect(mx, my, cancel_x, by, 94.0, 36.0);
+            let cancel_hov = point_in(mx, my, cancel_x, by, 94.0, 36.0);
             draw_rounded_rect(cancel_x, by, 94.0, 36.0, 9.0, palette::SURFACE2);
             draw_rounded_rect_lines(cancel_x, by, 94.0, 36.0, 9.0, 1.0, palette::LINE2);
             let clbl = t("action_cancel");
@@ -7726,7 +7726,7 @@ impl LauncherApp {
 
             if let Some(eidx) = m.editing_index {
                 let del_x = mx0 + 24.0;
-                let del_hov = point_in_rect(mx, my, del_x, by, 96.0, 36.0);
+                let del_hov = point_in(mx, my, del_x, by, 96.0, 36.0);
                 draw_rounded_rect(del_x, by, 96.0, 36.0, 9.0, palette::SURFACE2);
                 draw_rounded_rect_lines(
                     del_x,
@@ -7898,7 +7898,7 @@ impl LauncherApp {
             }
 
             let px = mx0 + 24.0 + box_w + 8.0;
-            let p_hov = point_in_rect(mx, my, px, box_y, paste_w, 38.0);
+            let p_hov = point_in(mx, my, px, box_y, paste_w, 38.0);
             draw_rounded_rect(
                 px,
                 box_y,
@@ -7945,7 +7945,7 @@ impl LauncherApp {
             // Bottom buttons
             let by = my0 + mh - 56.0;
             if unlocked {
-                let clr_hov = point_in_rect(mx, my, mx0 + 24.0, by, 112.0, 36.0);
+                let clr_hov = point_in(mx, my, mx0 + 24.0, by, 112.0, 36.0);
                 draw_rounded_rect(mx0 + 24.0, by, 112.0, 36.0, 9.0, palette::SURFACE2);
                 draw_rounded_rect_lines(
                     mx0 + 24.0,
@@ -7966,7 +7966,7 @@ impl LauncherApp {
 
             let ok_w = 152.0;
             let ok_x = mx0 + mw - 24.0 - ok_w;
-            let ok_hov = point_in_rect(mx, my, ok_x, by, ok_w, 36.0);
+            let ok_hov = point_in(mx, my, ok_x, by, ok_w, 36.0);
             draw_rounded_rect_gradient(
                 ok_x,
                 by,
@@ -7985,7 +7985,7 @@ impl LauncherApp {
             }
 
             let cancel_x = ok_x - 102.0;
-            let cancel_hov = point_in_rect(mx, my, cancel_x, by, 92.0, 36.0);
+            let cancel_hov = point_in(mx, my, cancel_x, by, 92.0, 36.0);
             draw_rounded_rect(cancel_x, by, 92.0, 36.0, 9.0, palette::SURFACE2);
             draw_rounded_rect_lines(cancel_x, by, 92.0, 36.0, 9.0, 1.0, palette::LINE2);
             let tw = fonts.measure(t("action_cancel"), 13.0, false).width;
@@ -8066,7 +8066,7 @@ impl LauncherApp {
                 let lbl = cat.label();
                 let cw = fonts.measure(lbl, 11.5, true).width + 20.0;
                 let active = m.category == cat;
-                let hov = point_in_rect(mx, my, cx, cy, cw, 26.0);
+                let hov = point_in(mx, my, cx, cy, cw, 26.0);
                 if active {
                     draw_rounded_rect_gradient(cx, cy, cw, 26.0, 8.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
                     fonts.draw(lbl, cx + 10.0, cy + 17.0, 11.5, palette::BTN_INK, true);
@@ -8087,7 +8087,7 @@ impl LauncherApp {
             let t_box = t_y + 18.0;
             let bw = mw - 48.0;
             let t_active = m.active_field == 0;
-            let t_hov = point_in_rect(mx, my, mx0 + 24.0, t_box, bw, 36.0);
+            let t_hov = point_in(mx, my, mx0 + 24.0, t_box, bw, 36.0);
             draw_rounded_rect(mx0 + 24.0, t_box, bw, 36.0, 9.0, palette::BG2);
             draw_rounded_rect_lines(
                 mx0 + 24.0,
@@ -8115,7 +8115,7 @@ impl LauncherApp {
             let d_box = d_y + 18.0;
             let d_h = 128.0;
             let d_active = m.active_field == 1;
-            let d_hov = point_in_rect(mx, my, mx0 + 24.0, d_box, bw, d_h);
+            let d_hov = point_in(mx, my, mx0 + 24.0, d_box, bw, d_h);
             draw_rounded_rect(mx0 + 24.0, d_box, bw, d_h, 9.0, palette::BG2);
             draw_rounded_rect_lines(
                 mx0 + 24.0,
@@ -8154,7 +8154,7 @@ impl LauncherApp {
             let n_box = n_y + 18.0;
             let n_w = 240.0;
             let n_active = m.active_field == 2;
-            let n_hov = point_in_rect(mx, my, mx0 + 24.0, n_box, n_w, 34.0);
+            let n_hov = point_in(mx, my, mx0 + 24.0, n_box, n_w, 34.0);
             draw_rounded_rect(mx0 + 24.0, n_box, n_w, 34.0, 9.0, palette::BG2);
             draw_rounded_rect_lines(
                 mx0 + 24.0,
@@ -8211,7 +8211,7 @@ impl LauncherApp {
             let by = my0 + mh - 56.0;
             let sub_w = 172.0;
             let sub_x = mx0 + mw - 24.0 - sub_w;
-            let sub_hov = point_in_rect(mx, my, sub_x, by, sub_w, 36.0);
+            let sub_hov = point_in(mx, my, sub_x, by, sub_w, 36.0);
             draw_rounded_rect_gradient(sub_x, by, sub_w, 36.0, 9.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
             let slbl = if !has_code {
                 t("feedback_enter_devcode")
@@ -8231,7 +8231,7 @@ impl LauncherApp {
             }
 
             let cancel_x = sub_x - 102.0;
-            let cancel_hov = point_in_rect(mx, my, cancel_x, by, 92.0, 36.0);
+            let cancel_hov = point_in(mx, my, cancel_x, by, 92.0, 36.0);
             draw_rounded_rect(cancel_x, by, 92.0, 36.0, 9.0, palette::SURFACE2);
             draw_rounded_rect_lines(cancel_x, by, 92.0, 36.0, 9.0, 1.0, palette::LINE2);
             let tw = fonts.measure(t("action_cancel"), 13.0, false).width;
@@ -8383,7 +8383,7 @@ impl LauncherApp {
                 // Copy: puts the title and body on the clipboard.
                 let copy_w = 148.0;
                 let copy_x = mx0 + mw - 24.0 - copy_w;
-                let copy_hov = point_in_rect(mx, my, copy_x, by, copy_w, 36.0);
+                let copy_hov = point_in(mx, my, copy_x, by, copy_w, 36.0);
                 draw_rounded_rect_gradient(
                     copy_x,
                     by,
@@ -8411,7 +8411,7 @@ impl LauncherApp {
                 // Back to the form.
                 let back_w = 96.0;
                 let back_x = copy_x - back_w - 10.0;
-                let back_hov = point_in_rect(mx, my, back_x, by, back_w, 36.0);
+                let back_hov = point_in(mx, my, back_x, by, back_w, 36.0);
                 draw_rounded_rect(
                     back_x,
                     by,
@@ -8446,7 +8446,7 @@ impl LauncherApp {
                 // Close.
                 let cl_w = 92.0;
                 let cl_x = mx0 + 24.0;
-                let cl_hov = point_in_rect(mx, my, cl_x, by, cl_w, 36.0);
+                let cl_hov = point_in(mx, my, cl_x, by, cl_w, 36.0);
                 draw_rounded_rect(cl_x, by, cl_w, 36.0, 9.0, palette::SURFACE2);
                 draw_rounded_rect_lines(cl_x, by, cl_w, 36.0, 9.0, 1.0, palette::LINE2);
                 let cl_lbl = t("action_close");
@@ -8485,7 +8485,7 @@ impl LauncherApp {
                 );
                 let pbox_y = my0 + 92.0;
                 let pbox_h = 62.0;
-                let pbox_hov = point_in_rect(mx, my, mx0 + 24.0, pbox_y, bw, pbox_h);
+                let pbox_hov = point_in(mx, my, mx0 + 24.0, pbox_y, bw, pbox_h);
                 draw_rounded_rect(mx0 + 24.0, pbox_y, bw, pbox_h, 9.0, palette::BG2);
                 draw_rounded_rect_lines(
                     mx0 + 24.0,
@@ -8530,7 +8530,7 @@ impl LauncherApp {
                 let cb_x = mx0 + 24.0;
                 let cb_y = my0 + 166.0;
                 let cb = 18.0;
-                let cb_hov = point_in_rect(mx, my, cb_x - 2.0, cb_y - 3.0, bw, 24.0);
+                let cb_hov = point_in(mx, my, cb_x - 2.0, cb_y - 3.0, bw, 24.0);
                 draw_rounded_rect(
                     cb_x,
                     cb_y,
@@ -8662,7 +8662,7 @@ impl LauncherApp {
                 // Create GitHub issue (primary) and Cancel.
                 let create_w = 196.0;
                 let create_x = mx0 + mw - 24.0 - create_w;
-                let create_hov = point_in_rect(mx, my, create_x, by, create_w, 36.0);
+                let create_hov = point_in(mx, my, create_x, by, create_w, 36.0);
                 draw_rounded_rect_gradient(
                     create_x,
                     by,
@@ -8689,7 +8689,7 @@ impl LauncherApp {
 
                 let cancel_w = 96.0;
                 let cancel_x = create_x - cancel_w - 10.0;
-                let cancel_hov = point_in_rect(mx, my, cancel_x, by, cancel_w, 36.0);
+                let cancel_hov = point_in(mx, my, cancel_x, by, cancel_w, 36.0);
                 draw_rounded_rect(cancel_x, by, cancel_w, 36.0, 9.0, palette::SURFACE2);
                 draw_rounded_rect_lines(cancel_x, by, cancel_w, 36.0, 9.0, 1.0, palette::LINE2);
                 let cancel_lbl = t("action_cancel");
@@ -8941,7 +8941,7 @@ impl LauncherApp {
 
         // Check for Update button (left)
         let chk_w = 148.0;
-        let chk_hov = point_in_rect(mx, my, mx0 + 24.0, by, chk_w, 36.0);
+        let chk_hov = point_in(mx, my, mx0 + 24.0, by, chk_w, 36.0);
         draw_rounded_rect(
             mx0 + 24.0,
             by,
@@ -8969,7 +8969,7 @@ impl LauncherApp {
         // Close button (right)
         let cl_w = 94.0;
         let cl_x = mx0 + mw - 24.0 - cl_w;
-        let cl_hov = point_in_rect(mx, my, cl_x, by, cl_w, 36.0);
+        let cl_hov = point_in(mx, my, cl_x, by, cl_w, 36.0);
         draw_rounded_rect(cl_x, by, cl_w, 36.0, 9.0, palette::SURFACE2);
         draw_rounded_rect_lines(cl_x, by, cl_w, 36.0, 9.0, 1.0, if cl_hov { palette::ACCENT } else { palette::LINE2 });
         let tw = fonts.measure(t("action_close"), 13.0, false).width;
@@ -8982,7 +8982,7 @@ impl LauncherApp {
         if (has_update || !entry.installed) && !entry.updating {
             let up_w = 152.0;
             let up_x = cl_x - up_w - 10.0;
-            let up_hov = point_in_rect(mx, my, up_x, by, up_w, 36.0);
+            let up_hov = point_in(mx, my, up_x, by, up_w, 36.0);
             draw_rounded_rect_gradient(
                 up_x,
                 by,
@@ -9057,7 +9057,7 @@ fn draw_nav_icon(tab: NavTab, cx: f32, cy: f32, color: Color) {
 fn draw_toggle(x: f32, y: f32, on: bool, mx: f32, my: f32, clicked: bool) -> bool {
     let w = 44.0;
     let h = 24.0;
-    let hov = point_in_rect(mx, my, x, y, w, h);
+    let hov = point_in(mx, my, x, y, w, h);
     if on {
         draw_rounded_rect_gradient(x, y, w, h, 12.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
         draw_circle(x + w - 12.0, y + 12.0, 8.5, palette::BTN_INK);
@@ -9067,10 +9067,6 @@ fn draw_toggle(x: f32, y: f32, on: bool, mx: f32, my: f32, clicked: bool) -> boo
         draw_circle(x + 12.0, y + 12.0, 8.0, palette::MUTED);
     }
     clicked && hov
-}
-
-fn point_in_rect(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32) -> bool {
-    px >= x && px <= x + w && py >= y && py <= y + h
 }
 
 fn wrap_lines(fonts: &Fonts, text: &str, size: f32, max_w: f32, max_lines: usize) -> Vec<String> {

@@ -260,6 +260,11 @@ fn measure_crisp_text(text: &str, size: f32, font: Option<&Font>) -> TextDimensi
     measure_text(text, font, size.round().clamp(1.0, 255.0) as u16, 1.0)
 }
 
+/// True when the point (px, py) is inside the box at (x, y) with size w x h.
+pub fn point_in(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32) -> bool {
+    px >= x && px <= x + w && py >= y && py <= y + h
+}
+
 pub fn with_alpha(c: Color, a: f32) -> Color {
     Color::new(c.r, c.g, c.b, a.clamp(0.0, 1.0))
 }

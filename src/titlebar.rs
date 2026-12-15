@@ -15,7 +15,9 @@
 use macroquad::prelude::*;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use crate::theme::palette;
+use crate::theme::{
+    draw_rounded_rect, draw_rounded_rect_lines, palette, point_in, with_alpha,
+};
 
 /// Height of the bar in pixels; same as the app's top bar.
 pub const HEIGHT: f32 = 66.0;
@@ -193,32 +195,6 @@ fn trim_separators(text: &str) -> &str {
     text.trim_end_matches([' ', '|'])
 }
 
-fn point_in(px: f32, py: f32, x: f32, y: f32, w: f32, h: f32) -> bool {
-    px >= x && px <= x + w && py >= y && py <= y + h
-}
-
-fn with_alpha(color: Color, alpha: f32) -> Color {
-    Color::new(color.r, color.g, color.b, alpha)
-}
-
-fn draw_rounded(x: f32, y: f32, w: f32, h: f32, r: f32, color: Color) {
-    let r = r.min(w * 0.5).min(h * 0.5);
-    draw_rectangle(x + r, y, w - r * 2.0, h, color);
-    draw_rectangle(x, y + r, r, h - r * 2.0, color);
-    draw_rectangle(x + w - r, y + r, r, h - r * 2.0, color);
-    draw_circle(x + r, y + r, r, color);
-    draw_circle(x + w - r, y + r, r, color);
-    draw_circle(x + r, y + h - r, r, color);
-    draw_circle(x + w - r, y + h - r, r, color);
-}
-
-fn draw_rect_lines(x: f32, y: f32, w: f32, h: f32, t: f32, color: Color) {
-    draw_rectangle(x, y, w, t, color);
-    draw_rectangle(x, y + h - t, w, t, color);
-    draw_rectangle(x, y, t, h, color);
-    draw_rectangle(x + w - t, y, t, h, color);
-}
-
 /// The bar only replaces the OS caption on Windows, where the window procedure
 /// hides the native caption and returns custom hit-test codes.
 pub fn enabled() -> bool {
@@ -336,7 +312,7 @@ impl TitleBar {
                 },
             );
         } else {
-            draw_rounded(
+            draw_rounded_rect(
                 pad,
                 (HEIGHT - icon_s) * 0.5,
                 icon_s,
@@ -379,7 +355,7 @@ impl TitleBar {
             let lit = hot == Some(button) || down == Some(button);
             if lit {
                 let bg = hover_bg(button);
-                draw_rounded(x, y, w, h, 9.0, bg);
+                draw_rounded_rect(x, y, w, h, 9.0, bg);
             }
             let cx = x + w * 0.5;
             let cy = y + h * 0.5;
@@ -390,10 +366,10 @@ impl TitleBar {
                 }
                 Button::Maximize => {
                     if maximized {
-                        draw_rect_lines(cx - 6.0, cy - 4.0, 10.0, 9.0, 1.7, ink);
-                        draw_rect_lines(cx - 3.0, cy - 7.0, 10.0, 9.0, 1.7, ink);
+                        draw_rounded_rect_lines(cx - 6.0, cy - 4.0, 10.0, 9.0, 0.0, 1.7, ink);
+                        draw_rounded_rect_lines(cx - 3.0, cy - 7.0, 10.0, 9.0, 0.0, 1.7, ink);
                     } else {
-                        draw_rect_lines(cx - 6.0, cy - 6.0, 12.0, 12.0, 1.7, ink);
+                        draw_rounded_rect_lines(cx - 6.0, cy - 6.0, 12.0, 12.0, 0.0, 1.7, ink);
                     }
                 }
                 Button::Close => {
