@@ -56,12 +56,12 @@ fn read_varint(buf: &[u8], offset: usize) -> Option<(u32, usize)> {
     let mut num_read = 0usize;
     let mut result = 0u32;
     loop {
+        if num_read >= 5 {
+            return None;
+        }
         let byte = *buf.get(offset + num_read)?;
         result |= ((byte & 0x7f) as u32) << (7 * num_read);
         num_read += 1;
-        if num_read > 5 {
-            return None;
-        }
         if (byte & 0x80) == 0 {
             return Some((result, offset + num_read));
         }
@@ -128,7 +128,9 @@ pub fn ping_minecraft_server(address: &str, timeout: Duration) -> ServerPingResu
                                 if let Some((json_len, after_jlen)) =
                                     read_varint(&received, after_id)
                                 {
-                                    let end = after_jlen + json_len as usize;
+                                    let Some(end) = after_jlen.checked_add(json_len as usize) else {
+                                        return offline();
+                                    };
                                     if received.len() >= end {
                                         if let Ok(text) =
                                             std::str::from_utf8(&received[after_jlen..end])
@@ -168,4 +170,25 @@ pub fn ping_minecraft_server(address: &str, timeout: Duration) -> ServerPingResu
     }
 
     offline()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_varint_rejects_overflow_and_truncation() {
+        assert_eq!(read_varint(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x00], 0), None);
+        assert_eq!(read_varint(&[0x80, 0x80], 0), None);
+        assert_eq!(read_varint(&[], 0), None);
+    }
+
+    #[test]
+    fn read_varint_reads_valid_values() {
+        assert_eq!(read_varint(&[0x00], 0), Some((0, 1)));
+        assert_eq!(read_varint(&[0x7f], 0), Some((127, 1)));
+        assert_eq!(read_varint(&[0x80, 0x01], 0), Some((128, 2)));
+        assert_eq!(read_varint(&[0xff, 0xff, 0xff, 0xff, 0x0f], 0), Some((u32::MAX, 5)));
+        assert_eq!(read_varint(&[0x05, 0x2a], 1), Some((42, 2)));
+    }
 }
