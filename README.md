@@ -76,7 +76,7 @@ How it works:
 - Each language is one file: **`assets/i18n/en.json`** and **`assets/i18n/nl.json`**. A file holds `code`, `name` (the language as it calls itself) and a `strings` block of flat `snake_case` keys.
 - **`build.rs`** collects every `assets/i18n/*.json` into `LANGUAGE_FILES`, so the app, the Settings chips and the tests all follow the folder.
 - **`src/i18n.rs`** is the runtime: `t("key")` for plain text, `tf("key", &[&args])` for texts with `{}` placeholders, `set_language`, `resolve` (saved setting → language) and `system_language` (`GetUserDefaultUILanguage` on Windows, `LC_ALL`/`LANG` elsewhere). A key that is missing in the chosen language shows the English text; an unknown or unreadable language falls back to English.
-- Tests in `src/i18n.rs` fail the build when a language misses a key, has an empty text, or when `src/ui.rs` draws a hard-coded literal.
+- Tests in `src/i18n.rs` fail the build when a language misses a key or has an empty text. A narrow check fails when `src/ui.rs` passes a literal string to `fonts.draw` or `fonts.draw_mono`; text through other helpers is not checked.
 
 **Adding a third language** needs no Rust change:
 

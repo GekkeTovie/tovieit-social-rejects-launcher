@@ -328,10 +328,10 @@ mod tests {
         assert_eq!(t("this_key_does_not_exist"), "this_key_does_not_exist");
     }
 
-    /// Proof that the UI has no English sentences of its own left: every visible
-    /// string is drawn through `t()`/`tf()` from the language files.
+    /// Narrow regression check: no direct `fonts.draw`/`fonts.draw_mono` call in
+    /// `ui.rs` passes a literal string. Text through other helpers is not checked.
     #[test]
-    fn ui_draws_no_hardcoded_text() {
+    fn ui_fonts_draw_has_no_literal_text() {
         let ui = include_str!("ui.rs");
         assert!(
             !ui.contains("fonts.draw(\""),
