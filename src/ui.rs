@@ -1089,6 +1089,15 @@ impl LauncherApp {
         }
     }
 
+    /// Remembers the window placement in the config and saves it.
+    pub fn set_window_geometry(&mut self, geometry: crate::model::WindowGeometry) {
+        if self.config.window.as_ref() == Some(&geometry) {
+            return;
+        }
+        self.config.window = Some(geometry);
+        self.save();
+    }
+
     pub fn refresh_readiness_for(&mut self, entry_id: &str) {
         if !self.persist_changes {
             return;
@@ -3215,10 +3224,8 @@ impl LauncherApp {
 
     pub fn draw(&mut self, fonts: &Fonts, assets: &StillBellAssets, interactive: bool) {
         let sw = screen_width();
-        // `inset()` is the height of our own title bar: the scene starts below it.
-        let sh = screen_height() - crate::titlebar::inset();
-        let (mx, mut my) = mouse_position();
-        my -= crate::titlebar::inset();
+        let sh = screen_height();
+        let (mx, my) = mouse_position();
         let overlay_open = self.has_any_overlay();
         let clicked = interactive && is_mouse_button_pressed(MouseButton::Left) && !overlay_open
             && !self.manual_toast_click(fonts, sw, sh - STATUS_BAR_H, mx, my);
@@ -9183,11 +9190,12 @@ thread_local! {
     static CLIPS: RefCell<Vec<ClipRect>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Rect of a clip in window pixels: the title bar sits above the app world.
+/// Rect of a clip in window pixels. The native caption sits above the client
+/// area and is not part of the app scene.
 fn clip_in_window(x: f32, y: f32, w: f32, h: f32) -> (i32, i32, i32, i32) {
     (
         x as i32,
-        (y + crate::titlebar::inset()) as i32,
+        y as i32,
         w.max(0.0) as i32,
         h.max(0.0) as i32,
     )
@@ -9213,16 +9221,6 @@ pub(crate) fn clip_pop() {
             .map(|&(x, y, w, h)| clip_in_window(x, y, w, h));
         apply_clip(rect);
     });
-}
-
-/// Clears every clip and the scissor rectangle.
-///
-/// The title bar is drawn over the whole window, above every page. A clip that
-/// is still open would cut the bar away and leave the strip behind it, so the
-/// bar is drawn with no clip at all.
-pub(crate) fn clear_clips() {
-    CLIPS.with(|clips| clips.borrow_mut().clear());
-    apply_clip(None);
 }
 
 fn apply_clip(rect: Option<(i32, i32, i32, i32)>) {
@@ -9350,12 +9348,12 @@ mod tests {
 
     #[test]
     fn a_page_is_clipped_below_the_top_bar() {
-        // A 1280x760 window: title bar 66, top bar 66 and status bar 30, so the
-        // page gets 1036 by 598 and starts one title bar lower on screen.
+        // A 1280x760 client area: top bar 66 and status bar 30, so the page
+        // gets 1036 by 598 and starts below the app top bar.
         let (x, y, w, h) = clip_in_window(244.0, 66.0, 1036.0, 598.0);
         assert_eq!(x, 244);
-        assert_eq!(y, (66.0 + crate::titlebar::inset()) as i32);
-        assert!(y >= 66, "the page never starts in the title bar");
+        assert_eq!(y, 66);
+        assert!(y >= 66, "the page starts below the app top bar");
         assert_eq!((w, h), (1036, 598));
     }
 
@@ -9368,8 +9366,8 @@ mod tests {
     #[test]
     fn the_status_bar_keeps_its_text_inside_the_window() {
         // Measured on the 1280x760 screenshot: the shortcuts line runs about
-        // 500 pixels with the F11 hint, the totals line 157.
-        let left_w = 500.0;
+        // 450 pixels, the totals line 157.
+        let left_w = 450.0;
         let right_w = 157.0;
         let sidebar_w = 244.0;
         for window_w in [1280.0f32, 900.0, 600.0, 480.0, 360.0] {
@@ -9401,8 +9399,8 @@ mod tests {
 
     #[test]
     fn the_sidebar_leaves_no_room_for_a_brand_block() {
-        // The name and logo belong to the title bar. A brand block in the sidebar
-        // pushes the first navigation item down: 0.6.7 started it at 104 px.
+        // A brand block in the sidebar pushes the first navigation item down:
+        // 0.6.7 started it at 104 px; the native caption already shows the name.
         assert!(
             NAV_LIST_TOP < 70.0,
             "the list starts at {NAV_LIST_TOP} px, which leaves room for a brand block"

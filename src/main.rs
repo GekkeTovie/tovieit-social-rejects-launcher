@@ -15,7 +15,7 @@ mod pack_updater;
 mod paths;
 mod release_source;
 mod report;
-mod titlebar;
+mod window;
 mod selftest;
 mod theme;
 mod ui;
@@ -50,7 +50,6 @@ struct CliOptions {
     preview_community: bool,
     preview_settings: bool,
     preview_report: bool,
-    fullscreen_test: Option<PathBuf>,
     lang: Option<String>,
     install_only: bool,
     uninstall: bool,
@@ -72,7 +71,6 @@ fn parse_cli() -> CliOptions {
     let mut preview_community = false;
     let mut preview_settings = false;
     let mut preview_report = false;
-    let mut fullscreen_test = None;
     let mut lang: Option<String> = None;
     let mut install_only = false;
     let mut uninstall = false;
@@ -129,12 +127,6 @@ fn parse_cli() -> CliOptions {
             "--preview-report" => {
                 preview_report = true;
             }
-            "--fullscreen-test" => {
-                if let Some(val) = args.get(i + 1) {
-                    fullscreen_test = Some(PathBuf::from(val));
-                    i += 1;
-                }
-            }
             "--lang" => {
                 if let Some(val) = args.get(i + 1) {
                     lang = Some(val.clone());
@@ -170,7 +162,6 @@ fn parse_cli() -> CliOptions {
         preview_community,
         preview_settings,
         preview_report,
-        fullscreen_test,
         lang,
         install_only,
         uninstall,
@@ -413,19 +404,18 @@ fn lower_window_without_focus() {
 #[cfg(not(windows))]
 fn lower_window_without_focus() {}
 
-/// Ensures the interactive launcher window is restored, visible, and brought cleanly to the front.
+/// Brings the already shown launcher window to the front without changing its
+/// placement or maximized state.
 #[cfg(windows)]
 fn bring_window_to_front() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, SetForegroundWindow, SetWindowPos, ShowWindow, HWND_NOTOPMOST,
-        HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW,
+        BringWindowToTop, SetForegroundWindow, SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
     };
 
     unsafe {
         let hwnd = find_miniquad_hwnd();
         if !hwnd.is_null() {
-            ShowWindow(hwnd, SW_RESTORE);
-            ShowWindow(hwnd, SW_SHOW);
             SetWindowPos(
                 hwnd,
                 HWND_TOPMOST,
@@ -484,9 +474,7 @@ fn window_conf() -> Conf {
         let _ = installer::uninstall_from_programs();
         std::process::exit(0);
     }
-    let automated = cli.screenshot_path.is_some()
-        || cli.self_test_path.is_some()
-        || cli.fullscreen_test.is_some();
+    let automated = cli.screenshot_path.is_some() || cli.self_test_path.is_some();
     if !automated && !cli.no_self_install && !cli.just_installed {
         if installer::maybe_auto_install_and_relaunch() {
             std::process::exit(0);
@@ -495,11 +483,21 @@ fn window_conf() -> Conf {
     if automated {
         record_previous_foreground_window();
     }
+    let saved_window = if automated {
+        None
+    } else {
+        crate::model::load_saved_window_geometry()
+    };
+    let (window_width, window_height) = crate::window::initial_client_size(saved_window.as_ref());
     Conf {
         window_title: "TovieIT | Social Rejects Launcher".to_owned(),
-        window_width: 1280,
-        window_height: 760,
+        window_width: window_width as i32,
+        window_height: window_height as i32,
         window_resizable: true,
+        // Keep the process DPI-unaware so Windows virtualises the whole window in
+        // one coordinate space at 100%, 125% and 150% scaling. Mouse coordinates
+        // and the drawn client area stay aligned; miniquad has no per-monitor DPI
+        // change handler, so becoming DPI-aware could mix two coordinate spaces.
         high_dpi: false,
         sample_count: 4,
         icon: Some(miniquad::conf::Icon {
@@ -738,9 +736,7 @@ fn run_linux_check() -> i32 {
 
 async fn app_main() {
     let cli = parse_cli();
-    let automated = cli.screenshot_path.is_some()
-        || cli.self_test_path.is_some()
-        || cli.fullscreen_test.is_some();
+    let automated = cli.screenshot_path.is_some() || cli.self_test_path.is_some();
     let fonts = Fonts::load();
     let assets = StillBellAssets::load();
     let mut app = LauncherApp::new(!automated);
@@ -780,42 +776,28 @@ async fn app_main() {
         app.open_report_preview("HDR colours look washed out in fullscreen");
     }
     let mut self_test = cli.self_test_path.as_ref().map(|_| SelfTestRunner::new(&app));
-    let mut title_bar = titlebar::TitleBar::new();
-    if titlebar::enabled() {
-        title_bar.load_icon();
-    }
+    let mut window_tracker = crate::window::WindowTracker::new(if automated {
+        None
+    } else {
+        app.config.window.clone()
+    });
 
-    let save_shot = |path: &std::path::Path| {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let image = get_screen_data();
-        image.export_png(path.to_string_lossy().as_ref());
-    };
-    let mut fullscreen_report: Option<crate::display_guard::RestoreReport> = None;
     let mut frame_count: u32 = 0;
     let mut window_positioned = false;
     let mut window_shown = false;
-    let mut window_box_seen: Option<(i32, i32, i32, i32)> = None;
 
     prevent_quit();
 
     loop {
         if is_quit_requested() {
-            titlebar::restore_display_before_exit();
+            if !automated {
+                if let Some(geometry) = window_tracker.current() {
+                    app.set_window_geometry(geometry);
+                }
+                crate::window::log_window_trace("window exit");
+            }
             std::process::exit(0);
         }
-
-        // Miniquad applies fullscreen and size changes on the next frame; keep
-        // the fullscreen guard and launcher frame up to date before F11 can
-        // start another switch.
-        titlebar::maintain_fullscreen_window();
-        // F11 switches fullscreen; the display state is guarded.
-        titlebar::handle_fullscreen_shortcut();
-
-        // Did the window move or change size since the last frame?
-        let box_changed = titlebar::enabled()
-            && titlebar::moved_since(&mut window_box_seen, titlebar::window_box());
 
         if !window_positioned {
             if automated {
@@ -825,13 +807,13 @@ async fn app_main() {
                 // Windows shows a new window at once, so without this the desktop
                 // shows a white, half-drawn launcher for the first frames.
                 #[cfg(windows)]
-                titlebar::hide_until_first_frame(find_miniquad_hwnd());
+                window::hide_until_first_frame(find_miniquad_hwnd());
             }
-            #[cfg(windows)]
-            if titlebar::enabled() {
-                // Replace the OS caption with our own bar once the window exists.
-                titlebar::install(find_miniquad_hwnd());
-            }
+            window::apply_startup_geometry(if automated {
+                None
+            } else {
+                app.config.window.as_ref()
+            });
             window_positioned = true;
         }
 
@@ -839,35 +821,31 @@ async fn app_main() {
         let scripted = self_test.as_mut().map(|st| st.next_input());
 
         app.update_simulation(dt, scripted);
-        if titlebar::enabled() {
-            titlebar::apply_camera();
-        }
         app.draw(&fonts, &assets, !automated);
-        if titlebar::enabled() {
-            // The bar is drawn last, in screen space, so it stays on top.
-            // Any clip that is still open is cleared first: a clip would cut
-            // the bar away and leave the strip above the page empty.
-            crate::ui::clear_clips();
-            set_default_camera();
-            title_bar.draw(&fonts);
-            // Windows keeps its own copy of the window and copies a frame only
-            // where it thinks the window changed, so after a move the strip the
-            // bar sits in could keep old pixels. Ask for the whole window after
-            // the frame is drawn, so the copy that follows carries the new bar.
-            if box_changed {
-                titlebar::repaint();
-            }
-        }
 
         if !window_shown {
-            // The first frame is complete: show the window now.
+            // The first frame is complete: show the window now. A saved
+            // maximized window is revealed maximized; it never becomes
+            // borderless or fullscreen.
             if !automated {
+                let maximized = app
+                    .config
+                    .window
+                    .as_ref()
+                    .map(|g| g.maximized)
+                    .unwrap_or(false);
+                window::reveal_window(maximized);
                 bring_window_to_front();
-                // Showing the window can reuse old pixels at the top, so ask for
-                // one full copy now that the bar has been drawn.
-                titlebar::repaint();
+                crate::window::log_window_trace("window startup");
             }
             window_shown = true;
+        }
+
+        if !automated {
+            if let Some(geometry) = window_tracker.poll(get_time()) {
+                app.set_window_geometry(geometry);
+                crate::window::log_window_trace("window changed");
+            }
         }
 
 
@@ -887,31 +865,6 @@ async fn app_main() {
         }
 
         frame_count += 1;
-
-        if let Some(dir) = &cli.fullscreen_test {
-            match frame_count {
-                60 => {
-                    save_shot(&dir.join("fullscreen-before.png"));
-                    let _ = titlebar::toggle_fullscreen();
-                }
-                360 => save_shot(&dir.join("fullscreen-during.png")),
-                361 => fullscreen_report = titlebar::toggle_fullscreen(),
-                480 => {
-                    save_shot(&dir.join("fullscreen-after.png"));
-                    if let Some(report) = &fullscreen_report {
-                        let line = report.summary();
-                        println!("{}", line);
-                        let _ = std::fs::write(
-                            dir.join("fullscreen-report.txt"),
-                            format!("{}\n", line),
-                        );
-                    }
-                    titlebar::restore_display_before_exit();
-                    std::process::exit(0);
-                }
-                _ => {}
-            }
-        }
 
         if let Some(shot_path) = &cli.screenshot_path {
             if frame_count == 120 {

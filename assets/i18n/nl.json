@@ -26,7 +26,7 @@
     "topbar_items": "{} items",
     "topbar_partner_one": "1 partnerproject",
     "topbar_partners": "{} partnerprojecten",
-    "status_shortcuts": "Sneltoetsen: 1-7 Tabs  •  / Zoeken  •  N App toevoegen  •  L Console  •  U Vernieuwen  •  F11 Volledig scherm",
+    "status_shortcuts": "Sneltoetsen: 1-7 Tabs  •  / Zoeken  •  N App toevoegen  •  L Console  •  U Vernieuwen",
     "status_totals": "{} titels  •  {} updates beschikbaar",
     "status_running": "Actief: {} • PID {}",
     "status_phase": "{} ({}%)",
