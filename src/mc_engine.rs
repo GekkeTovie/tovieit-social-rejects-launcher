@@ -274,6 +274,7 @@ impl GameRunner {
         // leave it that way. Record the state before Java starts, so the monitor
         // thread can put it back when the game exits.
         let display_state = crate::display_guard::capture();
+        crate::display_guard::log_trace("game launch display", &display_state);
 
         for sub in ["java", "jna", "lwjgl", "netty"] {
             let _ = fs::create_dir_all(spec.natives_dir.join(sub));
@@ -391,6 +392,8 @@ impl GameRunner {
             std::thread::sleep(Duration::from_millis(250));
             let exit_status = {
                 let Ok(mut guard) = child_arc.lock() else {
+                    let before = crate::display_guard::capture();
+                    crate::display_guard::log_trace("game exit before restore display", &before);
                     let restore = crate::display_guard::restore(&display_state);
                     append_state_log(
                         &state_arc,
@@ -435,6 +438,8 @@ impl GameRunner {
                         }
                     }
                 }
+                let before = crate::display_guard::capture();
+                crate::display_guard::log_trace("game exit before restore display", &before);
                 let mut restore = crate::display_guard::restore(&display_state);
                 if !restore.changed() {
                     let reset = crate::display_guard::reset_colours();
@@ -447,6 +452,8 @@ impl GameRunner {
                     &format!("[TovieIT | SR] {}", restore.summary()),
                 );
                 let _ = crate::report::log_event(&format!("game exit: {}", restore.summary()));
+                let after = crate::display_guard::capture();
+                crate::display_guard::log_trace("game exit display", &after);
                 break;
             }
         });

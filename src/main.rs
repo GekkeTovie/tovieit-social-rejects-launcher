@@ -806,6 +806,10 @@ async fn app_main() {
             std::process::exit(0);
         }
 
+        // Miniquad applies fullscreen and size changes on the next frame; keep
+        // the fullscreen guard and launcher frame up to date before F11 can
+        // start another switch.
+        titlebar::maintain_fullscreen_window();
         // F11 switches fullscreen; the display state is guarded.
         titlebar::handle_fullscreen_shortcut();
 

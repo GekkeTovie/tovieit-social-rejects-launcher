@@ -62,12 +62,27 @@ pub struct HdrTarget {
     pub hdr_on: bool,
     pub supported: bool,
     pub modern: bool,
+    pub active_mode: u32,
+    pub value: u32,
+    pub encoding: u32,
+    pub bits: u32,
 }
 
 impl HdrTarget {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn differs_from(&self, other: &HdrTarget) -> bool {
         self.hdr_on != other.hdr_on
+    }
+
+    /// Name of `DISPLAYCONFIG_ADVANCED_COLOR_MODE` for the log.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn mode_label(&self) -> &'static str {
+        match self.active_mode {
+            0 => "SDR",
+            1 => "WCG",
+            2 => "HDR",
+            _ => "other",
+        }
     }
 }
 
@@ -104,6 +119,41 @@ pub struct ModeEntry {
 pub struct DisplayState {
     pub modes: Vec<ModeEntry>,
     pub hdr: Vec<HdrTarget>,
+}
+
+impl DisplayState {
+    /// One line per active display target and per display mode, for the
+    /// launcher log. A report carries the last lines of that log, so a user
+    /// can send the display trace with a problem report.
+    pub fn trace_lines(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for (i, target) in self.hdr.iter().enumerate() {
+            out.push(format!(
+                "display {} target {}: HDR={} active={} supported={} modern_api={} raw=0x{:X} encoding={} bits={}",
+                i + 1,
+                target.target_id,
+                target.hdr_on,
+                target.mode_label(),
+                target.supported,
+                target.modern,
+                target.value,
+                target.encoding,
+                target.bits
+            ));
+        }
+        for entry in &self.modes {
+            out.push(format!("display mode {}: {}", entry.device, entry.mode));
+        }
+        out
+    }
+}
+
+/// Writes every trace line of a display snapshot to the launcher log with a
+/// shared prefix, so a problem report carries it.
+pub fn log_trace(prefix: &str, state: &DisplayState) {
+    for line in state.trace_lines() {
+        let _ = crate::report::log_event(&format!("{}: {}", prefix, line));
+    }
 }
 
 /// What a restore did, for the game log and the launcher log.
@@ -308,6 +358,10 @@ mod platform {
                 // Bit 4 is `highDynamicRangeSupported`.
                 supported: info.value & (1 << 4) != 0,
                 modern: true,
+                active_mode: info.active_color_mode,
+                value: info.value,
+                encoding: info.color_encoding,
+                bits: info.bits_per_color_channel,
             };
         }
 
@@ -321,6 +375,10 @@ mod platform {
                 hdr_on: false,
                 supported: false,
                 modern: true,
+                active_mode: 0,
+                value: 0,
+                encoding: 0,
+                bits: 0,
             };
         }
 
@@ -338,16 +396,32 @@ mod platform {
                 hdr_on: false,
                 supported: false,
                 modern: false,
+                active_mode: 0,
+                value: 0,
+                encoding: 0,
+                bits: 0,
             };
         }
         let value = legacy.Anonymous.value;
+        let enabled = (value & 2) != 0;
+        let hdr_on = enabled && legacy.colorEncoding != 0;
         HdrTarget {
             adapter_low: path.targetInfo.adapterId.LowPart,
             adapter_high: path.targetInfo.adapterId.HighPart,
             target_id: path.targetInfo.id,
-            hdr_on: (value & 2) != 0 && legacy.colorEncoding != 0,
+            hdr_on,
             supported: (value & 1) != 0,
             modern: false,
+            active_mode: if hdr_on {
+                2
+            } else if enabled {
+                1
+            } else {
+                0
+            },
+            value,
+            encoding: legacy.colorEncoding as u32,
+            bits: legacy.bitsPerColorChannel,
         }
     }
 
@@ -580,6 +654,10 @@ mod tests {
             hdr_on: on,
             supported,
             modern,
+            active_mode: if on { 2 } else { 0 },
+            value: if on { 0x73 } else { 0x51 },
+            encoding: 0,
+            bits: 8,
         }
     }
 
@@ -685,5 +763,27 @@ mod tests {
             report.summary(),
             "Display settings restored: 1 HDR state(s). 1 call(s) failed."
         );
+    }
+
+    #[test]
+    fn the_trace_lists_each_hdr_target_and_mode() {
+        let state = DisplayState {
+            hdr: vec![hdr(256, true, true, true), hdr(260, false, true, true)],
+            modes: vec![ModeEntry {
+                device: "DISPLAY1".to_string(),
+                mode: mode(3440, 1440, 180, 32),
+            }],
+        };
+        let lines = state.trace_lines();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(
+            lines[0],
+            "display 1 target 256: HDR=true active=HDR supported=true modern_api=true raw=0x73 encoding=0 bits=8"
+        );
+        assert_eq!(
+            lines[1],
+            "display 2 target 260: HDR=false active=SDR supported=true modern_api=true raw=0x51 encoding=0 bits=8"
+        );
+        assert_eq!(lines[2], "display mode DISPLAY1: 3440x1440 180 Hz 32-bit");
     }
 }

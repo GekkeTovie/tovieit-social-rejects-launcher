@@ -11,6 +11,8 @@
 use macroquad::miniquad::{window::set_mouse_cursor, CursorIcon};
 use macroquad::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(windows)]
+use std::sync::atomic::AtomicU32;
 use std::sync::Mutex;
 
 use crate::display_guard::{self, DisplayState, RestoreReport};
@@ -492,8 +494,7 @@ pub fn install(hwnd: windows_sys::Win32::Foundation::HWND) {
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AdjustWindowRectEx, GetClientRect, GetWindowLongW, GetWindowRect, SetWindowLongW,
-        SetWindowPos, GWL_EXSTYLE, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOZORDER, WS_CAPTION,
-        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+        SetWindowPos, GWL_EXSTYLE, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOZORDER,
     };
     if hwnd.is_null() {
         return;
@@ -513,11 +514,7 @@ pub fn install(hwnd: windows_sys::Win32::Foundation::HWND) {
 
         // Drop the caption and the OS maximize box: this bar handles double
         // click itself, so the system must not maximize on its own.
-        let new_style = (style & !(WS_CAPTION | WS_MAXIMIZEBOX))
-            | WS_POPUP
-            | WS_THICKFRAME
-            | WS_MINIMIZEBOX
-            | WS_SYSMENU;
+        let new_style = custom_frame_style(style);
         SetWindowLongW(hwnd, GWL_STYLE, new_style as i32);
 
         // Keep the client area exactly as it is, with the frame of the new style.
@@ -716,12 +713,156 @@ fn is_maximized() -> bool {
     false
 }
 
+/// A rectangle in screen pixels, with the width and height kept positive.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct WindowRect {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+// Window style bits used by the fullscreen guard and the log trace.
+#[cfg(any(windows, test))]
+const WS_BORDER: u32 = 0x0080_0000;
+#[cfg(any(windows, test))]
+const WS_DLGFRAME: u32 = 0x0040_0000;
+#[cfg(any(windows, test))]
+const WS_CAPTION: u32 = WS_BORDER | WS_DLGFRAME;
+#[cfg(any(windows, test))]
+const WS_POPUP: u32 = 0x8000_0000;
+#[cfg(any(windows, test))]
+const WS_THICKFRAME: u32 = 0x0004_0000;
+#[cfg(any(windows, test))]
+const WS_VISIBLE: u32 = 0x1000_0000;
+#[cfg(any(windows, test))]
+const WS_MINIMIZEBOX: u32 = 0x0002_0000;
+#[cfg(any(windows, test))]
+const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
+#[cfg(any(windows, test))]
+const WS_SYSMENU: u32 = 0x0008_0000;
+
+/// Outer rectangle for the fullscreen guard.
+///
+/// A borderless window that covers the monitor rectangle exactly matches the
+/// WGL/OpenGL fullscreen condition that has been reported to leave Windows 11
+/// Advanced Color (HDR) desktops and taskbars tinted, especially on NVIDIA
+/// systems. One pixel of border on each side puts the outer rectangle around
+/// the monitor instead of on it and gives the window a border; the client area
+/// stays exactly monitor-sized, so the launcher draws at the same resolution.
+#[cfg(any(windows, test))]
+fn composited_fullscreen_rect(monitor: WindowRect) -> WindowRect {
+    WindowRect {
+        x: monitor.x - 1,
+        y: monitor.y - 1,
+        w: monitor.w + 2,
+        h: monitor.h + 2,
+    }
+}
+
+/// Fullscreen window style with a border and no caption.
+#[cfg(any(windows, test))]
+fn composited_fullscreen_style(style: u32) -> u32 {
+    (style | WS_POPUP | WS_VISIBLE | WS_BORDER) & !(WS_DLGFRAME | WS_THICKFRAME)
+}
+
+/// Window style the launcher uses when it is not fullscreen.
+#[cfg(any(windows, test))]
+fn custom_frame_style(style: u32) -> u32 {
+    (style & !(WS_CAPTION | WS_MAXIMIZEBOX))
+        | WS_POPUP
+        | WS_THICKFRAME
+        | WS_MINIMIZEBOX
+        | WS_SYSMENU
+}
+
+/// True while the OS frame (thick frame or caption) is still there, which means
+/// miniquad has not applied its queued fullscreen request yet.
+#[cfg(any(windows, test))]
+fn waiting_for_fullscreen_request(style: u32) -> bool {
+    style & (WS_THICKFRAME | WS_DLGFRAME) != 0
+}
+
+/// True when the fullscreen window needs the border/overscan guard.
+#[cfg(any(windows, test))]
+fn needs_fullscreen_guard(style: u32, outer: WindowRect, expected: WindowRect) -> bool {
+    let bordered = style & WS_BORDER != 0 && style & WS_DLGFRAME == 0;
+    !bordered || outer != expected
+}
+
+/// True when miniquad's queued windowed requests are applied and the saved
+/// client size is back.
+#[cfg(any(windows, test))]
+fn restore_ready(style: u32, client: WindowRect, saved_w: u32, saved_h: u32) -> bool {
+    let windowed = (style & WS_CAPTION) == WS_CAPTION;
+    windowed && client.w == saved_w as i32 && client.h == saved_h as i32
+}
+
+/// Frames to wait for miniquad's queued window restore before forcing it.
+#[cfg(any(windows, test))]
+const RESTORE_WAIT_FRAMES: u32 = 30;
+
+#[cfg(any(windows, test))]
+fn restore_timed_out(waits: u32) -> bool {
+    waits >= RESTORE_WAIT_FRAMES
+}
+
+/// One log line with the window style and rectangles.
+#[cfg(any(windows, test))]
+fn format_window_trace(
+    style: u32,
+    outer: WindowRect,
+    client: WindowRect,
+    monitor: WindowRect,
+) -> String {
+    let border = style & WS_BORDER != 0;
+    let caption = (style & WS_CAPTION) == WS_CAPTION;
+    format!(
+        "style=0x{:08X} popup={} border={} caption={} outer=({}, {}) {}x{} client={}x{} monitor=({}, {}) {}x{} exact_monitor_rect={} client_matches_monitor={}",
+        style,
+        style & WS_POPUP != 0,
+        border,
+        caption,
+        outer.x,
+        outer.y,
+        outer.w,
+        outer.h,
+        client.w,
+        client.h,
+        monitor.x,
+        monitor.y,
+        monitor.w,
+        monitor.h,
+        outer == monitor,
+        client.w == monitor.w && client.h == monitor.h
+    )
+}
+
 /// True while the launcher is in its own fullscreen mode.
 static IS_FULLSCREEN: AtomicBool = AtomicBool::new(false);
 /// The display state from before fullscreen started, while it is on.
 static FULLSCREEN_DISPLAY_STATE: Mutex<Option<DisplayState>> = Mutex::new(None);
-/// Client size and window position from before fullscreen started.
-static FULLSCREEN_WINDOW: Mutex<Option<(u32, u32, Option<(i32, i32)>)>> = Mutex::new(None);
+
+#[derive(Clone, Copy)]
+struct FullscreenReturn {
+    client_w: u32,
+    client_h: u32,
+    position: Option<(i32, i32)>,
+    #[cfg(windows)]
+    monitor: Option<WindowRect>,
+}
+
+/// Client size, window position and monitor from before fullscreen started.
+static FULLSCREEN_WINDOW: Mutex<Option<FullscreenReturn>> = Mutex::new(None);
+/// Window to put back once miniquad applied the queued windowed requests.
+#[cfg(windows)]
+static FULLSCREEN_RESTORE: Mutex<Option<FullscreenReturn>> = Mutex::new(None);
+#[cfg(windows)]
+static FULLSCREEN_RESTORE_WAITS: AtomicU32 = AtomicU32::new(0);
+/// Last fullscreen guard trace written to the log.
+#[cfg(windows)]
+static LAST_FULLSCREEN_TRACE: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn is_fullscreen() -> bool {
     IS_FULLSCREEN.load(Ordering::Relaxed)
@@ -730,6 +871,16 @@ pub fn is_fullscreen() -> bool {
 /// F11 switches between the window and fullscreen.
 pub fn handle_fullscreen_shortcut() {
     if is_key_pressed(KeyCode::F11) {
+        #[cfg(windows)]
+        if FULLSCREEN_RESTORE
+            .lock()
+            .map(|slot| slot.is_some())
+            .unwrap_or(false)
+        {
+            // Wait until the window from before fullscreen is back before a
+            // new switch can record the intermediate caption window.
+            return;
+        }
         let _ = toggle_fullscreen();
     }
 }
@@ -741,28 +892,55 @@ pub fn handle_fullscreen_shortcut() {
 pub fn toggle_fullscreen() -> Option<RestoreReport> {
     let on = !IS_FULLSCREEN.load(Ordering::Relaxed);
     if on {
+        let display = display_guard::capture();
+        display_guard::log_trace("fullscreen enter display", &display);
         if let Ok(mut slot) = FULLSCREEN_DISPLAY_STATE.lock() {
-            *slot = Some(display_guard::capture());
+            *slot = Some(display);
         }
-        let size = (screen_width() as u32, screen_height() as u32);
-        let position = window_box().map(|(x, y, _, _)| (x, y));
+        let info = FullscreenReturn {
+            client_w: screen_width() as u32,
+            client_h: screen_height() as u32,
+            position: window_box().map(|(x, y, _, _)| (x, y)),
+            #[cfg(windows)]
+            monitor: current_monitor(),
+        };
         if let Ok(mut slot) = FULLSCREEN_WINDOW.lock() {
-            *slot = Some((size.0, size.1, position));
+            *slot = Some(info);
         }
-    }
-    macroquad::miniquad::window::set_fullscreen(on);
-    IS_FULLSCREEN.store(on, Ordering::Relaxed);
-    if on {
+        #[cfg(windows)]
+        {
+            if let Ok(mut slot) = FULLSCREEN_RESTORE.lock() {
+                *slot = None;
+            }
+            FULLSCREEN_RESTORE_WAITS.store(0, Ordering::Relaxed);
+            if let Ok(mut slot) = LAST_FULLSCREEN_TRACE.lock() {
+                *slot = None;
+            }
+        }
+        // Miniquad queues this request and applies it on the next frame; the
+        // border guard runs from `maintain_fullscreen_window` after that.
+        macroquad::miniquad::window::set_fullscreen(true);
+        IS_FULLSCREEN.store(true, Ordering::Relaxed);
         return None;
     }
-    // Miniquad leaves the window at the monitor size after fullscreen. Put the
-    // window back where it was, so leaving fullscreen really returns the window.
-    if let Ok(mut slot) = FULLSCREEN_WINDOW.lock() {
-        if let Some((w, h, position)) = slot.take() {
-            macroquad::miniquad::window::set_window_size(w, h);
-            if let Some((x, y)) = position {
-                place_window(x, y);
+    macroquad::miniquad::window::set_fullscreen(false);
+    IS_FULLSCREEN.store(false, Ordering::Relaxed);
+    // Miniquad leaves the window at the monitor size after fullscreen, with the
+    // OS caption back. Queue the old client size; the next frame puts the
+    // launcher's own frame and saved position back once miniquad has applied it.
+    let saved = FULLSCREEN_WINDOW.lock().ok().and_then(|mut slot| slot.take());
+    if let Some(saved) = saved {
+        macroquad::miniquad::window::set_window_size(saved.client_w, saved.client_h);
+        #[cfg(windows)]
+        {
+            if let Ok(mut slot) = FULLSCREEN_RESTORE.lock() {
+                *slot = Some(saved);
             }
+            FULLSCREEN_RESTORE_WAITS.store(0, Ordering::Relaxed);
+        }
+        #[cfg(not(windows))]
+        if let Some((x, y)) = saved.position {
+            place_window(x, y);
         }
     }
     let state = FULLSCREEN_DISPLAY_STATE
@@ -770,6 +948,8 @@ pub fn toggle_fullscreen() -> Option<RestoreReport> {
         .ok()
         .and_then(|mut slot| slot.take());
     let state = state?;
+    let before = display_guard::capture();
+    display_guard::log_trace("fullscreen exit before restore display", &before);
     let mut report = display_guard::restore(&state);
     if !report.changed() {
         let reset = display_guard::reset_colours();
@@ -778,7 +958,288 @@ pub fn toggle_fullscreen() -> Option<RestoreReport> {
         }
     }
     let _ = crate::report::log_event(&format!("fullscreen exit: {}", report.summary()));
+    let after = display_guard::capture();
+    display_guard::log_trace("fullscreen exit display", &after);
     Some(report)
+}
+
+/// Runs once per frame after miniquad applied its queued window requests.
+///
+/// `set_fullscreen` and `set_window_size` are queued by miniquad and run on the
+/// next frame. A style change right after the call would be overwritten, so the
+/// border guard and the windowed chrome are applied here instead.
+pub fn maintain_fullscreen_window() {
+    #[cfg(windows)]
+    {
+        if IS_FULLSCREEN.load(Ordering::Relaxed) {
+            let target = FULLSCREEN_WINDOW
+                .lock()
+                .ok()
+                .and_then(|slot| *slot)
+                .and_then(|info| info.monitor);
+            guard_fullscreen_window(target);
+        } else {
+            let pending = FULLSCREEN_RESTORE.lock().ok().and_then(|slot| *slot);
+            if let Some(saved) = pending {
+                let waits = FULLSCREEN_RESTORE_WAITS
+                    .fetch_add(1, Ordering::Relaxed)
+                    .saturating_add(1);
+                if restore_windowed_chrome(saved, restore_timed_out(waits)) {
+                    if let Ok(mut slot) = FULLSCREEN_RESTORE.lock() {
+                        *slot = None;
+                    }
+                    FULLSCREEN_RESTORE_WAITS.store(0, Ordering::Relaxed);
+                    if let Ok(mut slot) = LAST_FULLSCREEN_TRACE.lock() {
+                        *slot = None;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Puts a border around the fullscreen window and moves its outer rectangle
+/// one pixel past the monitor on every side. The client area is then exactly
+/// the monitor rectangle, while the window itself is not. Runs again when
+/// something resets the style or rectangle.
+#[cfg(windows)]
+fn guard_fullscreen_window(target_monitor: Option<WindowRect>) {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, GetWindowRect, IsIconic, SetWindowLongW, SetWindowPos, GWL_STYLE,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
+    };
+    let handle = hwnd();
+    if handle.is_null() || unsafe { IsIconic(handle) } != 0 {
+        return;
+    }
+    // Use the monitor from before fullscreen while it still exists; after an
+    // unplug or layout change fall back to the monitor that holds the window.
+    let Some(monitor) = target_monitor
+        .filter(|rect| monitor_exists(*rect))
+        .or_else(|| monitor_bounds(handle))
+    else {
+        return;
+    };
+    let expected = composited_fullscreen_rect(monitor);
+    unsafe {
+        let style = GetWindowLongW(handle, GWL_STYLE) as u32;
+        // Miniquad's queued fullscreen request has not run yet while the
+        // windowed frame is still there. Wait one frame so the guard starts
+        // from the real fullscreen style.
+        if waiting_for_fullscreen_request(style) {
+            return;
+        }
+        let mut outer = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetWindowRect(handle, &mut outer) == 0 {
+            return;
+        }
+        let current = WindowRect {
+            x: outer.left,
+            y: outer.top,
+            w: outer.right - outer.left,
+            h: outer.bottom - outer.top,
+        };
+        if needs_fullscreen_guard(style, current, expected) {
+            let new_style = composited_fullscreen_style(style);
+            if new_style != style {
+                SetWindowLongW(handle, GWL_STYLE, new_style as i32);
+            }
+            SetWindowPos(
+                handle,
+                std::ptr::null_mut(),
+                expected.x,
+                expected.y,
+                expected.w,
+                expected.h,
+                SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+    if let Some(trace) = window_trace() {
+        if let Ok(mut last) = LAST_FULLSCREEN_TRACE.lock() {
+            if last.as_deref() != Some(trace.as_str()) {
+                let _ = crate::report::log_event(&format!("fullscreen enter window: {}", trace));
+                *last = Some(trace);
+            }
+        }
+    }
+}
+
+/// Puts the launcher frame and saved position back after the queued windowed
+/// requests are done. Returns false while miniquad has not applied them yet.
+#[cfg(windows)]
+fn restore_windowed_chrome(saved: FullscreenReturn, force: bool) -> bool {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AdjustWindowRectEx, GetClientRect, GetWindowLongW, SetWindowLongW, SetWindowPos,
+        GWL_EXSTYLE, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
+    };
+    let handle = hwnd();
+    if handle.is_null() {
+        return true;
+    }
+    unsafe {
+        let style = GetWindowLongW(handle, GWL_STYLE) as u32;
+        let mut client = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetClientRect(handle, &mut client) == 0 {
+            return false;
+        }
+        let client_size = WindowRect {
+            x: 0,
+            y: 0,
+            w: client.right - client.left,
+            h: client.bottom - client.top,
+        };
+        let ready = restore_ready(style, client_size, saved.client_w, saved.client_h);
+        if !ready && !force {
+            return false;
+        }
+        if !ready {
+            // Windows did not give miniquad's size request the saved size (for
+            // example after a monitor change). Set the launcher frame and size
+            // here so the window cannot stay behind with the OS caption.
+            let ex_style = GetWindowLongW(handle, GWL_EXSTYLE) as u32;
+            let new_style = custom_frame_style(style);
+            let mut frame = RECT {
+                left: 0,
+                top: 0,
+                right: saved.client_w as i32,
+                bottom: saved.client_h as i32,
+            };
+            AdjustWindowRectEx(&mut frame, new_style, 0, ex_style);
+            SetWindowLongW(handle, GWL_STYLE, new_style as i32);
+            let (x, y) = saved.position.unwrap_or((0, 0));
+            SetWindowPos(
+                handle,
+                std::ptr::null_mut(),
+                x,
+                y,
+                frame.right - frame.left,
+                frame.bottom - frame.top,
+                SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+    install(handle);
+    if let Some((x, y)) = saved.position {
+        place_window(x, y);
+    }
+    log_window_trace("fullscreen exit window");
+    true
+}
+
+/// Monitor that holds the launcher window right now.
+#[cfg(windows)]
+fn current_monitor() -> Option<WindowRect> {
+    let handle = hwnd();
+    if handle.is_null() {
+        None
+    } else {
+        monitor_bounds(handle)
+    }
+}
+
+/// True when at least one active monitor still occupies `rect`.
+#[cfg(windows)]
+fn monitor_exists(rect: WindowRect) -> bool {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONULL};
+    unsafe {
+        let r = RECT {
+            left: rect.x,
+            top: rect.y,
+            right: rect.x + rect.w,
+            bottom: rect.y + rect.h,
+        };
+        !MonitorFromRect(&r, MONITOR_DEFAULTTONULL).is_null()
+    }
+}
+
+#[cfg(windows)]
+fn monitor_bounds(handle: windows_sys::Win32::Foundation::HWND) -> Option<WindowRect> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    unsafe {
+        let monitor = MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+        Some(WindowRect {
+            x: info.rcMonitor.left,
+            y: info.rcMonitor.top,
+            w: info.rcMonitor.right - info.rcMonitor.left,
+            h: info.rcMonitor.bottom - info.rcMonitor.top,
+        })
+    }
+}
+
+/// Writes one window trace line to the launcher log when there is a window.
+#[cfg(windows)]
+fn log_window_trace(label: &str) {
+    if let Some(trace) = window_trace() {
+        let _ = crate::report::log_event(&format!("{}: {}", label, trace));
+    }
+}
+
+#[cfg(windows)]
+fn window_trace() -> Option<String> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, GetWindowLongW, GetWindowRect, GWL_STYLE,
+    };
+    let handle = hwnd();
+    if handle.is_null() {
+        return None;
+    }
+    let monitor = monitor_bounds(handle)?;
+    unsafe {
+        let style = GetWindowLongW(handle, GWL_STYLE) as u32;
+        let mut outer = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let mut client = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetWindowRect(handle, &mut outer) == 0 || GetClientRect(handle, &mut client) == 0 {
+            return None;
+        }
+        Some(format_window_trace(
+            style,
+            WindowRect {
+                x: outer.left,
+                y: outer.top,
+                w: outer.right - outer.left,
+                h: outer.bottom - outer.top,
+            },
+            WindowRect {
+                x: 0,
+                y: 0,
+                w: client.right - client.left,
+                h: client.bottom - client.top,
+            },
+            monitor,
+        ))
+    }
 }
 
 /// Puts the window back at a signed screen position.
@@ -922,6 +1383,135 @@ mod tests {
         assert!(point_in(10.0, 10.0, 10.0, 10.0, 20.0, 20.0));
         assert!(point_in(30.0, 30.0, 10.0, 10.0, 20.0, 20.0));
         assert!(!point_in(9.9, 10.0, 10.0, 10.0, 20.0, 20.0));
+    }
+
+    #[test]
+    fn the_fullscreen_window_is_not_an_exact_monitor_rectangle() {
+        let monitor = WindowRect {
+            x: 0,
+            y: 0,
+            w: 3440,
+            h: 1440,
+        };
+        let outer = composited_fullscreen_rect(monitor);
+        assert_eq!(
+            outer,
+            WindowRect {
+                x: -1,
+                y: -1,
+                w: 3442,
+                h: 1442,
+            }
+        );
+        assert_ne!(outer, monitor);
+        // With a 1 px border on both sides, the client area is the monitor.
+        assert_eq!((outer.w - 2, outer.h - 2), (monitor.w, monitor.h));
+        // Negative monitor coordinates on a multi-monitor desk keep their sign.
+        let left = WindowRect {
+            x: -1920,
+            y: 414,
+            w: 1920,
+            h: 1080,
+        };
+        assert_eq!(
+            composited_fullscreen_rect(left),
+            WindowRect {
+                x: -1921,
+                y: 413,
+                w: 1922,
+                h: 1082,
+            }
+        );
+    }
+
+    #[test]
+    fn the_fullscreen_style_has_a_border_and_no_caption() {
+        let style = composited_fullscreen_style(0x9408_0000);
+        assert_eq!(style, 0x9488_0000);
+        assert_ne!(style & WS_BORDER, 0);
+        assert_eq!(style & WS_DLGFRAME, 0);
+        assert_ne!(style & WS_POPUP, 0);
+        assert_eq!(style & WS_THICKFRAME, 0);
+    }
+
+    #[test]
+    fn the_window_trace_shows_the_border_guard() {
+        let monitor = WindowRect {
+            x: 0,
+            y: 0,
+            w: 3440,
+            h: 1440,
+        };
+        let trace = format_window_trace(
+            composited_fullscreen_style(0x9408_0000),
+            composited_fullscreen_rect(monitor),
+            WindowRect {
+                x: 0,
+                y: 0,
+                w: 3440,
+                h: 1440,
+            },
+            monitor,
+        );
+        assert_eq!(
+            trace,
+            "style=0x94880000 popup=true border=true caption=false outer=(-1, -1) 3442x1442 client=3440x1440 monitor=(0, 0) 3440x1440 exact_monitor_rect=false client_matches_monitor=true"
+        );
+        let old = format_window_trace(0x9408_0000, monitor, monitor, monitor);
+        assert!(old.contains("border=false"));
+        assert!(old.contains("exact_monitor_rect=true"));
+        assert!(old.contains("client_matches_monitor=true"));
+    }
+
+    #[test]
+    fn the_guard_waits_for_miniquad_and_catches_resets() {
+        let monitor = WindowRect {
+            x: 0,
+            y: 0,
+            w: 3440,
+            h: 1440,
+        };
+        let expected = composited_fullscreen_rect(monitor);
+        // Before miniquad's queued fullscreen request runs, the custom windowed
+        // frame still has a thick frame.
+        assert!(waiting_for_fullscreen_request(0x960E_0000));
+        // Miniquad's fullscreen style is borderless at the exact monitor rect.
+        let miniquad_fullscreen = 0x9408_0000;
+        assert!(!waiting_for_fullscreen_request(miniquad_fullscreen));
+        assert!(needs_fullscreen_guard(
+            miniquad_fullscreen,
+            monitor,
+            expected
+        ));
+        // After the guard it has a border and overscan, so nothing is needed.
+        let guarded = composited_fullscreen_style(miniquad_fullscreen);
+        assert!(!needs_fullscreen_guard(guarded, expected, expected));
+        // After a reset to the old exact rectangle the guard is needed again.
+        assert!(needs_fullscreen_guard(
+            miniquad_fullscreen,
+            monitor,
+            expected
+        ));
+    }
+
+    #[test]
+    fn the_restore_waits_for_the_windowed_style_and_size() {
+        let client = |w, h| WindowRect {
+            x: 0,
+            y: 0,
+            w,
+            h,
+        };
+        // Still fullscreen: no caption.
+        assert!(!restore_ready(0x9488_0000, client(1280, 760), 1280, 760));
+        // Miniquad's windowed style, but the old size is not back yet.
+        assert!(!restore_ready(0x16CF_0000, client(3440, 1440), 1280, 760));
+        // Windowed style and saved client size are both back.
+        assert!(restore_ready(0x16CF_0000, client(1280, 760), 1280, 760));
+        assert!(!restore_timed_out(RESTORE_WAIT_FRAMES - 1));
+        assert!(restore_timed_out(RESTORE_WAIT_FRAMES));
+        assert_eq!(custom_frame_style(0x16CF_0000), 0x960E_0000);
+        assert_eq!(custom_frame_style(0x16CF_0000) & WS_CAPTION, 0);
     }
 }
 

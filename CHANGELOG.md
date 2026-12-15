@@ -2,6 +2,13 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## Unreleased
+
+### Fullscreen and colour
+- F11 fullscreen now gives the launcher window a 1 px border and a 1 px overscan around the monitor, so the outer rectangle no longer matches the monitor rectangle as a borderless OpenGL window while the client area stays exactly monitor-sized. This targets the WGL fullscreen path that can leave the desktop and taskbar tinted under Windows 11 Advanced Color (HDR) on some NVIDIA systems. On the AMD test PC the guarded window geometry, HDR state and rendering were verified; the NVIDIA tint itself was not reproduced.
+- Leaving the launcher's own fullscreen restores the custom title bar and the window position from before fullscreen. Miniquad used to leave the OS caption and the monitor-sized window behind.
+- The launcher log now records the display HDR details (active mode, raw status, encoding, bits) before and after fullscreen and at game launch and exit, plus the window style, outer/client/monitor rectangles and border guard before and after fullscreen. A problem report carries these lines so users can send the trace with an issue.
+
 ## 0.6.17 - 2026-12-15
 
 ### Safe StillBell downloads and pack recovery
