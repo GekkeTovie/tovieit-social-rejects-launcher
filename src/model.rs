@@ -197,6 +197,23 @@ impl LibraryEntry {
     }
 }
 
+/// Saved launcher window placement.
+///
+/// `width` and `height` are the client area in logical pixels. `x` and `y` are
+/// the outer top-left corner on the desktop; they are optional because a window
+/// manager may not report a position (Wayland).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowGeometry {
+    #[serde(default)]
+    pub x: Option<i32>,
+    #[serde(default)]
+    pub y: Option<i32>,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LauncherConfig {
     pub auto_check_updates: bool,
@@ -219,6 +236,9 @@ pub struct LauncherConfig {
     /// Unix seconds of the last automatic GitHub release check.
     #[serde(default)]
     pub last_update_check_at: i64,
+    /// Last window size, position and maximized state.
+    #[serde(default)]
+    pub window: Option<WindowGeometry>,
 }
 
 /// Seconds since 1 January 1970, used to space out the automatic checks.
@@ -243,6 +263,7 @@ impl Default for LauncherConfig {
             stillbell_tester_label: None,
             language: default_language(),
             last_update_check_at: 0,
+            window: None,
         }
     }
 }
@@ -415,6 +436,14 @@ pub fn default_entries(discover_local: bool) -> Vec<LibraryEntry> {
 /// `library.json`: next to the game files on Windows, in `~/.config` on Linux.
 pub fn data_file_path() -> PathBuf {
     crate::paths::state_file()
+}
+
+/// Reads only the saved window placement, without loading or scanning entries.
+/// Used before the window exists so it opens at the remembered size.
+pub fn load_saved_window_geometry() -> Option<WindowGeometry> {
+    let raw = std::fs::read_to_string(data_file_path()).ok()?;
+    let state: SavedState = serde_json::from_str(&raw).ok()?;
+    state.config.window
 }
 
 /// Older versions wrote the file next to the game folder; Windows only.
@@ -592,5 +621,38 @@ mod tests {
         let older: LauncherConfig =
             serde_json::from_str(&serde_json::to_string(&value).unwrap()).unwrap();
         assert_eq!(older.language, "system");
+    }
+
+    #[test]
+    fn window_placement_survives_a_save_and_load() {
+        let mut config = LauncherConfig::default();
+        assert!(config.window.is_none());
+        config.window = Some(WindowGeometry {
+            x: Some(-1920),
+            y: Some(140),
+            width: 1600,
+            height: 900,
+            maximized: true,
+        });
+        let json = serde_json::to_string(&config).unwrap();
+        let back: LauncherConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.window, config.window);
+
+        // A config written before the window placement existed still loads.
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        value.as_object_mut().unwrap().remove("window");
+        let older: LauncherConfig =
+            serde_json::from_str(&serde_json::to_string(&value).unwrap()).unwrap();
+        assert!(older.window.is_none());
+    }
+
+    #[test]
+    fn old_window_placement_without_position_still_loads() {
+        let json = r#"{"width":1280,"height":760}"#;
+        let geometry: WindowGeometry = serde_json::from_str(json).unwrap();
+        assert_eq!(geometry.x, None);
+        assert_eq!(geometry.y, None);
+        assert_eq!(geometry.width, 1280);
+        assert!(!geometry.maximized);
     }
 }

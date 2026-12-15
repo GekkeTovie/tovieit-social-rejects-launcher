@@ -862,11 +862,34 @@ mod platform {
         }
     }
 
-    /// How the launcher window is shown right now.
+    /// Labels the window from its native frame and rectangles.
     ///
-    /// The launcher opens windowed and never asks for exclusive fullscreen. A
-    /// window that covers a whole monitor without a caption counts as borderless
-    /// fullscreen, which can come from a window manager or a tool.
+    /// A native maximized window keeps its caption and maximize box, so it is
+    /// still a normal desktop window. Only a captionless window that covers the
+    /// whole client area of a monitor is reported as borderless fullscreen; the
+    /// launcher itself has no such mode, but a window manager or tool could set
+    /// one.
+    fn run_mode_label(
+        zoomed: bool,
+        covers: bool,
+        has_caption: bool,
+        cw: i32,
+        ch: i32,
+        mw: i32,
+        mh: i32,
+    ) -> String {
+        if zoomed {
+            return format!("Maximized ({}x{} client area)", cw, ch);
+        }
+        if covers && !has_caption && cw == mw && ch == mh {
+            return format!("Borderless fullscreen ({}x{})", cw, ch);
+        }
+        format!("Windowed ({}x{} client area)", cw, ch)
+    }
+
+    /// How the launcher window is shown right now. The launcher uses the native
+    /// framed window and has no fullscreen mode; "Maximized" is a normal
+    /// maximized window with its caption and taskbar, not a fullscreen window.
     pub fn run_mode() -> String {
         let hwnd = crate::find_miniquad_hwnd();
         if hwnd.is_null() {
@@ -889,14 +912,67 @@ mod platform {
                 && win.right >= info.rcMonitor.right
                 && win.bottom >= info.rcMonitor.bottom;
             let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-            if covers && (style & WS_CAPTION) == 0 {
-                let mw = info.rcMonitor.right - info.rcMonitor.left;
-                let mh = info.rcMonitor.bottom - info.rcMonitor.top;
-                if cw == mw && ch == mh {
-                    return format!("Borderless fullscreen ({}x{})", cw, ch);
-                }
-            }
-            format!("Windowed ({}x{} client area)", cw, ch)
+            let has_caption = (style & WS_CAPTION) == WS_CAPTION;
+            let mw = info.rcMonitor.right - info.rcMonitor.left;
+            let mh = info.rcMonitor.bottom - info.rcMonitor.top;
+            run_mode_label(
+                IsZoomed(hwnd) != 0,
+                covers,
+                has_caption,
+                cw,
+                ch,
+                mw,
+                mh,
+            )
+        }
+    }
+
+    #[cfg(test)]
+    mod hdr_tests {
+        use super::modern_hdr_note;
+
+        #[test]
+        fn hdr_note_follows_the_active_advanced_color_mode() {
+            assert_eq!(modern_hdr_note(true, 2, 10), (true, "HDR on (10-bit)".to_string()));
+            assert_eq!(modern_hdr_note(true, 2, 0), (true, "HDR on".to_string()));
+            assert_eq!(
+                modern_hdr_note(true, 1, 8),
+                (false, "HDR off (wide colour on)".to_string())
+            );
+            assert_eq!(modern_hdr_note(true, 0, 8), (false, "HDR off".to_string()));
+            assert_eq!(
+                modern_hdr_note(false, 0, 8),
+                (false, "HDR not supported".to_string())
+            );
+        }
+    }
+
+    #[cfg(test)]
+    mod run_mode_tests {
+        use super::run_mode_label;
+
+        #[test]
+        fn native_windowed_and_maximized_are_not_fullscreen() {
+            assert_eq!(
+                run_mode_label(false, false, true, 1280, 760, 3440, 1440),
+                "Windowed (1280x760 client area)"
+            );
+            assert_eq!(
+                run_mode_label(true, true, true, 3440, 1392, 3440, 1440),
+                "Maximized (3440x1392 client area)"
+            );
+            assert_eq!(
+                run_mode_label(false, true, true, 3440, 1440, 3440, 1440),
+                "Windowed (3440x1440 client area)"
+            );
+        }
+
+        #[test]
+        fn a_captionless_monitor_sized_window_is_still_called_borderless() {
+            assert_eq!(
+                run_mode_label(false, true, false, 3440, 1440, 3440, 1440),
+                "Borderless fullscreen (3440x1440)"
+            );
         }
     }
 
@@ -920,13 +996,56 @@ mod platform {
         None
     }
 
+    /// `DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2` (Windows 11 24H2+).
+    const GET_ADVANCED_COLOR_INFO_2: i32 = 15;
+    const ADVANCED_COLOR_MODE_WCG: u32 = 1;
+    const ADVANCED_COLOR_MODE_HDR: u32 = 2;
+
+    #[repr(C)]
+    struct AdvancedColorInfo2 {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        value: u32,
+        color_encoding: u32,
+        bits_per_color_channel: u32,
+        active_color_mode: u32,
+    }
+
+    /// HDR state from the modern query: active mode 2 is HDR, 1 is wide colour.
+    fn modern_hdr_note(supported: bool, active_mode: u32, bits: u32) -> (bool, String) {
+        let hdr_on = active_mode == ADVANCED_COLOR_MODE_HDR;
+        let note = if hdr_on {
+            if bits > 0 {
+                format!("HDR on ({}-bit)", bits)
+            } else {
+                "HDR on".to_string()
+            }
+        } else if active_mode == ADVANCED_COLOR_MODE_WCG {
+            "HDR off (wide colour on)".to_string()
+        } else if supported {
+            "HDR off".to_string()
+        } else {
+            "HDR not supported".to_string()
+        };
+        (hdr_on, note)
+    }
+
     /// `(HDR on, note)` for one active display path.
     ///
-    /// `DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO.value` is a bit field: bit 0 =
-    /// advanced colour supported, bit 1 = enabled, bit 2 = wide colour forced.
-    /// HDR is on when advanced colour is enabled and the colour encoding is not
-    /// plain RGB.
+    /// The modern query (Windows 11 24H2+) reports the active advanced-colour
+    /// mode directly, also while HDR is on and Windows reports plain RGB at
+    /// 8-bit in the old fields. The legacy query is only a fallback for older
+    /// Windows versions; there bit 1 = enabled and encoding != RGB means HDR.
     unsafe fn advanced_color(path: &DISPLAYCONFIG_PATH_INFO) -> (bool, String) {
+        let mut modern: AdvancedColorInfo2 = std::mem::zeroed();
+        modern.header.r#type = GET_ADVANCED_COLOR_INFO_2 as _;
+        modern.header.size = std::mem::size_of::<AdvancedColorInfo2>() as u32;
+        modern.header.adapterId = path.targetInfo.adapterId;
+        modern.header.id = path.targetInfo.id;
+        if DisplayConfigGetDeviceInfo(&mut modern.header) == 0 {
+            let supported = modern.value & (1 << 4) != 0;
+            return modern_hdr_note(supported, modern.active_color_mode, modern.bits_per_color_channel);
+        }
+
         let mut info: DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO = std::mem::zeroed();
         info.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
         info.header.size = std::mem::size_of::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>() as u32;
