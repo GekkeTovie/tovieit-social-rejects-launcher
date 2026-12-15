@@ -1684,11 +1684,8 @@ pub fn write_classpath_argfile(spec: &LaunchSpec) -> Result<(), String> {
 pub struct PrismSyncOutcome {
     pub entry_id: String,
     pub updated_profile: MinecraftProfile,
-    #[allow(dead_code)]
     pub files_copied: usize,
-    #[allow(dead_code)]
     pub files_removed: usize,
-    #[allow(dead_code)]
     pub metadata_updated: bool,
     pub had_changes: bool,
     pub summary: String,
@@ -2074,28 +2071,28 @@ pub fn sync_profile_from_prism_dir(
     updated.last_prism_fingerprint = new_fp;
 
     let had_changes = files_copied > 0 || files_removed > 0 || metadata_updated || fp_changed;
-    let summary = if files_copied > 0 || files_removed > 0 {
-        format!(
-            "Prism update synced into {} ({} updated, {} removed)",
-            entry_name, files_copied, files_removed
-        )
-    } else if metadata_updated {
-        format!("Prism profile settings synced into {}", entry_name)
-    } else if fp_changed {
-        format!("{} refreshed from live Prism profile", entry_name)
-    } else {
-        format!("{} is already in sync with Prism", entry_name)
-    };
-
-    Ok(PrismSyncOutcome {
+    let mut outcome = PrismSyncOutcome {
         entry_id: entry_id.to_string(),
         updated_profile: updated,
         files_copied,
         files_removed,
         metadata_updated,
         had_changes,
-        summary,
-    })
+        summary: String::new(),
+    };
+    outcome.summary = if outcome.files_copied > 0 || outcome.files_removed > 0 {
+        format!(
+            "Prism update synced into {} ({} updated, {} removed)",
+            entry_name, outcome.files_copied, outcome.files_removed
+        )
+    } else if outcome.metadata_updated {
+        format!("Prism profile settings synced into {}", entry_name)
+    } else if fp_changed {
+        format!("{} refreshed from live Prism profile", entry_name)
+    } else {
+        format!("{} is already in sync with Prism", entry_name)
+    };
+    Ok(outcome)
 }
 
 pub fn sync_profile_from_prism(

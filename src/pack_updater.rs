@@ -319,8 +319,6 @@ pub struct ToneboxCheckResult {
     pub local: ToneboxInstallInfo,
     pub release: Option<ReleaseInfo>,
     pub sha256_url: Option<String>,
-    #[allow(dead_code)]
-    pub error: Option<String>,
     /// True when the check itself failed, so the card must not say "up to date".
     pub failed: bool,
 }
@@ -351,29 +349,25 @@ pub fn spawn_tonebox_check(repo: String) -> Arc<Mutex<Option<ToneboxCheckResult>
                 local,
                 sha256_url: rel.sha256_url.clone(),
                 release: Some(rel),
-                error: None,
                 failed: false,
             },
             Ok(None) => ToneboxCheckResult {
                 local,
                 release: None,
                 sha256_url: None,
-                error: Some(format!("No published Tonebox release yet for {}.", repo)),
                 failed: false,
             },
-            Err(web_err) => match tonebox_release_from_api(&repo) {
+            Err(_web_err) => match tonebox_release_from_api(&repo) {
                 Ok(Some(rel)) => ToneboxCheckResult {
                     local,
                     sha256_url: rel.sha256_url.clone(),
                     release: Some(rel),
-                    error: None,
                     failed: false,
                 },
                 _ => ToneboxCheckResult {
                     local,
                     release: None,
                     sha256_url: None,
-                    error: Some(web_err),
                     failed: true,
                 },
             },
@@ -3010,9 +3004,6 @@ pub fn ensure_minecraft_server_entry(game_dir: &Path, name: &str, ip: &str) -> R
     fs::rename(&tmp, &path).map_err(|e| format!("Could not save servers.dat: {}", e))?;
     Ok(())
 }
-
-#[allow(dead_code)]
-pub fn _keep_hashmap_import(_: HashMap<String, String>) {}
 
 #[cfg(test)]
 mod tests {
