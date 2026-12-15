@@ -14,11 +14,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
+
+
+#[cfg(windows)]
+mod stillbell_http;
 
 pub const STILLBELL_MANIFEST_URL: &str =
     "https://tovie.it.com/launcher/api/stillbell/manifest";
@@ -626,6 +630,152 @@ pub fn write_local_pack_state(game_dir: &Path, st: &LocalPackState) -> Result<()
         .map_err(|e| format!("Could not write pack state: {}", e))
 }
 
+const STILLBELL_SYNC_PENDING: &str = ".tovieit-pack-sync-pending-v1";
+const STILLBELL_SYNC_LOCK: &str = ".tovieit-pack-sync.lock";
+
+pub fn stillbell_pack_sync_pending(game_dir: &Path) -> bool {
+    match fs::symlink_metadata(game_dir.join(STILLBELL_SYNC_PENDING)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        _ => true,
+    }
+}
+
+pub fn stillbell_pending_target(game_dir: &Path) -> io::Result<Option<String>> {
+    match fs::read(game_dir.join(STILLBELL_SYNC_PENDING)) {
+        Ok(bytes) if bytes.is_empty() => Ok(None), // An earlier launcher wrote only a flag.
+        Ok(bytes) => {
+            let version: String = serde_json::from_slice(&bytes)
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+            if version.trim().is_empty() {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "Empty StillBell sync target"));
+            }
+            Ok(Some(version))
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn check_stillbell_sync_version(game_dir: &Path, offered: &str) -> Result<Option<String>, String> {
+    if offered.trim().is_empty() {
+        return Err("The StillBell manifest has no version.".into());
+    }
+    let target = stillbell_pending_target(game_dir)
+        .map_err(|e| format!("Could not read StillBell repair target: {}", e))?;
+    if let Some(version) = target.as_deref().filter(|version| is_newer_version(offered, version)) {
+        return Err(format!("StillBell manifest {} is older than interrupted target {}.", offered, version));
+    }
+    if let Some(state) = read_local_pack_state(game_dir) {
+        if is_older_stillbell_manifest(&state.pack_id, &state.version, offered) {
+            return Err("The StillBell manifest is older than the installed pack.".into());
+        }
+    }
+    Ok(target)
+}
+
+// Keep both state writes on the pack's volume. Never remove the destination first.
+fn write_stillbell_state_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let draft = path.with_extension("tovieit-part");
+    let mut file = File::create(&draft)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| fs::rename(&draft, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&draft);
+    }
+    result
+}
+
+struct StillbellPackSync {
+    _lock: File,
+    marker: PathBuf,
+    target_to_write: Option<String>,
+    had_marker: bool,
+    created_marker: bool,
+    changed: bool,
+}
+
+impl StillbellPackSync {
+    fn acquire(game_dir: &Path, offered: &str) -> Result<Self, String> {
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(game_dir.join(STILLBELL_SYNC_LOCK))
+            .map_err(|e| format!("Could not open StillBell repair lock: {}", e))?;
+        lock.try_lock()
+            .map_err(|e| format!("Could not acquire StillBell repair lock: {}", e))?;
+        let current_target = check_stillbell_sync_version(game_dir, offered)?;
+        let target_to_write = (current_target.as_deref() != Some(offered)).then(|| offered.to_owned());
+        Ok(Self {
+            _lock: lock,
+            marker: game_dir.join(STILLBELL_SYNC_PENDING),
+            target_to_write,
+            had_marker: stillbell_pack_sync_pending(game_dir),
+            created_marker: false,
+            changed: false,
+        })
+    }
+
+    fn mutate(&mut self, operation: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        if let Some(target) = self.target_to_write.as_deref() {
+            let bytes = serde_json::to_vec(target).map_err(io::Error::other)?;
+            write_stillbell_state_atomic(&self.marker, &bytes)?;
+            self.target_to_write = None;
+            self.created_marker = !self.had_marker;
+        }
+        operation()?;
+        self.changed = true;
+        Ok(())
+    }
+
+    fn clear(self) -> Result<(), String> {
+        match fs::remove_file(&self.marker) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("Could not clear StillBell repair status: {}", e)),
+        }
+    }
+}
+
+impl Drop for StillbellPackSync {
+    fn drop(&mut self) {
+        // A failed first replacement left the previous files in place.
+        if self.created_marker && !self.changed {
+            let _ = fs::remove_file(&self.marker);
+        }
+    }
+}
+
+fn finish_pack_sync(
+    manifest: &PackManifest,
+    game_dir: &Path,
+    recovery: Option<StillbellPackSync>,
+) -> Result<(), String> {
+    let state = LocalPackState {
+        pack_id: manifest.pack_id.clone(),
+        version: manifest.version.clone(),
+        file_count: manifest.files.len(),
+    };
+    let Some(recovery) = recovery else {
+        return write_local_pack_state(game_dir, &state);
+    };
+
+    let fresh = pack_drift_checked(manifest, game_dir, false)?;
+    if let Some((path, reason)) = fresh.changed.first() {
+        return Err(format!("StillBell repair verification failed for {}: {}", path, reason));
+    }
+    if let Some(path) = fresh.stale.first() {
+        return Err(format!("StillBell repair left a managed file: {}", path));
+    }
+
+    let json = serde_json::to_vec_pretty(&state).map_err(|e| e.to_string())?;
+    write_stillbell_state_atomic(&pack_state_path(game_dir), &json)
+        .map_err(|e| format!("Could not commit StillBell pack state: {}", e))?;
+    recovery.clear()
+}
+
 /// Validates a relative path from a remote manifest to prevent path traversal attacks.
 pub fn validate_safe_rel_path(rel: &str) -> Result<PathBuf, String> {
     let trimmed = rel.trim().replace('\\', "/");
@@ -707,11 +857,20 @@ pub fn check_pack_blocking(
     if !trimmed_code.is_empty() {
         hdrs.push(("X-Dev-Code", trimmed_code));
     }
-    match http_request_text("GET", manifest_url, &hdrs, None) {
+    let result = if res.entry_id == "stillbell" {
+        http_request_stillbell_text("GET", manifest_url, &hdrs, None)
+    } else {
+        http_request_text("GET", manifest_url, &hdrs, None)
+    };
+    match result {
         Ok((200, body)) => match serde_json::from_str::<PackManifest>(&body) {
             Ok(m) => {
-                res.files_to_repair =
-                    pack_files_to_repair(&m, game_dir, res.local_version.as_deref());
+                if !res.local_version.as_deref().is_some_and(|installed| {
+                    is_older_stillbell_manifest(&res.entry_id, installed, &m.version)
+                }) {
+                    res.files_to_repair =
+                        pack_files_to_repair(&m, game_dir, res.local_version.as_deref());
+                }
                 res.manifest = Some(m);
             }
             Err(e) => res.error = Some(format!("Invalid manifest JSON: {}", e)),
@@ -737,16 +896,24 @@ pub struct PackDrift {
 
 /// Compares the installed files with the manifest without downloading anything.
 pub fn pack_drift(manifest: &PackManifest, game_dir: &Path) -> Result<PackDrift, String> {
+    pack_drift_checked(manifest, game_dir, true)
+}
+
+fn pack_drift_checked(
+    manifest: &PackManifest,
+    game_dir: &Path,
+    reuse_known_hash: bool,
+) -> Result<PackDrift, String> {
     let mut drift = PackDrift::default();
     let mut expected: HashSet<PathBuf> = HashSet::new();
     for entry in &manifest.files {
         let rel = validate_safe_rel_path(&entry.path)?;
-        if let Some(why) = pack_file_problem(entry, &game_dir.join(&rel), true) {
+        if let Some(why) = pack_file_problem(entry, &game_dir.join(&rel), reuse_known_hash) {
             drift.changed.push((entry.path.clone(), why));
         }
         expected.insert(rel);
     }
-    for f in stale_managed_files(manifest, game_dir, &expected) {
+    for f in stale_managed_files(manifest, game_dir, &expected, !reuse_known_hash)? {
         if let Ok(rel) = f.strip_prefix(game_dir) {
             drift.stale.push(rel.to_string_lossy().replace('\\', "/"));
         }
@@ -884,10 +1051,20 @@ fn run_pack_install_blocking(
         .join("instances")
         .join(pack_folder_name)
         .join("minecraft");
-    fs::create_dir_all(&runtime_root)
-        .map_err(|e| format!("Could not create runtime folder: {}", e))?;
+    let stillbell = pack_folder_name == "StillBell" || manifest.pack_id == "stillbell";
+    if stillbell {
+        check_stillbell_sync_version(&dest_game, &manifest.version)?;
+        if let Some(profile) = existing_profile {
+            check_stillbell_sync_version(Path::new(&profile.game_dir), &manifest.version)?;
+        }
+    }
     fs::create_dir_all(&dest_game)
         .map_err(|e| format!("Could not create instance folder: {}", e))?;
+    let mut recovery = stillbell
+        .then(|| StillbellPackSync::acquire(&dest_game, &manifest.version))
+        .transpose()?;
+    fs::create_dir_all(&runtime_root)
+        .map_err(|e| format!("Could not create runtime folder: {}", e))?;
 
     let loader = match manifest.minecraft.loader_type.to_ascii_lowercase().as_str() {
         "neoforge" => ModLoader::NeoForge {
@@ -954,7 +1131,9 @@ fn run_pack_install_blocking(
     ensure_minecraft_runtime(&profile, &runtime_root, &java_exe, prog)?;
 
     // Step 3: Differential modpack file sync
-    let (downloaded, removed) = sync_pack_files(manifest, &dest_game, dev_code, prog)?;
+    let (downloaded, removed) = sync_pack_files_inner(
+        manifest, &dest_game, dev_code, prog, recovery.as_mut(),
+    )?;
 
     // Step 4: Automatically pre-configure StillBell / pack test server inside servers.dat
     if let Some(addr) = manifest.server_address.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -972,14 +1151,7 @@ fn run_pack_install_blocking(
         );
     }
 
-    write_local_pack_state(
-        &dest_game,
-        &LocalPackState {
-            pack_id: manifest.pack_id.clone(),
-            version: manifest.version.clone(),
-            file_count: manifest.files.len(),
-        },
-    )?;
+    finish_pack_sync(manifest, &dest_game, recovery)?;
 
     Ok((profile, downloaded, removed))
 }
@@ -1549,6 +1721,16 @@ pub fn sync_pack_files(
     dev_code: Option<&str>,
     prog: &Arc<Mutex<PackSyncProgress>>,
 ) -> Result<(usize, usize), String> {
+    sync_pack_files_inner(manifest, dest_game, dev_code, prog, None)
+}
+
+fn sync_pack_files_inner(
+    manifest: &PackManifest,
+    dest_game: &Path,
+    dev_code: Option<&str>,
+    prog: &Arc<Mutex<PackSyncProgress>>,
+    mut recovery: Option<&mut StillbellPackSync>,
+) -> Result<(usize, usize), String> {
     let total = manifest.files.len().max(1);
     let mut expected_rel_set: HashSet<PathBuf> = HashSet::new();
     let mut to_download: Vec<(PathBuf, &PackFileEntry)> = Vec::new();
@@ -1599,8 +1781,11 @@ pub fn sync_pack_files(
         if let Some(code) = dev_code.map(str::trim).filter(|c| !c.is_empty()) {
             dl_hdrs.push(("X-Dev-Code", code));
         }
-        let (written, actual_sha) =
-            http_download_file_with_headers(&entry.url, &part, &dl_hdrs, |_, _| {})?;
+        let (written, actual_sha) = if manifest.pack_id == "stillbell" {
+            http_download_stillbell_file(&entry.url, &part, &dl_hdrs, |_, _| {})
+        } else {
+            http_download_file_with_headers(&entry.url, &part, &dl_hdrs, |_, _| {})
+        }?;
         if entry.size > 0 && written != entry.size {
             let _ = fs::remove_file(&part);
             return Err(format!(
@@ -1615,16 +1800,31 @@ pub fn sync_pack_files(
                 entry.path
             ));
         }
-        let _ = fs::remove_file(&dst);
-        fs::rename(&part, &dst)
-            .map_err(|e| format!("Could not install {}: {}", dst.display(), e))?;
+        let replace = if let Some(sync) = recovery.as_deref_mut() {
+            sync.mutate(|| fs::rename(&part, &dst))
+        } else {
+            let _ = fs::remove_file(&dst);
+            fs::rename(&part, &dst)
+        };
+        if let Err(e) = replace {
+            if recovery.is_some() {
+                let _ = fs::remove_file(&part);
+            }
+            return Err(format!("Could not install {}: {}", dst.display(), e));
+        }
         downloaded += 1;
     }
 
     // Prune stale files inside managed_dirs (e.g., replaced mod JARs)
     let mut removed = 0usize;
-    for f in stale_managed_files(manifest, dest_game, &expected_rel_set) {
-        if fs::remove_file(&f).is_ok() {
+    for f in stale_managed_files(manifest, dest_game, &expected_rel_set, recovery.is_some())? {
+        if let Some(sync) = recovery.as_deref_mut() {
+            match sync.mutate(|| fs::remove_file(&f)) {
+                Ok(()) => removed += 1,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {},
+                Err(e) => return Err(format!("Could not remove {}: {}", f.display(), e)),
+            }
+        } else if fs::remove_file(&f).is_ok() {
             removed += 1;
         }
     }
@@ -1690,18 +1890,27 @@ fn stale_managed_files(
     manifest: &PackManifest,
     dest_game: &Path,
     expected: &HashSet<PathBuf>,
-) -> Vec<PathBuf> {
+    strict: bool,
+) -> Result<Vec<PathBuf>, String> {
     let mut stale = Vec::new();
     for dir_name in &manifest.managed_dirs {
-        let Ok(rel_dir) = validate_safe_rel_path(dir_name) else {
-            continue;
+        let rel_dir = match validate_safe_rel_path(dir_name) {
+            Ok(dir) => dir,
+            Err(err) if strict => return Err(err),
+            Err(_) => continue,
         };
         let abs_dir = dest_game.join(&rel_dir);
-        if !abs_dir.is_dir() {
-            continue;
+        match fs::metadata(&abs_dir) {
+            Ok(meta) if meta.is_dir() => {},
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            other if strict => {
+                return Err(format!("Could not read managed folder {}: {:?}", abs_dir.display(), other));
+            }
+            _ => continue,
         }
         let mut existing = Vec::new();
-        collect_files_recursive(&abs_dir, &mut existing);
+        collect_files_recursive(&abs_dir, &mut existing, strict)
+            .map_err(|e| format!("Could not enumerate {}: {}", abs_dir.display(), e))?;
         for f in existing {
             let listed = f
                 .strip_prefix(dest_game)
@@ -1712,19 +1921,33 @@ fn stale_managed_files(
             }
         }
     }
-    stale
+    Ok(stale)
 }
 
-fn collect_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            collect_files_recursive(&p, out);
-        } else if p.is_file() {
-            out.push(p);
+fn collect_files_recursive(dir: &Path, out: &mut Vec<PathBuf>, strict: bool) -> io::Result<()> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if strict => return Err(e),
+        Err(_) => return Ok(()),
+    };
+    for entry in entries {
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(e) if strict => return Err(e),
+            Err(_) => continue,
+        };
+        match fs::metadata(&path) {
+            Ok(meta) if meta.is_dir() => collect_files_recursive(&path, out, strict)?,
+            Ok(meta) if meta.is_file() => out.push(path),
+            Err(e) if strict => return Err(e),
+            _ => {},
         }
     }
+    Ok(())
+}
+
+pub fn is_older_stillbell_manifest(pack_id: &str, installed: &str, offered: &str) -> bool {
+    pack_id == "stillbell" && !installed.trim().is_empty() && is_newer_version(offered, installed)
 }
 
 pub fn check_needs_pack_update(local_ver: Option<&str>, remote_ver: &str) -> bool {
@@ -1798,6 +2021,9 @@ pub fn http_request_text(
     extra_headers: &[(&str, &str)],
     json_body: Option<&str>,
 ) -> Result<(u16, String), String> {
+    if extra_headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("X-Dev-Code")) {
+        return http_request_stillbell_text(method, url, extra_headers, json_body);
+    }
     use windows_sys::Win32::Networking::WinHttp::*;
     let (host, port, path, secure) = parse_url(url)?;
 
@@ -1895,6 +2121,52 @@ pub fn http_request_text(
             std::ptr::null_mut(),
         );
 
+        let text = read_winhttp_text(h_req);
+
+        WinHttpCloseHandle(h_req);
+        WinHttpCloseHandle(h_connect);
+        WinHttpCloseHandle(h_session);
+        Ok((status_code as u16, text))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn http_request_text(
+    _method: &str,
+    _url: &str,
+    _extra_headers: &[(&str, &str)],
+    _json_body: Option<&str>,
+) -> Result<(u16, String), String> {
+    Err("WinHTTP client is Windows-only.".to_string())
+}
+
+#[cfg(windows)]
+fn http_request_stillbell_text(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    json_body: Option<&str>,
+) -> Result<(u16, String), String> {
+    let response = stillbell_http::send(stillbell_http::Scope::Control, method, url, headers, json_body)?;
+    Ok((response.status, read_winhttp_text(response.request)))
+}
+
+#[cfg(not(windows))]
+fn http_request_stillbell_text(
+    _method: &str,
+    _url: &str,
+    _headers: &[(&str, &str)],
+    _json_body: Option<&str>,
+) -> Result<(u16, String), String> {
+    Err("WinHTTP client is Windows-only.".to_string())
+}
+
+/// Read a response after the request and any redirects have finished.
+#[cfg(windows)]
+fn read_winhttp_text(h_req: *mut core::ffi::c_void) -> String {
+    use windows_sys::Win32::Networking::WinHttp::*;
+
+    unsafe {
         let mut bytes = Vec::new();
         loop {
             let mut avail: u32 = 0;
@@ -1911,22 +2183,8 @@ pub fn http_request_text(
             }
             bytes.extend_from_slice(&buf[..read_len as usize]);
         }
-
-        WinHttpCloseHandle(h_req);
-        WinHttpCloseHandle(h_connect);
-        WinHttpCloseHandle(h_session);
-        Ok((status_code as u16, String::from_utf8_lossy(&bytes).to_string()))
+        String::from_utf8_lossy(&bytes).to_string()
     }
-}
-
-#[cfg(not(windows))]
-pub fn http_request_text(
-    _method: &str,
-    _url: &str,
-    _extra_headers: &[(&str, &str)],
-    _json_body: Option<&str>,
-) -> Result<(u16, String), String> {
-    Err("WinHTTP client is Windows-only.".to_string())
 }
 
 /// One GET without following redirects. Returns the status and the `Location`
@@ -2073,12 +2331,15 @@ pub fn http_download_file_with_headers<F>(
     url: &str,
     dest_path: &Path,
     extra_headers: &[(&str, &str)],
-    mut on_progress: F,
+    on_progress: F,
 ) -> Result<(u64, String), String>
 where
     F: FnMut(u64, u64),
 {
     use windows_sys::Win32::Networking::WinHttp::*;
+    if !extra_headers.is_empty() {
+        return http_download_stillbell_file(url, dest_path, extra_headers, on_progress);
+    }
     let (host, port, path, secure) = parse_url(url)?;
 
     unsafe {
@@ -2120,14 +2381,7 @@ where
             return Err("Could not open download request.".to_string());
         }
 
-        let mut hdrs = String::from("Accept: application/octet-stream, */*\r\n");
-        for (k, v) in extra_headers {
-            hdrs.push_str(k);
-            hdrs.push_str(": ");
-            hdrs.push_str(v);
-            hdrs.push_str("\r\n");
-        }
-        let w_hdrs = to_wide_null(&hdrs);
+        let w_hdrs = to_wide_null("Accept: application/octet-stream, */*\r\n");
         let ok = WinHttpSendRequest(
             h_req,
             w_hdrs.as_ptr(),
@@ -2162,6 +2416,69 @@ where
             return Err(format!("Download returned HTTP {} for {}", status_code, url));
         }
 
+        let downloaded = read_winhttp_download(h_req, dest_path, on_progress);
+        WinHttpCloseHandle(h_req);
+        WinHttpCloseHandle(h_connect);
+        WinHttpCloseHandle(h_session);
+        downloaded
+    }
+}
+
+#[cfg(not(windows))]
+pub fn http_download_file_with_headers<F>(
+    _url: &str,
+    _dest_path: &Path,
+    _extra_headers: &[(&str, &str)],
+    _on_progress: F,
+) -> Result<(u64, String), String>
+where
+    F: FnMut(u64, u64),
+{
+    Err("WinHTTP downloader is Windows-only.".to_string())
+}
+
+#[cfg(windows)]
+fn http_download_stillbell_file<F>(
+    url: &str,
+    dest_path: &Path,
+    headers: &[(&str, &str)],
+    on_progress: F,
+) -> Result<(u64, String), String>
+where
+    F: FnMut(u64, u64),
+{
+    let response = stillbell_http::send(stillbell_http::Scope::Blob, "GET", url, headers, None)?;
+    if !(200..300).contains(&response.status) {
+        return Err(format!("StillBell download returned HTTP {}.", response.status));
+    }
+    read_winhttp_download(response.request, dest_path, on_progress)
+}
+
+#[cfg(not(windows))]
+fn http_download_stillbell_file<F>(
+    _url: &str,
+    _dest_path: &Path,
+    _headers: &[(&str, &str)],
+    _on_progress: F,
+) -> Result<(u64, String), String>
+where
+    F: FnMut(u64, u64),
+{
+    Err("WinHTTP downloader is Windows-only.".to_string())
+}
+
+#[cfg(windows)]
+fn read_winhttp_download<F>(
+    h_req: *mut core::ffi::c_void,
+    dest_path: &Path,
+    mut on_progress: F,
+) -> Result<(u64, String), String>
+where
+    F: FnMut(u64, u64),
+{
+    use windows_sys::Win32::Networking::WinHttp::*;
+
+    unsafe {
         let mut total_bytes: u64 = 0;
         let mut cl_buf = [0u16; 32];
         let mut cl_bytes: u32 = (cl_buf.len() * 2) as u32;
@@ -2199,9 +2516,6 @@ where
                 break;
             }
             if let Err(e) = out.write_all(&buf[..read_len as usize]) {
-                WinHttpCloseHandle(h_req);
-                WinHttpCloseHandle(h_connect);
-                WinHttpCloseHandle(h_session);
                 return Err(format!("Disk write error: {}", e));
             }
             hasher.update(&buf[..read_len as usize]);
@@ -2209,24 +2523,8 @@ where
             on_progress(written, total_bytes);
         }
         let _ = out.flush();
-        WinHttpCloseHandle(h_req);
-        WinHttpCloseHandle(h_connect);
-        WinHttpCloseHandle(h_session);
         Ok((written, hasher.finalize_hex()))
     }
-}
-
-#[cfg(not(windows))]
-pub fn http_download_file_with_headers<F>(
-    _url: &str,
-    _dest_path: &Path,
-    _extra_headers: &[(&str, &str)],
-    _on_progress: F,
-) -> Result<(u64, String), String>
-where
-    F: FnMut(u64, u64),
-{
-    Err("WinHTTP downloader is Windows-only.".to_string())
 }
 
 // ============================================================================
@@ -2263,7 +2561,7 @@ pub fn spawn_verify_stillbell_code(
             "mc_username": mc_username.as_deref().unwrap_or(""),
         })
         .to_string();
-        let res = match http_request_text(
+        let res = match http_request_stillbell_text(
             "POST",
             STILLBELL_VERIFY_CODE_URL,
             &[("X-Dev-Code", &norm)],
@@ -2399,7 +2697,7 @@ pub fn spawn_submit_stillbell_feedback(
             "log_snippet": req.log_snippet,
         })
         .to_string();
-        let res = match http_request_text(
+        let res = match http_request_stillbell_text(
             "POST",
             STILLBELL_FEEDBACK_URL,
             &[("X-Dev-Code", req.dev_code.trim())],
