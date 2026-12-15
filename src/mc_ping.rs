@@ -191,4 +191,21 @@ mod tests {
         assert_eq!(read_varint(&[0xff, 0xff, 0xff, 0xff, 0x0f], 0), Some((u32::MAX, 5)));
         assert_eq!(read_varint(&[0x05, 0x2a], 1), Some((42, 2)));
     }
+
+    #[test]
+    fn parse_address_reads_host_and_port() {
+        let cases: [(&str, &str, u16); 8] = [
+            ("smp.socialrejects.xyz", "smp.socialrejects.xyz", 25565),
+            ("smp.socialrejects.xyz:25566", "smp.socialrejects.xyz", 25566),
+            ("  host:1234  ", "host", 1234),
+            ("host:0", "host:0", 25565),
+            ("host:65536", "host:65536", 25565),
+            ("host:abc", "host:abc", 25565),
+            ("host:", "host:", 25565),
+            ("", "", 25565),
+        ];
+        for (raw, host, port) in cases {
+            assert_eq!(parse_address(raw), (host.to_string(), port), "input {:?}", raw);
+        }
+    }
 }

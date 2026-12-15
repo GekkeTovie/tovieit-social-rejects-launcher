@@ -281,6 +281,55 @@ fn clean_ms_error(raw: &str) -> String {
     trimmed.trim().to_string()
 }
 
+struct DeviceCodeGrant {
+    user_code: String,
+    device_code: String,
+    verification_uri: String,
+    interval: u64,
+    expires_in: u64,
+    error_description: Option<String>,
+}
+
+fn parse_device_code_json(body: &str) -> Option<DeviceCodeGrant> {
+    let dev: Value = serde_json::from_str(body).ok()?;
+    let text = |key: &str| dev.get(key).and_then(|v| v.as_str());
+    Some(DeviceCodeGrant {
+        user_code: text("user_code").unwrap_or("").to_string(),
+        device_code: text("device_code").unwrap_or("").to_string(),
+        verification_uri: text("verification_uri")
+            .unwrap_or("https://www.microsoft.com/link")
+            .to_string(),
+        interval: dev
+            .get("interval")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(5)
+            .max(2),
+        expires_in: dev
+            .get("expires_in")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(600),
+        error_description: text("error_description").map(clean_ms_error),
+    })
+}
+
+struct TokenGrant {
+    access_token: Option<String>,
+    refresh_token: Option<String>,
+    error: Option<String>,
+    error_description: Option<String>,
+}
+
+fn parse_token_json(body: &str) -> Option<TokenGrant> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let text = |key: &str| v.get(key).and_then(|x| x.as_str()).map(str::to_string);
+    Some(TokenGrant {
+        access_token: text("access_token"),
+        refresh_token: text("refresh_token"),
+        error: text("error"),
+        error_description: text("error_description"),
+    })
+}
+
 /// Refreshes an expired Microsoft Minecraft session natively using OAuth2 -> XBL -> XSTS -> MC.
 /// Tries `XboxLive.signin XboxLive.offline_access` (PrismLauncher / Xbox Live standard),
 /// then omits `scope` (RFC 6749 default), then `XboxLive.signin offline_access` (custom Azure apps).
@@ -299,7 +348,7 @@ pub fn refresh_microsoft_session(acc: &StoredAccount) -> Result<StoredAccount, S
     ];
 
     let mut last_err = "Microsoft session expired. Please sign in again.".to_string();
-    let mut token_json_ok: Option<Value> = None;
+    let mut token_json_ok: Option<TokenGrant> = None;
 
     for scope_opt in scope_candidates {
         let form = match scope_opt {
@@ -322,16 +371,16 @@ pub fn refresh_microsoft_session(acc: &StoredAccount) -> Result<StoredAccount, S
             &form,
             None,
         )?;
-        let parsed: Value = serde_json::from_str(&body)
-            .map_err(|_| "Invalid response from Microsoft token service.".to_string())?;
+        let Some(parsed) = parse_token_json(&body) else {
+            return Err("Invalid response from Microsoft token service.".to_string());
+        };
         if (200..300).contains(&status) {
             token_json_ok = Some(parsed);
             break;
         }
         let msg = parsed
-            .get("error_description")
-            .and_then(|s| s.as_str())
-            .map(clean_ms_error)
+            .error_description
+            .map(|s| clean_ms_error(&s))
             .unwrap_or_else(|| format!("Microsoft token refresh returned HTTP {}", status));
         let is_scope_err = msg.contains("AADSTS70000") || msg.to_ascii_lowercase().contains("scope");
         last_err = msg;
@@ -342,12 +391,12 @@ pub fn refresh_microsoft_session(acc: &StoredAccount) -> Result<StoredAccount, S
 
     let token_json = token_json_ok.ok_or(last_err)?;
     let ms_access = token_json
-        .get("access_token")
-        .and_then(|s| s.as_str())
+        .access_token
+        .as_deref()
         .ok_or_else(|| "Microsoft did not return an access token.".to_string())?;
     let new_refresh = token_json
-        .get("refresh_token")
-        .and_then(|s| s.as_str())
+        .refresh_token
+        .as_deref()
         .unwrap_or(&acc.refresh_token)
         .to_string();
 
@@ -423,7 +472,7 @@ pub fn start_device_code_login(client_id_input: String) -> Arc<Mutex<DeviceLogin
         let Some((status, body)) = dev_resp else {
             return;
         };
-        let Ok(dev) = serde_json::from_str::<Value>(&body) else {
+        let Some(dev) = parse_device_code_json(&body) else {
             if let Ok(mut s) = st_bg.lock() {
                 s.running = false;
                 s.error = Some("Invalid response from Microsoft device login.".to_string());
@@ -434,35 +483,21 @@ pub fn start_device_code_login(client_id_input: String) -> Arc<Mutex<DeviceLogin
             if let Ok(mut s) = st_bg.lock() {
                 s.running = false;
                 s.error = Some(
-                    dev.get("error_description")
-                        .and_then(|v| v.as_str())
-                        .map(clean_ms_error)
+                    dev.error_description
                         .unwrap_or_else(|| "Microsoft device sign-in could not start.".to_string()),
                 );
             }
             return;
         }
 
-        let user_code = dev
-            .get("user_code")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let device_code = dev
-            .get("device_code")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let verification_uri = dev
-            .get("verification_uri")
-            .and_then(|v| v.as_str())
-            .unwrap_or("https://www.microsoft.com/link")
-            .to_string();
-        let interval = dev.get("interval").and_then(|v| v.as_u64()).unwrap_or(5).max(2);
-        let expires_in = dev
-            .get("expires_in")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(600);
+        let DeviceCodeGrant {
+            user_code,
+            device_code,
+            verification_uri,
+            interval,
+            expires_in,
+            ..
+        } = dev;
 
         if let Ok(mut s) = st_bg.lock() {
             s.user_code = Some(user_code.clone());
@@ -494,15 +529,12 @@ pub fn start_device_code_login(client_id_input: String) -> Arc<Mutex<DeviceLogin
             ) else {
                 continue;
             };
-            let Ok(tok) = serde_json::from_str::<Value>(&p_body) else {
+            let Some(tok) = parse_token_json(&p_body) else {
                 continue;
             };
             if (200..300).contains(&p_status) {
-                if let Some(ms_access) = tok.get("access_token").and_then(|v| v.as_str()) {
-                    let ms_refresh = tok
-                        .get("refresh_token")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
+                if let Some(ms_access) = tok.access_token.as_deref() {
+                    let ms_refresh = tok.refresh_token.as_deref().unwrap_or("");
                     if let Ok(mut s) = st_bg.lock() {
                         s.message = "Verifying Xbox Live & Minecraft profile...".to_string();
                     }
@@ -525,17 +557,15 @@ pub fn start_device_code_login(client_id_input: String) -> Arc<Mutex<DeviceLogin
                     return;
                 }
             }
-            let err_code = tok.get("error").and_then(|v| v.as_str()).unwrap_or("");
+            let err_code = tok.error.as_deref().unwrap_or("");
             if err_code == "authorization_pending" || err_code == "slow_down" {
                 continue;
             }
             if let Ok(mut s) = st_bg.lock() {
                 s.running = false;
                 s.error = Some(
-                    tok.get("error_description")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Microsoft sign-in failed or expired.")
-                        .to_string(),
+                    tok.error_description
+                        .unwrap_or_else(|| "Microsoft sign-in failed or expired.".to_string()),
                 );
             }
             return;
@@ -954,5 +984,50 @@ mod tests {
     fn clean_ms_error_strips_trace_and_correlation_ids() {
         let raw = "AADSTS70000: Scope unauthorized. Trace ID: bdf5b391 Correlation ID: f5eda024 Timestamp: 2026-12-09Z";
         assert_eq!(clean_ms_error(raw), "AADSTS70000: Scope unauthorized.");
+    }
+
+    #[test]
+    fn device_code_json_reads_grant_and_defaults() {
+        let full = r#"{"user_code":"AB12CD","device_code":"secret","verification_uri":"https://microsoft.com/devicelogin","interval":9,"expires_in":900}"#;
+        let grant = parse_device_code_json(full).expect("fixture must parse");
+        assert_eq!(grant.user_code, "AB12CD");
+        assert_eq!(grant.device_code, "secret");
+        assert_eq!(grant.verification_uri, "https://microsoft.com/devicelogin");
+        assert_eq!(grant.interval, 9);
+        assert_eq!(grant.expires_in, 900);
+        assert_eq!(grant.error_description, None);
+
+        let minimal = parse_device_code_json(r#"{"user_code":"X"}"#).expect("fixture must parse");
+        assert_eq!(minimal.verification_uri, "https://www.microsoft.com/link");
+        assert_eq!(minimal.interval, 5);
+        assert_eq!(minimal.expires_in, 600);
+
+        let fast = parse_device_code_json(r#"{"interval":1}"#).expect("fixture must parse");
+        assert_eq!(fast.interval, 2);
+
+        let err = parse_device_code_json(r#"{"error":"invalid_client","error_description":"AADSTS70000: bad scope. Trace ID: abc"}"#)
+            .expect("fixture must parse");
+        assert_eq!(err.error_description.as_deref(), Some("AADSTS70000: bad scope."));
+
+        assert!(parse_device_code_json("not json").is_none());
+    }
+
+    #[test]
+    fn token_json_reads_grant_and_pending_error() {
+        let grant = parse_token_json(r#"{"access_token":"tok","refresh_token":"ref","expires_in":3600}"#)
+            .expect("fixture must parse");
+        assert_eq!(grant.access_token.as_deref(), Some("tok"));
+        assert_eq!(grant.refresh_token.as_deref(), Some("ref"));
+        assert_eq!(grant.error, None);
+
+        let no_refresh = parse_token_json(r#"{"access_token":"tok"}"#).expect("fixture must parse");
+        assert_eq!(no_refresh.access_token.as_deref(), Some("tok"));
+        assert_eq!(no_refresh.refresh_token, None);
+
+        let pending = parse_token_json(r#"{"error":"authorization_pending"}"#).expect("fixture must parse");
+        assert_eq!(pending.access_token, None);
+        assert_eq!(pending.error.as_deref(), Some("authorization_pending"));
+
+        assert!(parse_token_json("not json").is_none());
     }
 }
