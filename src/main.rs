@@ -3,6 +3,7 @@
 mod artwork;
 mod community;
 mod display_guard;
+mod http;
 mod i18n;
 mod installer;
 mod mc_auth;

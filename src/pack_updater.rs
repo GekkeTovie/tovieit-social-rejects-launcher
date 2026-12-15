@@ -7,9 +7,7 @@ use crate::mc_engine::{
     maven_coord_to_rel_path, prefer_console_java, resolve_java25, standalone_root_dir, GcMode,
     MinecraftProfile, ModLoader,
 };
-use crate::updater::{
-    is_newer_version, parse_release_json, ReleaseInfo, CURRENT_VERSION,
-};
+use crate::updater::{is_newer_version, parse_release_json, ReleaseInfo};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -1953,62 +1951,21 @@ pub fn check_needs_pack_update(local_ver: Option<&str>, remote_ver: &str) -> boo
 }
 
 // ============================================================================
-// Generic Native Windows WinHTTP Client (GET text + streaming download + SHA256)
+// Shared HTTP client wrappers (implementation in src/http.rs)
 // ============================================================================
 
-fn parse_url(url: &str) -> Result<(String, u16, String, bool), String> {
-    let (secure, rest) = if let Some(r) = url.strip_prefix("https://") {
-        (true, r)
-    } else if let Some(r) = url.strip_prefix("http://") {
-        (false, r)
-    } else {
-        return Err(format!("Unsupported URL scheme: {}", url));
-    };
-    let (host_port, path) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], rest[idx..].to_string()),
-        None => (rest, "/".to_string()),
-    };
-    let (host, port) = match host_port.rsplit_once(':') {
-        Some((h, p)) => (
-            h.to_string(),
-            p.parse::<u16>().unwrap_or(if secure { 443 } else { 80 }),
-        ),
-        None => (host_port.to_string(), if secure { 443 } else { 80 }),
-    };
-    if host.is_empty() {
-        return Err("Empty host in URL.".to_string());
-    }
-    Ok((host, port, path, secure))
-}
-
-#[cfg(windows)]
-fn to_wide_null(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 pub fn http_get_text(url: &str, github_headers: bool) -> Result<(u16, String), String> {
-    if let Some(fake) = crate::nettrace::simulate(url) {
-        crate::nettrace::record("GET", url, &fake);
-        return fake;
-    }
-    let result = if github_headers {
-        http_request_text(
-            "GET",
-            url,
-            &[
-                ("Accept", "application/vnd.github+json"),
-                ("X-GitHub-Api-Version", "2022-11-28"),
-            ],
-            None,
-        )
+    let headers: &[(&str, &str)] = if github_headers {
+        &[
+            ("Accept", "application/vnd.github+json"),
+            ("X-GitHub-Api-Version", "2022-11-28"),
+        ]
     } else {
-        http_request_text("GET", url, &[], None)
+        &[]
     };
-    crate::nettrace::record("GET", url, &result);
-    result
+    crate::http::get(url, headers)
 }
 
-#[cfg(windows)]
 pub fn http_request_text(
     method: &str,
     url: &str,
@@ -2018,120 +1975,7 @@ pub fn http_request_text(
     if extra_headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("X-Dev-Code")) {
         return http_request_stillbell_text(method, url, extra_headers, json_body);
     }
-    use windows_sys::Win32::Networking::WinHttp::*;
-    let (host, port, path, secure) = parse_url(url)?;
-
-    unsafe {
-        let ua = to_wide_null(&format!("TovieIT-SocialRejects-Launcher/{}", CURRENT_VERSION));
-        let h_session = WinHttpOpen(
-            ua.as_ptr(),
-            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-            std::ptr::null(),
-            std::ptr::null(),
-            0,
-        );
-        if h_session.is_null() {
-            return Err("Could not initialize WinHTTP session.".to_string());
-        }
-        let _ = WinHttpSetTimeouts(h_session, 6000, 8000, 10000, 20000);
-
-        let w_host = to_wide_null(&host);
-        let h_connect = WinHttpConnect(h_session, w_host.as_ptr(), port, 0);
-        if h_connect.is_null() {
-            WinHttpCloseHandle(h_session);
-            return Err(format!("Could not connect to {}.", host));
-        }
-
-        let w_method = to_wide_null(method);
-        let w_path = to_wide_null(&path);
-        let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
-        let h_req = WinHttpOpenRequest(
-            h_connect,
-            w_method.as_ptr(),
-            w_path.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            std::ptr::null(),
-            flags,
-        );
-        if h_req.is_null() {
-            WinHttpCloseHandle(h_connect);
-            WinHttpCloseHandle(h_session);
-            return Err(format!("Could not open request to {}.", host));
-        }
-
-        let mut hdrs = String::new();
-        let has_accept = extra_headers
-            .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case("Accept"));
-        if !has_accept {
-            hdrs.push_str("Accept: application/json, text/plain, */*\r\n");
-        }
-        if json_body.is_some()
-            && !extra_headers
-                .iter()
-                .any(|(k, _)| k.eq_ignore_ascii_case("Content-Type"))
-        {
-            hdrs.push_str("Content-Type: application/json; charset=utf-8\r\n");
-        }
-        for (k, v) in extra_headers {
-            hdrs.push_str(k);
-            hdrs.push_str(": ");
-            hdrs.push_str(v);
-            hdrs.push_str("\r\n");
-        }
-        let w_hdrs = to_wide_null(&hdrs);
-        let body_bytes = json_body.map(|s| s.as_bytes()).unwrap_or(&[]);
-        let body_ptr = if body_bytes.is_empty() {
-            std::ptr::null()
-        } else {
-            body_bytes.as_ptr() as *const core::ffi::c_void
-        };
-        let ok = WinHttpSendRequest(
-            h_req,
-            w_hdrs.as_ptr(),
-            (w_hdrs.len() - 1) as u32,
-            body_ptr,
-            body_bytes.len() as u32,
-            body_bytes.len() as u32,
-            0,
-        ) != 0
-            && WinHttpReceiveResponse(h_req, std::ptr::null_mut()) != 0;
-        if !ok {
-            WinHttpCloseHandle(h_req);
-            WinHttpCloseHandle(h_connect);
-            WinHttpCloseHandle(h_session);
-            return Err(format!("Could not reach {} (offline or blocked).", host));
-        }
-
-        let mut status_code: u32 = 0;
-        let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
-        let _ = WinHttpQueryHeaders(
-            h_req,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            std::ptr::null(),
-            &mut status_code as *mut u32 as *mut _,
-            &mut status_len,
-            std::ptr::null_mut(),
-        );
-
-        let text = read_winhttp_text(h_req);
-
-        WinHttpCloseHandle(h_req);
-        WinHttpCloseHandle(h_connect);
-        WinHttpCloseHandle(h_session);
-        Ok((status_code as u16, text))
-    }
-}
-
-#[cfg(not(windows))]
-pub fn http_request_text(
-    _method: &str,
-    _url: &str,
-    _extra_headers: &[(&str, &str)],
-    _json_body: Option<&str>,
-) -> Result<(u16, String), String> {
-    Err("WinHTTP client is Windows-only.".to_string())
+    crate::http::request(method, url, extra_headers, json_body)
 }
 
 #[cfg(windows)]
@@ -2185,250 +2029,39 @@ fn read_winhttp_text(h_req: *mut core::ffi::c_void) -> String {
 /// header, so `github.com/<repo>/releases/latest` gives the newest tag without
 /// touching the rate-limited JSON API.
 pub fn http_get_location(url: &str) -> Result<(u16, String), String> {
-    if let Some(fake) = crate::nettrace::simulate(url) {
-        crate::nettrace::record("GET", url, &fake);
-        return fake;
-    }
-    let result = http_get_location_raw(url);
-    crate::nettrace::record("GET", url, &result);
-    result
-}
-
-#[cfg(windows)]
-fn http_get_location_raw(url: &str) -> Result<(u16, String), String> {
-    use windows_sys::Win32::Networking::WinHttp::*;
-    let (host, port, path, secure) = parse_url(url)?;
-
-    unsafe {
-        let ua = to_wide_null(&format!("TovieIT-SocialRejects-Launcher/{}", CURRENT_VERSION));
-        let h_session = WinHttpOpen(
-            ua.as_ptr(),
-            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-            std::ptr::null(),
-            std::ptr::null(),
-            0,
-        );
-        if h_session.is_null() {
-            return Err("Could not initialize WinHTTP session.".to_string());
-        }
-        let _ = WinHttpSetTimeouts(h_session, 6000, 8000, 10000, 20000);
-
-        let w_host = to_wide_null(&host);
-        let h_connect = WinHttpConnect(h_session, w_host.as_ptr(), port, 0);
-        if h_connect.is_null() {
-            WinHttpCloseHandle(h_session);
-            return Err(format!("Could not connect to {}.", host));
-        }
-
-        let w_method = to_wide_null("GET");
-        let w_path = to_wide_null(&path);
-        let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
-        let h_req = WinHttpOpenRequest(
-            h_connect,
-            w_method.as_ptr(),
-            w_path.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            std::ptr::null(),
-            flags,
-        );
-        if h_req.is_null() {
-            WinHttpCloseHandle(h_connect);
-            WinHttpCloseHandle(h_session);
-            return Err("Could not open HTTP request.".to_string());
-        }
-
-        let mut disable: u32 = WINHTTP_DISABLE_REDIRECTS;
-        let _ = WinHttpSetOption(
-            h_req,
-            WINHTTP_OPTION_DISABLE_FEATURE,
-            &mut disable as *mut u32 as *mut _,
-            std::mem::size_of::<u32>() as u32,
-        );
-
-        if WinHttpSendRequest(
-            h_req,
-            std::ptr::null(),
-            0,
-            std::ptr::null(),
-            0,
-            0,
-            0,
-        ) == 0
-        {
-            WinHttpCloseHandle(h_req);
-            WinHttpCloseHandle(h_connect);
-            WinHttpCloseHandle(h_session);
-            return Err("Could not reach GitHub (offline or blocked).".to_string());
-        }
-        if WinHttpReceiveResponse(h_req, std::ptr::null_mut()) == 0 {
-            WinHttpCloseHandle(h_req);
-            WinHttpCloseHandle(h_connect);
-            WinHttpCloseHandle(h_session);
-            return Err("No response received from GitHub.".to_string());
-        }
-
-        let mut status_code: u32 = 0;
-        let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
-        let _ = WinHttpQueryHeaders(
-            h_req,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            std::ptr::null(),
-            &mut status_code as *mut u32 as *mut _,
-            &mut status_len,
-            std::ptr::null_mut(),
-        );
-
-        let mut location = String::new();
-        let mut buf = vec![0u16; 2048];
-        let mut len = (buf.len() * std::mem::size_of::<u16>()) as u32;
-        if WinHttpQueryHeaders(
-            h_req,
-            WINHTTP_QUERY_LOCATION,
-            std::ptr::null(),
-            buf.as_mut_ptr() as *mut _,
-            &mut len,
-            std::ptr::null_mut(),
-        ) != 0
-        {
-            let chars = (len as usize) / std::mem::size_of::<u16>();
-            let end = buf.iter().position(|&c| c == 0).unwrap_or(chars.max(1));
-            location = String::from_utf16_lossy(&buf[..end]).trim().to_string();
-        }
-
-        WinHttpCloseHandle(h_req);
-        WinHttpCloseHandle(h_connect);
-        WinHttpCloseHandle(h_session);
-
-        Ok((status_code as u16, location))
-    }
-}
-
-#[cfg(not(windows))]
-fn http_get_location_raw(_url: &str) -> Result<(u16, String), String> {
-    Err("WinHTTP client is Windows-only.".to_string())
+    crate::http::get_location(url)
 }
 
 pub fn http_download_file<F>(
     url: &str,
     dest_path: &Path,
-    on_progress: F,
+    mut on_progress: F,
 ) -> Result<(u64, String), String>
 where
     F: FnMut(u64, u64),
 {
-    http_download_file_with_headers(url, dest_path, &[], on_progress)
+    crate::http::download(url, dest_path, &[], |dl, tot| {
+        on_progress(dl, tot);
+        Ok(())
+    })
 }
 
-#[cfg(windows)]
 pub fn http_download_file_with_headers<F>(
     url: &str,
     dest_path: &Path,
     extra_headers: &[(&str, &str)],
-    on_progress: F,
+    mut on_progress: F,
 ) -> Result<(u64, String), String>
 where
     F: FnMut(u64, u64),
 {
-    use windows_sys::Win32::Networking::WinHttp::*;
     if !extra_headers.is_empty() {
         return http_download_stillbell_file(url, dest_path, extra_headers, on_progress);
     }
-    let (host, port, path, secure) = parse_url(url)?;
-
-    unsafe {
-        let ua = to_wide_null(&format!("TovieIT-SocialRejects-Launcher/{}", CURRENT_VERSION));
-        let h_session = WinHttpOpen(
-            ua.as_ptr(),
-            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-            std::ptr::null(),
-            std::ptr::null(),
-            0,
-        );
-        if h_session.is_null() {
-            return Err("Could not initialize download session.".to_string());
-        }
-        let _ = WinHttpSetTimeouts(h_session, 10000, 12000, 20000, 60000);
-
-        let w_host = to_wide_null(&host);
-        let h_connect = WinHttpConnect(h_session, w_host.as_ptr(), port, 0);
-        if h_connect.is_null() {
-            WinHttpCloseHandle(h_session);
-            return Err(format!("Could not connect to {}.", host));
-        }
-
-        let w_method = to_wide_null("GET");
-        let w_path = to_wide_null(&path);
-        let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
-        let h_req = WinHttpOpenRequest(
-            h_connect,
-            w_method.as_ptr(),
-            w_path.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            std::ptr::null(),
-            flags,
-        );
-        if h_req.is_null() {
-            WinHttpCloseHandle(h_connect);
-            WinHttpCloseHandle(h_session);
-            return Err("Could not open download request.".to_string());
-        }
-
-        let w_hdrs = to_wide_null("Accept: application/octet-stream, */*\r\n");
-        let ok = WinHttpSendRequest(
-            h_req,
-            w_hdrs.as_ptr(),
-            (w_hdrs.len() - 1) as u32,
-            std::ptr::null(),
-            0,
-            0,
-            0,
-        ) != 0
-            && WinHttpReceiveResponse(h_req, std::ptr::null_mut()) != 0;
-        if !ok {
-            WinHttpCloseHandle(h_req);
-            WinHttpCloseHandle(h_connect);
-            WinHttpCloseHandle(h_session);
-            return Err(format!("Download request failed for {}.", host));
-        }
-
-        let mut status_code: u32 = 0;
-        let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
-        let _ = WinHttpQueryHeaders(
-            h_req,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            std::ptr::null(),
-            &mut status_code as *mut u32 as *mut _,
-            &mut status_len,
-            std::ptr::null_mut(),
-        );
-        if !(200..300).contains(&status_code) {
-            WinHttpCloseHandle(h_req);
-            WinHttpCloseHandle(h_connect);
-            WinHttpCloseHandle(h_session);
-            return Err(format!("Download returned HTTP {} for {}", status_code, url));
-        }
-
-        let downloaded = read_winhttp_download(h_req, dest_path, on_progress);
-        WinHttpCloseHandle(h_req);
-        WinHttpCloseHandle(h_connect);
-        WinHttpCloseHandle(h_session);
-        downloaded
-    }
-}
-
-#[cfg(not(windows))]
-pub fn http_download_file_with_headers<F>(
-    _url: &str,
-    _dest_path: &Path,
-    _extra_headers: &[(&str, &str)],
-    _on_progress: F,
-) -> Result<(u64, String), String>
-where
-    F: FnMut(u64, u64),
-{
-    Err("WinHTTP downloader is Windows-only.".to_string())
+    crate::http::download(url, dest_path, extra_headers, |dl, tot| {
+        on_progress(dl, tot);
+        Ok(())
+    })
 }
 
 #[cfg(windows)]

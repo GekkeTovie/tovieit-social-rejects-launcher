@@ -1,8 +1,7 @@
 use crate::mc_engine::standalone_root_dir;
 use serde_json::Value;
 use std::cmp::Ordering;
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -657,8 +656,11 @@ pub fn spawn_update_download(release: ReleaseInfo) -> Arc<Mutex<UpdateDownloadSt
         let dest_path = updates_dir.join(safe_name);
         let part_path = updates_dir.join(format!("{}.part", asset.name));
 
+        if let Ok(mut g) = bg.lock() {
+            g.phase = "Downloading update from GitHub".to_string();
+        }
         match download_https_to_file(&asset.download_url, &part_path, &bg) {
-            Ok(written) => {
+            Ok((written, _)) => {
                 if written == 0 {
                     let _ = fs::remove_file(&part_path);
                     if let Ok(mut g) = bg.lock() {
@@ -886,331 +888,43 @@ pub fn apply_downloaded_update_and_relaunch(
 }
 
 // ============================================================================
-// Native Windows WinHTTP Helpers (GitHub API + Streaming Asset Download)
+// GitHub API and asset download (shared client in src/http.rs)
 // ============================================================================
-
-#[cfg(windows)]
-fn to_wide_null(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-fn parse_https_url(url: &str) -> Result<(String, u16, String, bool), String> {
-    let (secure, rest) = if let Some(r) = url.strip_prefix("https://") {
-        (true, r)
-    } else if let Some(r) = url.strip_prefix("http://") {
-        (false, r)
-    } else {
-        return Err(format!("Unsupported download URL scheme: {}", url));
-    };
-    let (host_port, path) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], rest[idx..].to_string()),
-        None => (rest, "/".to_string()),
-    };
-    let (host, port) = match host_port.rsplit_once(':') {
-        Some((h, p)) => (
-            h.to_string(),
-            p.parse::<u16>().unwrap_or(if secure { 443 } else { 80 }),
-        ),
-        None => (host_port.to_string(), if secure { 443 } else { 80 }),
-    };
-    if host.is_empty() {
-        return Err("Empty host in URL.".to_string());
-    }
-    Ok((host, port, path, secure))
-}
 
 fn github_api_get(path: &str) -> Result<(u16, String), String> {
     let url = format!("https://api.github.com{}", path);
-    let result = match crate::nettrace::simulate(&url) {
-        Some(fake) => fake,
-        None => github_api_get_raw(path),
-    };
-    crate::nettrace::record("GET", &url, &result);
-    result
+    crate::http::get(
+        &url,
+        &[
+            ("Accept", "application/vnd.github+json"),
+            ("X-GitHub-Api-Version", "2022-11-28"),
+        ],
+    )
 }
 
-#[cfg(windows)]
-fn github_api_get_raw(path: &str) -> Result<(u16, String), String> {
-    use windows_sys::Win32::Networking::WinHttp::*;
-
-    unsafe {
-        let ua = to_wide_null(&format!("TovieIT-SocialRejects-Launcher/{}", CURRENT_VERSION));
-        let h_session = WinHttpOpen(
-            ua.as_ptr(),
-            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-            std::ptr::null(),
-            std::ptr::null(),
-            0,
-        );
-        if h_session.is_null() {
-            return Err("Could not initialize Windows HTTPS session.".to_string());
-        }
-        let _ = WinHttpSetTimeouts(h_session, 5000, 5000, 7000, 9000);
-
-        let w_host = to_wide_null("api.github.com");
-        let h_connect = WinHttpConnect(h_session, w_host.as_ptr(), 443, 0);
-        if h_connect.is_null() {
-            WinHttpCloseHandle(h_session);
-            return Err("Could not connect to api.github.com.".to_string());
-        }
-
-        let w_method = to_wide_null("GET");
-        let w_path = to_wide_null(path);
-        let h_request = WinHttpOpenRequest(
-            h_connect,
-            w_method.as_ptr(),
-            w_path.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
-        );
-        if h_request.is_null() {
-            WinHttpCloseHandle(h_connect);
-            WinHttpCloseHandle(h_session);
-            return Err("Could not open GitHub API request.".to_string());
-        }
-
-        let headers = "Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n";
-        let w_headers = to_wide_null(headers);
-        let sent = WinHttpSendRequest(
-            h_request,
-            w_headers.as_ptr(),
-            (w_headers.len() - 1) as u32,
-            std::ptr::null(),
-            0,
-            0,
-            0,
-        );
-        if sent == 0 {
-            WinHttpCloseHandle(h_request);
-            WinHttpCloseHandle(h_connect);
-            WinHttpCloseHandle(h_session);
-            return Err("Could not reach GitHub (offline or blocked).".to_string());
-        }
-
-        if WinHttpReceiveResponse(h_request, std::ptr::null_mut()) == 0 {
-            WinHttpCloseHandle(h_request);
-            WinHttpCloseHandle(h_connect);
-            WinHttpCloseHandle(h_session);
-            return Err("No response received from GitHub.".to_string());
-        }
-
-        let mut status_code: u32 = 0;
-        let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
-        let _ = WinHttpQueryHeaders(
-            h_request,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            std::ptr::null(),
-            &mut status_code as *mut u32 as *mut _,
-            &mut status_len,
-            std::ptr::null_mut(),
-        );
-
-        let mut response_bytes = Vec::new();
-        loop {
-            let mut avail: u32 = 0;
-            if WinHttpQueryDataAvailable(h_request, &mut avail) == 0 || avail == 0 {
-                break;
-            }
-            let chunk = (avail as usize).min(32768);
-            let mut buf = vec![0u8; chunk];
-            let mut read_len: u32 = 0;
-            if WinHttpReadData(
-                h_request,
-                buf.as_mut_ptr() as *mut _,
-                chunk as u32,
-                &mut read_len,
-            ) == 0
-                || read_len == 0
-            {
-                break;
-            }
-            response_bytes.extend_from_slice(&buf[..read_len as usize]);
-        }
-
-        WinHttpCloseHandle(h_request);
-        WinHttpCloseHandle(h_connect);
-        WinHttpCloseHandle(h_session);
-
-        Ok((
-            status_code as u16,
-            String::from_utf8_lossy(&response_bytes).to_string(),
-        ))
-    }
-}
-
-#[cfg(not(windows))]
-fn github_api_get_raw(_path: &str) -> Result<(u16, String), String> {
-    Err("Native WinHTTP updater is implemented for Windows.".to_string())
-}
-
-#[cfg(windows)]
 fn download_https_to_file(
     url: &str,
     dest_path: &Path,
     state: &Arc<Mutex<UpdateDownloadState>>,
-) -> Result<u64, String> {
-    use windows_sys::Win32::Networking::WinHttp::*;
-
-    let (host, port, path, secure) = parse_https_url(url)?;
-
-    unsafe {
-        let ua = to_wide_null(&format!("TovieIT-SocialRejects-Launcher/{}", CURRENT_VERSION));
-        let h_session = WinHttpOpen(
-            ua.as_ptr(),
-            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-            std::ptr::null(),
-            std::ptr::null(),
-            0,
-        );
-        if h_session.is_null() {
-            return Err("Could not initialize download session.".to_string());
-        }
-        let _ = WinHttpSetTimeouts(h_session, 8000, 10000, 15000, 30000);
-
-        let w_host = to_wide_null(&host);
-        let h_connect = WinHttpConnect(h_session, w_host.as_ptr(), port, 0);
-        if h_connect.is_null() {
-            WinHttpCloseHandle(h_session);
-            return Err(format!("Could not connect to {}.", host));
-        }
-
-        let w_method = to_wide_null("GET");
-        let w_path = to_wide_null(&path);
-        let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
-        let h_request = WinHttpOpenRequest(
-            h_connect,
-            w_method.as_ptr(),
-            w_path.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            std::ptr::null(),
-            flags,
-        );
-        if h_request.is_null() {
-            WinHttpCloseHandle(h_connect);
-            WinHttpCloseHandle(h_session);
-            return Err("Could not open update download request.".to_string());
-        }
-
-        let w_headers = to_wide_null("Accept: application/octet-stream\r\n");
-        let sent = WinHttpSendRequest(
-            h_request,
-            w_headers.as_ptr(),
-            (w_headers.len() - 1) as u32,
-            std::ptr::null(),
-            0,
-            0,
-            0,
-        );
-        if sent == 0 || WinHttpReceiveResponse(h_request, std::ptr::null_mut()) == 0 {
-            WinHttpCloseHandle(h_request);
-            WinHttpCloseHandle(h_connect);
-            WinHttpCloseHandle(h_session);
-            return Err("Failed to start update download from GitHub.".to_string());
-        }
-
-        let mut status_code: u32 = 0;
-        let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
-        let _ = WinHttpQueryHeaders(
-            h_request,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            std::ptr::null(),
-            &mut status_code as *mut u32 as *mut _,
-            &mut status_len,
-            std::ptr::null_mut(),
-        );
-        if status_code < 200 || status_code >= 300 {
-            WinHttpCloseHandle(h_request);
-            WinHttpCloseHandle(h_connect);
-            WinHttpCloseHandle(h_session);
-            return Err(format!("Download failed with HTTP {}.", status_code));
-        }
-
-        let mut cl_buf = [0u16; 32];
-        let mut cl_bytes: u32 = (cl_buf.len() * 2) as u32;
-        if WinHttpQueryHeaders(
-            h_request,
-            WINHTTP_QUERY_CONTENT_LENGTH,
-            std::ptr::null(),
-            cl_buf.as_mut_ptr() as *mut _,
-            &mut cl_bytes,
-            std::ptr::null_mut(),
-        ) != 0
-        {
-            let char_len = (cl_bytes as usize) / 2;
-            let cl_str = String::from_utf16_lossy(&cl_buf[..char_len]);
-            if let Ok(len) = cl_str.trim().parse::<u64>() {
-                if len > 0 {
-                    if let Ok(mut g) = state.lock() {
-                        g.total_bytes = len;
-                    }
-                }
+) -> Result<(u64, String), String> {
+    crate::http::download(
+        url,
+        dest_path,
+        &[("Accept", "application/octet-stream")],
+        |dl, total| {
+            let mut g = state
+                .lock()
+                .map_err(|_| "Update state is unavailable.".to_string())?;
+            if total > 0 {
+                g.total_bytes = total;
             }
-        }
-
-        if let Ok(mut g) = state.lock() {
-            g.phase = "Downloading update from GitHub".to_string();
-        }
-
-        let mut out = File::create(dest_path)
-            .map_err(|e| format!("Could not create download file: {}", e))?;
-        let mut written: u64 = 0;
-
-        loop {
-            if state.lock().map(|g| g.cancelled).unwrap_or(false) {
-                WinHttpCloseHandle(h_request);
-                WinHttpCloseHandle(h_connect);
-                WinHttpCloseHandle(h_session);
+            if g.cancelled {
                 return Err("Update download cancelled.".to_string());
             }
-
-            let mut avail: u32 = 0;
-            if WinHttpQueryDataAvailable(h_request, &mut avail) == 0 || avail == 0 {
-                break;
-            }
-            let chunk = (avail as usize).min(65536);
-            let mut buf = vec![0u8; chunk];
-            let mut read_len: u32 = 0;
-            if WinHttpReadData(
-                h_request,
-                buf.as_mut_ptr() as *mut _,
-                chunk as u32,
-                &mut read_len,
-            ) == 0
-                || read_len == 0
-            {
-                break;
-            }
-            if let Err(e) = out.write_all(&buf[..read_len as usize]) {
-                WinHttpCloseHandle(h_request);
-                WinHttpCloseHandle(h_connect);
-                WinHttpCloseHandle(h_session);
-                return Err(format!("Disk write error during download: {}", e));
-            }
-            written += read_len as u64;
-            if let Ok(mut g) = state.lock() {
-                g.bytes_downloaded = written;
-            }
-        }
-
-        let _ = out.flush();
-        WinHttpCloseHandle(h_request);
-        WinHttpCloseHandle(h_connect);
-        WinHttpCloseHandle(h_session);
-
-        Ok(written)
-    }
-}
-
-#[cfg(not(windows))]
-fn download_https_to_file(
-    _url: &str,
-    _dest_path: &Path,
-    _state: &Arc<Mutex<UpdateDownloadState>>,
-) -> Result<u64, String> {
-    Err("Native WinHTTP downloader is implemented for Windows.".to_string())
+            g.bytes_downloaded = dl;
+            Ok(())
+        },
+    )
 }
 
 #[cfg(test)]

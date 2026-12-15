@@ -735,157 +735,8 @@ fn url_encode(s: &str) -> String {
 }
 
 // ============================================================================
-// Pure Native Windows WinHTTP HTTPS Client (Zero External Crates)
+// HTTPS helpers (shared client in src/http.rs)
 // ============================================================================
-
-#[cfg(windows)]
-fn to_wide_null(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-#[cfg(windows)]
-fn http_request(
-    method: &str,
-    host: &str,
-    path: &str,
-    content_type: Option<&str>,
-    body: Option<&str>,
-    auth_header: Option<&str>,
-) -> Result<(u16, String), String> {
-    use windows_sys::Win32::Networking::WinHttp::*;
-
-    unsafe {
-        let ua = to_wide_null(&format!(
-            "TovieIT-Social-Rejects-Launcher/{}",
-            crate::updater::CURRENT_VERSION
-        ));
-        let h_session = WinHttpOpen(
-            ua.as_ptr(),
-            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-            std::ptr::null(),
-            std::ptr::null(),
-            0,
-        );
-        if h_session.is_null() {
-            return Err("Could not initialize Windows HTTPS session.".to_string());
-        }
-
-        let _ = WinHttpSetTimeouts(h_session, 6000, 6000, 8000, 10000);
-
-        let w_host = to_wide_null(host);
-        let h_connect = WinHttpConnect(h_session, w_host.as_ptr(), 443, 0);
-        if h_connect.is_null() {
-            WinHttpCloseHandle(h_session);
-            return Err(format!("Could not connect to {}.", host));
-        }
-
-        let w_method = to_wide_null(method);
-        let w_path = to_wide_null(path);
-        let h_request = WinHttpOpenRequest(
-            h_connect,
-            w_method.as_ptr(),
-            w_path.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
-        );
-        if h_request.is_null() {
-            WinHttpCloseHandle(h_connect);
-            WinHttpCloseHandle(h_session);
-            return Err(format!("Could not open HTTPS request to {}.", host));
-        }
-
-        let mut headers = String::from("Accept: application/json\r\n");
-        if let Some(ct) = content_type {
-            headers.push_str(&format!("Content-Type: {}\r\n", ct));
-        }
-        if let Some(auth) = auth_header {
-            headers.push_str(&format!("Authorization: {}\r\n", auth));
-        }
-        let w_headers = to_wide_null(&headers);
-        let body_bytes = body.map(|b| b.as_bytes()).unwrap_or(&[]);
-
-        let sent = WinHttpSendRequest(
-            h_request,
-            w_headers.as_ptr(),
-            (w_headers.len() - 1) as u32,
-            if body_bytes.is_empty() {
-                std::ptr::null()
-            } else {
-                body_bytes.as_ptr() as *const _
-            },
-            body_bytes.len() as u32,
-            body_bytes.len() as u32,
-            0,
-        );
-        if sent == 0 {
-            WinHttpCloseHandle(h_request);
-            WinHttpCloseHandle(h_connect);
-            WinHttpCloseHandle(h_session);
-            return Err(format!("HTTPS request to {} failed to send.", host));
-        }
-
-        if WinHttpReceiveResponse(h_request, std::ptr::null_mut()) == 0 {
-            WinHttpCloseHandle(h_request);
-            WinHttpCloseHandle(h_connect);
-            WinHttpCloseHandle(h_session);
-            return Err(format!("No HTTPS response from {}.", host));
-        }
-
-        let mut status_code: u32 = 0;
-        let mut status_len: u32 = std::mem::size_of::<u32>() as u32;
-        let _ = WinHttpQueryHeaders(
-            h_request,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            std::ptr::null(),
-            &mut status_code as *mut u32 as *mut _,
-            &mut status_len,
-            std::ptr::null_mut(),
-        );
-
-        let mut response_bytes = Vec::new();
-        loop {
-            let mut avail: u32 = 0;
-            if WinHttpQueryDataAvailable(h_request, &mut avail) == 0 || avail == 0 {
-                break;
-            }
-            let chunk_size = (avail as usize).min(32768);
-            let mut buf = vec![0u8; chunk_size];
-            let mut read_len: u32 = 0;
-            if WinHttpReadData(
-                h_request,
-                buf.as_mut_ptr() as *mut _,
-                chunk_size as u32,
-                &mut read_len,
-            ) == 0
-                || read_len == 0
-            {
-                break;
-            }
-            response_bytes.extend_from_slice(&buf[..read_len as usize]);
-        }
-
-        WinHttpCloseHandle(h_request);
-        WinHttpCloseHandle(h_connect);
-        WinHttpCloseHandle(h_session);
-
-        let text = String::from_utf8_lossy(&response_bytes).to_string();
-        Ok((status_code as u16, text))
-    }
-}
-
-#[cfg(not(windows))]
-fn http_request(
-    _method: &str,
-    _host: &str,
-    _path: &str,
-    _content_type: Option<&str>,
-    _body: Option<&str>,
-    _auth_header: Option<&str>,
-) -> Result<(u16, String), String> {
-    Err("Native HTTPS auth is implemented for Windows WinHTTP.".to_string())
-}
 
 fn http_post(
     host: &str,
@@ -894,11 +745,21 @@ fn http_post(
     body: &str,
     auth: Option<&str>,
 ) -> Result<(u16, String), String> {
-    http_request("POST", host, path, Some(content_type), Some(body), auth)
+    let url = format!("https://{}{}", host, path);
+    let mut headers = vec![("Accept", "application/json"), ("Content-Type", content_type)];
+    if let Some(a) = auth {
+        headers.push(("Authorization", a));
+    }
+    crate::http::post(&url, &headers, body)
 }
 
 fn http_get(host: &str, path: &str, auth: Option<&str>) -> Result<(u16, String), String> {
-    http_request("GET", host, path, None, None, auth)
+    let url = format!("https://{}{}", host, path);
+    let mut headers = vec![("Accept", "application/json")];
+    if let Some(a) = auth {
+        headers.push(("Authorization", a));
+    }
+    crate::http::get(&url, &headers)
 }
 
 // ============================================================================

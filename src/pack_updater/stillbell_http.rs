@@ -1,4 +1,6 @@
-use super::{to_wide_null, CURRENT_VERSION, STILLBELL_MANIFEST_URL};
+use super::STILLBELL_MANIFEST_URL;
+use crate::http::to_wide_null;
+use crate::updater::CURRENT_VERSION;
 use std::{ffi::c_void, mem, ptr, slice};
 use windows_sys::Win32::{Networking::WinHttp::*, UI::Shell::UrlCombineW};
 
