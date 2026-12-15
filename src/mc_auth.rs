@@ -725,7 +725,10 @@ fn http_request(
     use windows_sys::Win32::Networking::WinHttp::*;
 
     unsafe {
-        let ua = to_wide_null("TovieIT-SocialRejects-Launcher/0.3");
+        let ua = to_wide_null(&format!(
+            "TovieIT-Social-Rejects-Launcher/{}",
+            crate::updater::CURRENT_VERSION
+        ));
         let h_session = WinHttpOpen(
             ua.as_ptr(),
             WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
