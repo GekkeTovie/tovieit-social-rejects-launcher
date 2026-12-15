@@ -2,13 +2,16 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
-## Unreleased
+## 0.6.18 - 2026-12-15
 
 ### Native window and no fullscreen
 - The launcher no longer has a fullscreen mode or an F11 shortcut. It uses the normal OS window everywhere: the Windows caption and resize border with minimize, maximize and close, and the native window frame and window-manager resize on Linux. The custom title bar, borderless/popup style, custom window procedure and DWM frame overrides are removed. A maximized launcher is a normal maximized desktop window with caption and taskbar, never a borderless or fullscreen game window, so it no longer presents the fullscreen window shape that Auto HDR, Game Mode and GPU drivers classify as a game.
 - Native Windows resize and snap are back: the OS window procedure handles edge and corner hit tests, dragging the caption, double-click maximize, the maximize box for Snap Layouts and taskbar-aware maximize. Maximizing stays inside the work area instead of growing past the monitor. Linux uses the normal window-manager path for minimise, maximise, resize and snap.
 - Window placement is remembered between sessions. On Windows the normal size, position and maximized state are restored; a saved position on a monitor that is still attached is kept, a size larger than the work area is cut down to that work area and an off-screen or disconnected-monitor position moves back onto the primary monitor. On Linux the last client size and, on X11 where the window manager allows it, the position are restored; Wayland compositors decide placement themselves and minimised or maximised state is not exposed by miniquad. Configs without a saved window keep the 1280x760 default.
 - The launcher log records a window trace with native style bits (popup, caption, resize frame, maximize/minimize box, system menu), outer/client/monitor/work rectangles, window and monitor DPI, dpi scale, placement and a fullscreen-like flag. The trace is written at startup, after a settled move/resize/maximize and at exit, and the existing HDR trace stays at game launch and exit. The report's "HDR at this moment" line now uses the same modern Windows 11 advanced-colour mode query as the HDR trace, so it also reports HDR on when Windows returns plain RGB in the legacy fields. A problem report carries these lines.
+
+### Version
+- `VERSION` holds `0.6.18`; `Cargo.toml` keeps the first three numbers, `0.6.18`.
 
 ## 0.6.17 - 2026-12-15
 
