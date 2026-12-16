@@ -512,6 +512,8 @@ fn window_conf() -> Conf {
             // forced a repaint. Waiting for the blank costs nothing at this frame
             // rate and every presented frame is complete.
             swap_interval: Some(1),
+            // Matches StartupWMClass=TovieIT in the installed desktop entries.
+            linux_wm_class: "TovieIT",
             ..Default::default()
         },
         ..Default::default()

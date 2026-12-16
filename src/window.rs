@@ -140,6 +140,18 @@ const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
 #[cfg(any(windows, test))]
 const WS_SYSMENU: u32 = 0x0008_0000;
 
+/// COLORREF (`0x00BBGGRR`) for a theme colour over a base colour.
+#[cfg(any(windows, test))]
+fn colorref_over(ink: Color, base: Color) -> u32 {
+    let alpha = ink.a.clamp(0.0, 1.0);
+    let channel = |top: f32, under: f32| {
+        ((under * (1.0 - alpha) + top * alpha) * 255.0)
+            .round()
+            .clamp(0.0, 255.0) as u32
+    };
+    (channel(ink.b, base.b) << 16) | (channel(ink.g, base.g) << 8) | channel(ink.r, base.r)
+}
+
 /// Screen area where two rectangles overlap.
 #[cfg(any(windows, test))]
 fn intersection_area(a: WindowRect, b: WindowRect) -> i64 {
@@ -386,6 +398,50 @@ mod native {
         DefSubclassProc(hwnd, msg, wparam, lparam)
     }
 
+    /// Dresses the native caption in the launcher's dark colours. The window
+    /// style, frame, hit tests and caption buttons stay completely native.
+    fn style_native_caption(handle: HWND) {
+        use crate::theme::palette;
+        use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+        const DWMWA_USE_IMMERSIVE_DARK_MODE_OLD: u32 = 19;
+        const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+        const DWMWA_BORDER_COLOR: u32 = 34;
+        const DWMWA_CAPTION_COLOR: u32 = 35;
+        const DWMWA_TEXT_COLOR: u32 = 36;
+        let dark: i32 = 1;
+        unsafe {
+            let result = DwmSetWindowAttribute(
+                handle,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark as *const i32 as *const core::ffi::c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
+            if result < 0 {
+                // Windows 10 1809-1909 uses the older attribute number.
+                let _ = DwmSetWindowAttribute(
+                    handle,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE_OLD,
+                    &dark as *const i32 as *const core::ffi::c_void,
+                    std::mem::size_of::<i32>() as u32,
+                );
+            }
+            // Windows 11 honours the colour attributes; Windows 10 keeps the
+            // dark caption from the attribute above and ignores unknown ones.
+            for (attr, value) in [
+                (DWMWA_BORDER_COLOR, colorref_over(palette::LINE, palette::BG2)),
+                (DWMWA_CAPTION_COLOR, colorref_over(palette::BG2, palette::BG2)),
+                (DWMWA_TEXT_COLOR, colorref_over(palette::TXT, palette::BG2)),
+            ] {
+                let _ = DwmSetWindowAttribute(
+                    handle,
+                    attr,
+                    &value as *const u32 as *const core::ffi::c_void,
+                    std::mem::size_of::<u32>() as u32,
+                );
+            }
+        }
+    }
+
     pub fn hide_until_first_frame(handle: HWND) {
         use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
         if !handle.is_null() {
@@ -404,6 +460,7 @@ mod native {
             // Only the minimum size is subclassed: resizing, snapping, dragging
             // and the caption buttons stay with the OS window procedure.
             let _ = SetWindowSubclass(handle, Some(min_size), 1, 0);
+            style_native_caption(handle);
             if let Some(saved) = saved {
                 let style = GetWindowLongW(handle, GWL_STYLE) as u32;
                 let ex_style = GetWindowLongW(handle, GWL_EXSTYLE) as u32;
@@ -755,6 +812,14 @@ mod tests {
         // No window (minimized without geometry) reports nothing.
         assert_eq!(settle.settle(None, 12.0), None);
         assert_eq!(settle.last(), Some(&moved));
+    }
+
+    #[test]
+    fn caption_colours_follow_the_theme_palette() {
+        use crate::theme::palette;
+        assert_eq!(colorref_over(palette::BG2, palette::BG2), 0x000c_1013);
+        assert_eq!(colorref_over(palette::TXT, palette::BG2), 0x00dd_e9f2);
+        assert_eq!(colorref_over(palette::LINE, palette::BG2), 0x001f_2327);
     }
 
     #[test]
