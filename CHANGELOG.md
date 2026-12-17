@@ -2,11 +2,14 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
-## Unreleased
+## 0.6.19 - 2026-12-17
 
 ### Window controls
 - The window controls remain the native Windows caption (minimize, maximize/restore and close) with the normal overlapped frame, so edge resize, caption double-click, Snap and the system menu stay with the OS. The caption is now drawn in the launcher's dark colours and text colour, so the native buttons and title match the dark launcher instead of a default light Windows title bar. No custom frame, popup/borderless style or fullscreen path is added.
 - On Linux the window advertises `WM_CLASS`/app id `TovieIT`, matching `StartupWMClass=TovieIT` in the installed desktop entry so the window manager and taskbar associate the window with the launcher.
+
+### Version
+- `VERSION` holds `0.6.19`; `Cargo.toml` keeps the first three numbers, `0.6.19`.
 
 ## 0.6.18 - 2026-12-15
 
