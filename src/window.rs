@@ -1,14 +1,17 @@
-//! Native launcher window handling.
+//! Launcher window handling.
 //!
-//! The launcher uses the normal OS window on every platform: caption, resize
-//! border, maximize box and system menu. There is no custom frame, no borderless
-//! style and no fullscreen mode. That keeps native resize and snap working, lets
-//! the OS draw its own button hover states, and keeps Windows (Auto HDR, Game
-//! Mode) and Linux window managers from treating the launcher as a game.
+//! The launcher uses a normal OS window on every platform: caption style bits,
+//! resize frame, maximize box and system menu. There is no borderless style, no
+//! `WS_POPUP` and no fullscreen mode, so Windows (Auto HDR, Game Mode) and Linux
+//! window managers keep seeing an ordinary desktop window.
 //!
-//! This module restores the saved window placement, logs the window and DPI
-//! trace to the launcher log and reports settled placement changes so they can
-//! be saved.
+//! On Windows the native caption is hidden inside the normal frame and the
+//! launcher draws its own title bar in the client area (`crate::titlebar`). The
+//! window procedure below keeps the native caption hit-test zones and actions:
+//! empty title bar space drags like a caption, the buttons report native
+//! minimize/maximize/close hits, and edges stay resizable. This module also
+//! restores the saved window placement, logs the window and DPI trace to the
+//! launcher log and reports settled placement changes so they can be saved.
 
 use crate::model::WindowGeometry;
 use macroquad::prelude::*;
@@ -300,19 +303,48 @@ fn format_window_trace(t: &WindowTrace) -> String {
 #[cfg(windows)]
 mod native {
     use super::*;
+    use crate::titlebar::{Button, HitZone};
     use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT, TRUE};
     use windows_sys::Win32::Graphics::Gdi::{
-        EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, HDC, HMONITOR, MONITORINFO,
-        MONITOR_DEFAULTTONEAREST,
+        EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, ScreenToClient, HDC, HMONITOR,
+        MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AdjustWindowRectEx, GetClientRect, GetWindowLongW, GetWindowPlacement, GetWindowRect,
-        IsIconic, IsZoomed, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, MINMAXINFO,
-        SWP_NOACTIVATE, SWP_NOZORDER, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED,
-        WINDOWPLACEMENT, WM_GETMINMAXINFO,
+        GetClientRect, GetWindowLongW, GetWindowPlacement, GetWindowRect, IsIconic, IsZoomed,
+        SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
+        HTCAPTION, HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT,
+        HTTOPRIGHT, MINMAXINFO, NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
+        SWP_NOMOVE, SWP_NOSIZE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_MAXIMIZE, SW_RESTORE,
+        WA_INACTIVE,
+        WINDOWPLACEMENT, WM_ACTIVATE, WM_CAPTURECHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_MOUSEMOVE, WM_NCCALCSIZE,
+        WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
+        WM_NCMOUSEMOVE,
     };
+
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    /// Startup placement that was asked for, plus the creation rectangle of the
+    /// window. A third-party window manager can push a newly shown window that
+    /// started below the taskbar back to its creation size; the guard detects
+    /// that exact shape and re-applies the wanted placement once it settles.
+    #[derive(Clone, Copy)]
+    struct StartupPlacement {
+        desired: WindowRect,
+        maximized: bool,
+        creation_w: i32,
+        creation_h: i32,
+        creation_x: i32,
+        revealed_at: Option<Instant>,
+        last_seen: Option<(WindowRect, bool)>,
+        last_change: Instant,
+    }
+
+    static STARTUP_PLACEMENT: Mutex<Option<StartupPlacement>> = Mutex::new(None);
+    const STARTUP_STABLE: Duration = Duration::from_millis(250);
+    const STARTUP_TIMEOUT: Duration = Duration::from_secs(8);
 
     pub fn hwnd() -> HWND {
         crate::find_miniquad_hwnd()
@@ -370,8 +402,45 @@ mod native {
         data.list
     }
 
-    /// Smallest client area the launcher is laid out for.
-    unsafe extern "system" fn min_size(
+    fn caption_button(wparam: usize) -> Option<Button> {
+        if wparam == HTMINBUTTON as usize {
+            Some(Button::Minimize)
+        } else if wparam == HTMAXBUTTON as usize {
+            Some(Button::Maximize)
+        } else if wparam == HTCLOSE as usize {
+            Some(Button::Close)
+        } else {
+            None
+        }
+    }
+
+    fn hit_code(zone: HitZone) -> isize {
+        let code = match zone {
+            HitZone::Client => HTCLIENT,
+            HitZone::Caption => HTCAPTION,
+            HitZone::Minimize => HTMINBUTTON,
+            HitZone::Maximize => HTMAXBUTTON,
+            HitZone::Close => HTCLOSE,
+            HitZone::Left => HTLEFT,
+            HitZone::Right => HTRIGHT,
+            HitZone::Top => HTTOP,
+            HitZone::Bottom => HTBOTTOM,
+            HitZone::TopLeft => HTTOPLEFT,
+            HitZone::TopRight => HTTOPRIGHT,
+            HitZone::BottomLeft => HTBOTTOMLEFT,
+            HitZone::BottomRight => HTBOTTOMRIGHT,
+        };
+        code as isize
+    }
+
+    /// Window procedure for the normal overlapped launcher window.
+    ///
+    /// The native caption is removed from the client calculation so the launcher
+    /// can draw its own bar, but the style bits stay untouched. Caption hit-test
+    /// codes are returned for the bar and its buttons, so the OS keeps handling
+    /// dragging, double-click, the system menu, edge snapping, Snap Layouts and
+    /// the resize borders.
+    unsafe extern "system" fn window_proc(
         hwnd: HWND,
         msg: u32,
         wparam: usize,
@@ -379,36 +448,132 @@ mod native {
         _id: usize,
         _data: usize,
     ) -> isize {
-        if msg == WM_GETMINMAXINFO {
-            let mut frame = zero_rect();
-            frame.right = MIN_CLIENT_W as i32;
-            frame.bottom = MIN_CLIENT_H as i32;
-            AdjustWindowRectEx(
-                &mut frame,
-                GetWindowLongW(hwnd, GWL_STYLE) as u32,
-                0,
-                GetWindowLongW(hwnd, GWL_EXSTYLE) as u32,
-            );
-            let info = &mut *(lparam as *mut MINMAXINFO);
-            info.ptMinTrackSize = POINT {
-                x: frame.right - frame.left,
-                y: frame.bottom - frame.top,
-            };
+        use crate::titlebar::{activate, clear_pointer, pressed, set_hovered, set_pressed};
+        match msg {
+            WM_GETMINMAXINFO => {
+                // The client covers the whole window, so the minimum track size
+                // is the minimum client size itself.
+                let info = &mut *(lparam as *mut MINMAXINFO);
+                info.ptMinTrackSize = POINT {
+                    x: MIN_CLIENT_W as i32,
+                    y: MIN_CLIENT_H as i32,
+                };
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            WM_NCCALCSIZE if wparam != 0 => {
+                // A restored window uses the full outer rectangle as its client;
+                // a maximized window stops at the monitor work area so the taskbar
+                // stays visible and no part of the bar falls off-screen.
+                if IsZoomed(hwnd) != 0 {
+                    let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    let mut info: MONITORINFO = std::mem::zeroed();
+                    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                    if !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0 {
+                        let params = &mut *(lparam as *mut NCCALCSIZE_PARAMS);
+                        params.rgrc[0] = info.rcWork;
+                    }
+                }
+                0
+            }
+            WM_ERASEBKGND => 1,
+            WM_NCHITTEST => {
+                if IsIconic(hwnd) != 0 {
+                    return DefSubclassProc(hwnd, msg, wparam, lparam);
+                }
+                let mut client = zero_rect();
+                if GetClientRect(hwnd, &mut client) == 0 {
+                    return DefSubclassProc(hwnd, msg, wparam, lparam);
+                }
+                let screen_x = (lparam & 0xffff) as i16 as i32;
+                let screen_y = ((lparam >> 16) & 0xffff) as i16 as i32;
+                let mut point = POINT {
+                    x: screen_x,
+                    y: screen_y,
+                };
+                ScreenToClient(hwnd, &mut point);
+                let zone = crate::titlebar::hit_zone(
+                    (client.right - client.left) as f32,
+                    (client.bottom - client.top) as f32,
+                    IsZoomed(hwnd) != 0,
+                    point.x as f32,
+                    point.y as f32,
+                );
+                hit_code(zone)
+            }
+            WM_NCMOUSEMOVE => {
+                let button = caption_button(wparam);
+                set_hovered(button);
+                if let Some(p) = pressed() {
+                    if button != Some(p) {
+                        set_pressed(None);
+                    }
+                }
+                // Passing the move on lets Windows 11 show Snap Layouts over the
+                // maximize button.
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            WM_NCMOUSELEAVE | WM_MOUSEMOVE => {
+                clear_pointer();
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            WM_NCLBUTTONDOWN => {
+                if let Some(button) = caption_button(wparam) {
+                    set_hovered(Some(button));
+                    set_pressed(Some(button));
+                    // Keep DefWindowProc from starting its own caption button
+                    // loop and drawing classic buttons over the launcher bar.
+                    return 0;
+                }
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            WM_NCLBUTTONDBLCLK => {
+                if let Some(button) = caption_button(wparam) {
+                    set_hovered(Some(button));
+                    set_pressed(None);
+                    return 0;
+                }
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            WM_NCLBUTTONUP => {
+                if let Some(button) = caption_button(wparam) {
+                    let was_pressed = pressed();
+                    set_pressed(None);
+                    if was_pressed == Some(button) {
+                        activate(button);
+                    }
+                    return 0;
+                }
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            WM_CAPTURECHANGED => {
+                set_pressed(None);
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            WM_ACTIVATE => {
+                if (wparam & 0xffff) == WA_INACTIVE as usize {
+                    clear_pointer();
+                }
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            _ => DefSubclassProc(hwnd, msg, wparam, lparam),
         }
-        DefSubclassProc(hwnd, msg, wparam, lparam)
     }
 
-    /// Dresses the native caption in the launcher's dark colours. The window
-    /// style, frame, hit tests and caption buttons stay completely native.
-    fn style_native_caption(handle: HWND) {
+    /// Dresses the window frame in the launcher's dark colours. The native
+    /// caption is hidden, so this mainly colours the DWM border and keeps the
+    /// rounded frame; older Windows ignores the colour attributes.
+    fn style_window_frame(handle: HWND) {
         use crate::theme::palette;
         use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
         const DWMWA_USE_IMMERSIVE_DARK_MODE_OLD: u32 = 19;
         const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+        const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
         const DWMWA_BORDER_COLOR: u32 = 34;
         const DWMWA_CAPTION_COLOR: u32 = 35;
         const DWMWA_TEXT_COLOR: u32 = 36;
+        const DWMWCP_ROUND: i32 = 2;
         let dark: i32 = 1;
+        let corner = DWMWCP_ROUND;
         unsafe {
             let result = DwmSetWindowAttribute(
                 handle,
@@ -425,8 +590,14 @@ mod native {
                     std::mem::size_of::<i32>() as u32,
                 );
             }
+            let _ = DwmSetWindowAttribute(
+                handle,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &corner as *const i32 as *const core::ffi::c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
             // Windows 11 honours the colour attributes; Windows 10 keeps the
-            // dark caption from the attribute above and ignores unknown ones.
+            // dark frame from the attribute above and ignores unknown ones.
             for (attr, value) in [
                 (DWMWA_BORDER_COLOR, colorref_over(palette::LINE, palette::BG2)),
                 (DWMWA_CAPTION_COLOR, colorref_over(palette::BG2, palette::BG2)),
@@ -457,29 +628,67 @@ mod native {
             return;
         }
         unsafe {
-            // Only the minimum size is subclassed: resizing, snapping, dragging
-            // and the caption buttons stay with the OS window procedure.
-            let _ = SetWindowSubclass(handle, Some(min_size), 1, 0);
-            style_native_caption(handle);
-            if let Some(saved) = saved {
-                let style = GetWindowLongW(handle, GWL_STYLE) as u32;
-                let ex_style = GetWindowLongW(handle, GWL_EXSTYLE) as u32;
-                let mut frame = zero_rect();
-                AdjustWindowRectEx(&mut frame, style, 0, ex_style);
-                let frame_w = frame.right - frame.left;
-                let frame_h = frame.bottom - frame.top;
-                let fitted = fit_placement(saved, frame_w, frame_h, &collect_monitors());
-                let outer_w = fitted.width as i32 + frame_w;
-                let outer_h = fitted.height as i32 + frame_h;
-                SetWindowPos(
-                    handle,
-                    std::ptr::null_mut(),
+            let mut old_outer = zero_rect();
+            let mut old_client = zero_rect();
+            GetWindowRect(handle, &mut old_outer);
+            GetClientRect(handle, &mut old_client);
+
+            let _ = SetWindowSubclass(handle, Some(window_proc), 1, 0);
+            style_window_frame(handle);
+            // Let WM_NCCALCSIZE run once so the client covers the whole window
+            // and the native caption disappears before the first frame.
+            SetWindowPos(
+                handle,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+            let creation = rect_box(old_outer);
+            let (x, y, w, h) = if let Some(saved) = saved {
+                // The client is the window, so the saved placement is the outer
+                // rectangle directly; fit it onto the monitors attached now.
+                let fitted = fit_placement(saved, 0, 0, &collect_monitors());
+                (
                     fitted.x.unwrap_or(0),
                     fitted.y.unwrap_or(0),
-                    outer_w,
-                    outer_h,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                );
+                    fitted.width as i32,
+                    fitted.height as i32,
+                )
+            } else {
+                // Keep the client size miniquad asked for and centre it where
+                // the old framed window was.
+                let w = (old_client.right - old_client.left).max(MIN_CLIENT_W as i32);
+                let h = (old_client.bottom - old_client.top).max(MIN_CLIENT_H as i32);
+                (
+                    old_outer.left + (old_outer.right - old_outer.left - w) / 2,
+                    old_outer.top + (old_outer.bottom - old_outer.top - h) / 2,
+                    w,
+                    h,
+                )
+            };
+            SetWindowPos(
+                handle,
+                std::ptr::null_mut(),
+                x,
+                y,
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            if let Ok(mut slot) = STARTUP_PLACEMENT.lock() {
+                *slot = Some(StartupPlacement {
+                    desired: WindowRect { x, y, w, h },
+                    maximized: saved.map(|s| s.maximized).unwrap_or(false),
+                    creation_w: creation.w,
+                    creation_h: creation.h,
+                    creation_x: creation.x,
+                    revealed_at: None,
+                    last_seen: None,
+                    last_change: Instant::now(),
+                });
             }
         }
     }
@@ -498,6 +707,126 @@ mod native {
                     SW_SHOW
                 },
             );
+        }
+        if let Ok(mut slot) = STARTUP_PLACEMENT.lock() {
+            if let Some(guard) = slot.as_mut() {
+                guard.revealed_at = Some(Instant::now());
+                guard.last_seen = None;
+                guard.last_change = Instant::now();
+            }
+        }
+    }
+
+    unsafe fn maximized_covers_work(handle: HWND, outer: WindowRect) -> bool {
+        let monitor = MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
+            return true;
+        }
+        let work = rect_box(info.rcWork);
+        outer.x <= work.x
+            && outer.y <= work.y
+            && outer.x + outer.w >= work.x + work.w
+            && outer.y + outer.h >= work.y + work.h
+    }
+
+    /// Watches the window for a short while after it is revealed. Returns true
+    /// only while a transient placement is being corrected, so the tracker does
+    /// not save that geometry. A window manager that reacts to the hidden
+    /// window's creation rectangle gets corrected once its move has settled;
+    /// a user move, maximize or restore ends the guard at once.
+    pub fn maintain_startup_placement() -> bool {
+        let handle = hwnd();
+        let mut slot = match STARTUP_PLACEMENT.lock() {
+            Ok(slot) => slot,
+            Err(_) => return false,
+        };
+        let Some(guard) = slot.as_mut() else {
+            return false;
+        };
+        let Some(revealed) = guard.revealed_at else {
+            return true;
+        };
+        let now = Instant::now();
+        if now.duration_since(revealed) > STARTUP_TIMEOUT {
+            *slot = None;
+            return false;
+        }
+        unsafe {
+            if IsIconic(handle) != 0 {
+                *slot = None;
+                return false;
+            }
+            let mut outer = zero_rect();
+            if GetWindowRect(handle, &mut outer) == 0 {
+                return true;
+            }
+            let current = rect_box(outer);
+            let zoomed = IsZoomed(handle) != 0;
+            if guard.maximized {
+                if !zoomed {
+                    // Back to a normal window: the user restored it.
+                    *slot = None;
+                    return false;
+                }
+                if maximized_covers_work(handle, current) {
+                    guard.last_seen = None;
+                    return false;
+                }
+                if guard.last_seen != Some((current, zoomed)) {
+                    guard.last_seen = Some((current, zoomed));
+                    guard.last_change = now;
+                    return true;
+                }
+                if now.duration_since(guard.last_change) >= STARTUP_STABLE {
+                    let _ = crate::report::log_event("window startup maximize restored");
+                    ShowWindow(handle, SW_RESTORE);
+                    ShowWindow(handle, SW_MAXIMIZE);
+                    guard.last_seen = None;
+                }
+                return true;
+            }
+            if zoomed {
+                // Maximized by the user: keep it and let the tracker save it.
+                *slot = None;
+                return false;
+            }
+            if current == guard.desired {
+                guard.last_seen = None;
+                return false;
+            }
+            let creation_like = current.w == guard.creation_w
+                && current.h == guard.creation_h
+                && current.x == guard.creation_x;
+            if !creation_like {
+                // Moved by the user: stop guarding and let the tracker save it.
+                *slot = None;
+                return false;
+            }
+            if guard.last_seen != Some((current, zoomed)) {
+                guard.last_seen = Some((current, zoomed));
+                guard.last_change = now;
+                return true;
+            }
+            if now.duration_since(guard.last_change) >= STARTUP_STABLE {
+                let d = guard.desired;
+                let _ = crate::report::log_event(&format!(
+                    "window startup placement restored: outer=({}, {}) {}x{}",
+                    d.x, d.y, d.w, d.h
+                ));
+                SetWindowPos(
+                    handle,
+                    std::ptr::null_mut(),
+                    d.x,
+                    d.y,
+                    d.w,
+                    d.h,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                guard.last_seen = None;
+            }
+            true
         }
     }
 
@@ -525,17 +854,11 @@ mod native {
             if GetWindowPlacement(handle, &mut wp) == 0 {
                 return None;
             }
-            let style = GetWindowLongW(handle, GWL_STYLE) as u32;
-            let ex_style = GetWindowLongW(handle, GWL_EXSTYLE) as u32;
-            let mut frame = zero_rect();
-            AdjustWindowRectEx(&mut frame, style, 0, ex_style);
-            let frame_w = frame.right - frame.left;
-            let frame_h = frame.bottom - frame.top;
             let normal = wp.rcNormalPosition;
-            let outer_w = normal.right - normal.left;
-            let outer_h = normal.bottom - normal.top;
-            let width = (outer_w - frame_w).max(MIN_CLIENT_W as i32) as u32;
-            let height = (outer_h - frame_h).max(MIN_CLIENT_H as i32) as u32;
+            // The client covers the whole restored window, so the normal
+            // rectangle is the size and position to remember directly.
+            let width = (normal.right - normal.left).max(MIN_CLIENT_W as i32) as u32;
+            let height = (normal.bottom - normal.top).max(MIN_CLIENT_H as i32) as u32;
             // WPF_RESTORETOMAXIMIZED: the window was maximized before it was
             // minimized, so it must come back maximized.
             let restore_to_max = wp.flags & 0x0002 != 0;
@@ -634,6 +957,19 @@ pub fn reveal_window(maximized: bool) {
     #[cfg(not(windows))]
     {
         let _ = maximized;
+    }
+}
+
+/// Returns true while the startup placement guard is still settling. On other
+/// systems there is nothing to guard.
+pub fn maintain_startup_placement() -> bool {
+    #[cfg(windows)]
+    {
+        native::maintain_startup_placement()
+    }
+    #[cfg(not(windows))]
+    {
+        false
     }
 }
 

@@ -18,6 +18,7 @@ mod report;
 mod window;
 mod selftest;
 mod theme;
+mod titlebar;
 mod ui;
 mod updater;
 
@@ -778,6 +779,10 @@ async fn app_main() {
         app.open_report_preview("HDR colours look washed out in fullscreen");
     }
     let mut self_test = cli.self_test_path.as_ref().map(|_| SelfTestRunner::new(&app));
+    let mut title_bar = titlebar::TitleBar::new();
+    if titlebar::enabled() {
+        title_bar.load_icon();
+    }
     let mut window_tracker = crate::window::WindowTracker::new(if automated {
         None
     } else {
@@ -823,7 +828,16 @@ async fn app_main() {
         let scripted = self_test.as_mut().map(|st| st.next_input());
 
         app.update_simulation(dt, scripted);
+        if titlebar::enabled() {
+            titlebar::apply_camera();
+        }
         app.draw(&fonts, &assets, !automated);
+        if titlebar::enabled() {
+            // The bar is drawn last, in screen space, so it stays on top.
+            crate::ui::clear_clips();
+            set_default_camera();
+            title_bar.draw(&fonts);
+        }
 
         if !window_shown {
             // The first frame is complete: show the window now. A saved
@@ -844,9 +858,14 @@ async fn app_main() {
         }
 
         if !automated {
-            if let Some(geometry) = window_tracker.poll(get_time()) {
-                app.set_window_geometry(geometry);
-                crate::window::log_window_trace("window changed");
+            // The startup guard restores a placement that a window manager
+            // changed right after showing; don't save that transient geometry.
+            let guarding = window_shown && window::maintain_startup_placement();
+            if !guarding {
+                if let Some(geometry) = window_tracker.poll(get_time()) {
+                    app.set_window_geometry(geometry);
+                    crate::window::log_window_trace("window changed");
+                }
             }
         }
 
