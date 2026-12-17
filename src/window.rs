@@ -173,15 +173,8 @@ fn intersection_area(a: WindowRect, b: WindowRect) -> i64 {
 /// monitor is gone the window goes to the primary monitor, so it never opens
 /// somewhere the user cannot reach it.
 #[cfg(any(windows, test))]
-fn fit_placement(
-    saved: &WindowGeometry,
-    frame_w: i32,
-    frame_h: i32,
-    monitors: &[MonitorBox],
-) -> WindowGeometry {
-    let (client_w, client_h) = initial_client_size(Some(saved));
-    let mut outer_w = client_w as i32 + frame_w;
-    let mut outer_h = client_h as i32 + frame_h;
+fn fit_placement(saved: &WindowGeometry, monitors: &[MonitorBox]) -> WindowGeometry {
+    let (width, height) = initial_client_size(Some(saved));
     let fallback = monitors
         .iter()
         .find(|m| m.primary)
@@ -190,8 +183,8 @@ fn fit_placement(
         return WindowGeometry {
             x: saved.x,
             y: saved.y,
-            width: client_w,
-            height: client_h,
+            width,
+            height,
             maximized: saved.maximized,
         };
     };
@@ -202,8 +195,8 @@ fn fit_placement(
     let wanted = WindowRect {
         x: sx,
         y: sy,
-        w: outer_w,
-        h: outer_h,
+        w: width as i32,
+        h: height as i32,
     };
     let best = monitors
         .iter()
@@ -213,19 +206,21 @@ fn fit_placement(
         Some(m) if intersection_area(wanted, m.bounds) > 0 => m,
         _ => *fallback,
     };
-    let min_outer_w = MIN_CLIENT_W as i32 + frame_w;
-    let min_outer_h = MIN_CLIENT_H as i32 + frame_h;
-    outer_w = outer_w.min(target.work.w.max(min_outer_w));
-    outer_h = outer_h.min(target.work.h.max(min_outer_h));
-    let max_x = (target.work.x + target.work.w - outer_w).max(target.work.x);
-    let max_y = (target.work.y + target.work.h - outer_h).max(target.work.y);
+    let width = (width as i32)
+        .min(target.work.w.max(MIN_CLIENT_W as i32))
+        .max(MIN_CLIENT_W as i32);
+    let height = (height as i32)
+        .min(target.work.h.max(MIN_CLIENT_H as i32))
+        .max(MIN_CLIENT_H as i32);
+    let max_x = (target.work.x + target.work.w - width).max(target.work.x);
+    let max_y = (target.work.y + target.work.h - height).max(target.work.y);
     let x = sx.clamp(target.work.x, max_x);
     let y = sy.clamp(target.work.y, max_y);
     WindowGeometry {
         x: Some(x),
         y: Some(y),
-        width: (outer_w - frame_w).max(MIN_CLIENT_W as i32) as u32,
-        height: (outer_h - frame_h).max(MIN_CLIENT_H as i32) as u32,
+        width: width as u32,
+        height: height as u32,
         maximized: saved.maximized,
     }
 }
@@ -438,8 +433,8 @@ mod native {
     /// The native caption is removed from the client calculation so the launcher
     /// can draw its own bar, but the style bits stay untouched. Caption hit-test
     /// codes are returned for the bar and its buttons, so the OS keeps handling
-    /// dragging, double-click, the system menu, edge snapping, Snap Layouts and
-    /// the resize borders.
+    /// dragging, double-click, the system menu, edge snapping and the resize
+    /// borders.
     unsafe extern "system" fn window_proc(
         hwnd: HWND,
         msg: u32,
@@ -508,8 +503,7 @@ mod native {
                         set_pressed(None);
                     }
                 }
-                // Passing the move on lets Windows 11 show Snap Layouts over the
-                // maximize button.
+                // Pass the move on to keep the native non-client path intact.
                 DefSubclassProc(hwnd, msg, wparam, lparam)
             }
             WM_NCMOUSELEAVE | WM_MOUSEMOVE => {
@@ -650,7 +644,7 @@ mod native {
             let (x, y, w, h) = if let Some(saved) = saved {
                 // The client is the window, so the saved placement is the outer
                 // rectangle directly; fit it onto the monitors attached now.
-                let fitted = fit_placement(saved, 0, 0, &collect_monitors());
+                let fitted = fit_placement(saved, &collect_monitors());
                 (
                     fitted.x.unwrap_or(0),
                     fitted.y.unwrap_or(0),
@@ -1072,7 +1066,7 @@ mod tests {
             monitor(-1920, 0, 1920, 1080, 40, false),
         ];
         let saved = geometry(400, 250, 1400, 860, false);
-        let fitted = fit_placement(&saved, 16, 39, &monitors);
+        let fitted = fit_placement(&saved, &monitors);
         assert_eq!(fitted, saved);
     }
 
@@ -1080,11 +1074,11 @@ mod tests {
     fn a_window_off_screen_comes_back_onto_its_monitor() {
         let monitors = [monitor(0, 0, 3440, 1440, 48, true)];
         let saved = geometry(5000, 4000, 1280, 760, false);
-        let fitted = fit_placement(&saved, 16, 39, &monitors);
+        let fitted = fit_placement(&saved, &monitors);
         let x = fitted.x.unwrap();
         let y = fitted.y.unwrap();
-        assert!(x >= 0 && x + fitted.width as i32 + 16 <= 3440, "x={x}");
-        assert!(y >= 0 && y + fitted.height as i32 + 39 <= 1392, "y={y}");
+        assert!(x >= 0 && x + fitted.width as i32 <= 3440, "x={x}");
+        assert!(y >= 0 && y + fitted.height as i32 <= 1392, "y={y}");
     }
 
     #[test]
@@ -1092,7 +1086,7 @@ mod tests {
         let monitors = [monitor(0, 0, 3440, 1440, 48, true)];
         // Saved on a monitor that was to the left and is no longer attached.
         let saved = geometry(-1500, 200, 1280, 760, false);
-        let fitted = fit_placement(&saved, 16, 39, &monitors);
+        let fitted = fit_placement(&saved, &monitors);
         assert_eq!(fitted.x, Some(0));
         assert_eq!(fitted.y, Some(200));
     }
@@ -1101,16 +1095,16 @@ mod tests {
     fn a_size_larger_than_the_work_area_is_cut_down() {
         let monitors = [monitor(0, 0, 1920, 1080, 40, true)];
         let saved = geometry(0, 0, 2400, 1300, false);
-        let fitted = fit_placement(&saved, 16, 39, &monitors);
-        assert_eq!(fitted.width as i32 + 16, 1920);
-        assert_eq!(fitted.height as i32 + 39, 1040);
+        let fitted = fit_placement(&saved, &monitors);
+        assert_eq!(fitted.width, 1920);
+        assert_eq!(fitted.height, 1040);
     }
 
     #[test]
     fn maximized_state_is_kept_when_fitting() {
         let monitors = [monitor(0, 0, 3440, 1440, 48, true)];
         let saved = geometry(100, 100, 1600, 900, true);
-        let fitted = fit_placement(&saved, 16, 39, &monitors);
+        let fitted = fit_placement(&saved, &monitors);
         assert!(fitted.maximized);
         assert_eq!(fitted.width, 1600);
         assert_eq!(fitted.height, 900);
@@ -1126,7 +1120,7 @@ mod tests {
             height: 760,
             maximized: false,
         };
-        let fitted = fit_placement(&saved, 16, 39, &monitors);
+        let fitted = fit_placement(&saved, &monitors);
         assert_eq!(fitted.x, Some(0));
         assert_eq!(fitted.y, Some(0));
     }

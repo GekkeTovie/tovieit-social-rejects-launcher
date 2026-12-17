@@ -9,8 +9,8 @@
 //!
 //! The title bar only replaces the pixels. Empty space and the buttons report
 //! native caption hit-test codes (`HTCAPTION`, `HTMINBUTTON`, `HTMAXBUTTON`,
-//! `HTCLOSE`), so dragging, double-click, the system menu, edge snapping and
-//! Windows 11 Snap Layouts stay with the OS.
+//! `HTCLOSE`), so dragging, double-click, the system menu and edge snapping
+//! stay with the OS.
 
 use macroquad::prelude::*;
 use std::sync::atomic::{AtomicU8, Ordering};
