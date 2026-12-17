@@ -2,6 +2,17 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## 0.6.20 - 2026-12-17
+
+### Window controls
+- On Windows the launcher draws its own title bar again: app icon and name on the left, minimize / maximize / close on the right, with the launcher's orange hover and red close button. The window keeps the normal overlapped styles (`WS_CAPTION`, `WS_MAXIMIZEBOX`, `WS_MINIMIZEBOX`, `WS_THICKFRAME`, `WS_SYSMENU`), so Windows still sees an ordinary desktop window and neither auto HDR nor Game Mode treats it as a game. There is still no popup, borderless or fullscreen mode; the maximized window stays inside the monitor work area with the taskbar visible.
+- The native caption is hidden in `WM_NCCALCSIZE`; hit-testing returns the native caption and resize codes, so dragging, double-click, edge resizing, Snap and the system menu stay with the OS. The bar buttons use those native caption zones and actions (minimize, maximize/restore, close); passing non-client mouse moves on keeps Windows 11 Snap Layouts working over the maximize button.
+- Window placement is stored as the outer rectangle, including a saved maximized state, and restored without the native frame offset. A short startup guard re-applies the wanted placement if a third-party window manager reacts to the hidden creation rectangle, and that transient geometry is not saved as a user move.
+- On Linux the window advertises `WM_CLASS`/app id `TovieIT`, matching `StartupWMClass=TovieIT` in the installed desktop entry so the window manager and taskbar associate the window with the launcher.
+
+### Version
+- `VERSION` holds `0.6.20`; `Cargo.toml` keeps the first three numbers, `0.6.20`.
+
 ## 0.6.19 - 2026-12-17
 
 ### Window controls
