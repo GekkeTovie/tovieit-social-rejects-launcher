@@ -601,6 +601,16 @@ fn fetch_first_release_from_list(repo: &str) -> Result<Option<ReleaseInfo>, Stri
     }
 }
 
+fn require_sha256_url(sha_url: Option<&str>) -> Result<&str, String> {
+    let Some(url) = sha_url else {
+        return Err("This release has no SHA-256 checksum; update refused.".to_string());
+    };
+    if !url.starts_with("https://") {
+        return Err("The update checksum URL must use https://.".to_string());
+    }
+    Ok(url)
+}
+
 /// Streams a GitHub Release asset to `%LOCALAPPDATA%\TovieITLauncher\updates\v<version>\` with live progress.
 pub fn spawn_update_download(release: ReleaseInfo) -> Arc<Mutex<UpdateDownloadState>> {
     let total_hint = release.asset.as_ref().map(|a| a.size_bytes).unwrap_or(0);
@@ -621,6 +631,17 @@ pub fn spawn_update_download(release: ReleaseInfo) -> Arc<Mutex<UpdateDownloadSt
 
     let bg = Arc::clone(&state);
     std::thread::spawn(move || {
+        let sha_url = match require_sha256_url(release.sha256_url.as_deref()) {
+            Ok(url) => url.to_string(),
+            Err(err) => {
+                if let Ok(mut g) = bg.lock() {
+                    g.running = false;
+                    g.finished = true;
+                    g.error = Some(err);
+                }
+                return;
+            }
+        };
         let Some(asset) = release.asset else {
             if let Ok(mut g) = bg.lock() {
                 g.running = false;
@@ -657,10 +678,43 @@ pub fn spawn_update_download(release: ReleaseInfo) -> Arc<Mutex<UpdateDownloadSt
         let part_path = updates_dir.join(format!("{}.part", asset.name));
 
         if let Ok(mut g) = bg.lock() {
+            g.phase = "Fetching SHA-256 checksum...".to_string();
+        }
+        let expected = match crate::http::get(&sha_url, &[]) {
+            Ok((200, txt)) => match crate::pack_updater::parse_sha256_text(&txt) {
+                Some(value) => value,
+                None => {
+                    if let Ok(mut g) = bg.lock() {
+                        g.running = false;
+                        g.finished = true;
+                        g.error = Some("The SHA-256 checksum file is empty or invalid.".to_string());
+                    }
+                    return;
+                }
+            },
+            Ok((code, _)) => {
+                if let Ok(mut g) = bg.lock() {
+                    g.running = false;
+                    g.finished = true;
+                    g.error = Some(format!("SHA-256 checksum download returned HTTP {}.", code));
+                }
+                return;
+            }
+            Err(err) => {
+                if let Ok(mut g) = bg.lock() {
+                    g.running = false;
+                    g.finished = true;
+                    g.error = Some(format!("Could not fetch SHA-256 checksum: {}", err));
+                }
+                return;
+            }
+        };
+
+        if let Ok(mut g) = bg.lock() {
             g.phase = "Downloading update from GitHub".to_string();
         }
         match download_https_to_file(&asset.download_url, &part_path, &bg) {
-            Ok((written, _)) => {
+            Ok((written, actual_sha)) => {
                 if written == 0 {
                     let _ = fs::remove_file(&part_path);
                     if let Ok(mut g) = bg.lock() {
@@ -682,39 +736,21 @@ pub fn spawn_update_download(release: ReleaseInfo) -> Arc<Mutex<UpdateDownloadSt
                     }
                     return;
                 }
-                if let Some(sha_url) = release.sha256_url.as_deref() {
+                if let Ok(mut g) = bg.lock() {
+                    g.phase = "Verifying SHA-256 checksum...".to_string();
+                }
+                if actual_sha != expected {
+                    let _ = fs::remove_file(&part_path);
                     if let Ok(mut g) = bg.lock() {
-                        g.phase = "Verifying SHA-256 checksum...".to_string();
+                        g.running = false;
+                        g.finished = true;
+                        g.error = Some(format!(
+                            "SHA-256 mismatch (expected {}, got {}).",
+                            &expected[..12],
+                            &actual_sha[..12]
+                        ));
                     }
-                    if let Ok((200, txt)) = crate::pack_updater::http_get_text(sha_url, false) {
-                        if let Some(expected) = crate::pack_updater::parse_sha256_text(&txt) {
-                            match crate::pack_updater::sha256_file(&part_path) {
-                                Ok(actual) if actual == expected => {}
-                                Ok(actual) => {
-                                    let _ = fs::remove_file(&part_path);
-                                    if let Ok(mut g) = bg.lock() {
-                                        g.running = false;
-                                        g.finished = true;
-                                        g.error = Some(format!(
-                                            "SHA-256 mismatch (expected {}, got {}).",
-                                            &expected[..12],
-                                            &actual[..12]
-                                        ));
-                                    }
-                                    return;
-                                }
-                                Err(err) => {
-                                    let _ = fs::remove_file(&part_path);
-                                    if let Ok(mut g) = bg.lock() {
-                                        g.running = false;
-                                        g.finished = true;
-                                        g.error = Some(err);
-                                    }
-                                    return;
-                                }
-                            }
-                        }
-                    }
+                    return;
                 }
                 let _ = fs::remove_file(&dest_path);
                 if let Err(err) = fs::rename(&part_path, &dest_path) {
@@ -812,8 +848,27 @@ if (-not $swapped) {{
     exit 1
 }}
 
-Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue
-Start-Process -FilePath $currentExe -WorkingDirectory $workDir
+$started = $false
+try {{
+    $newProc = Start-Process -FilePath $currentExe -WorkingDirectory $workDir -PassThru -ErrorAction Stop
+    if ($null -ne $newProc) {{
+        Start-Sleep -Milliseconds 1500
+        if (-not $newProc.HasExited) {{ $started = $true }}
+    }}
+}} catch {{
+    $started = $false
+}}
+
+if ($started) {{
+    Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue
+    exit 0
+}}
+
+if (Test-Path -LiteralPath $backupExe) {{
+    Copy-Item -LiteralPath $backupExe -Destination $currentExe -Force -ErrorAction SilentlyContinue
+}}
+Start-Process -FilePath $currentExe -WorkingDirectory $workDir -ErrorAction SilentlyContinue | Out-Null
+exit 1
 "#,
         pid = pid,
         cur_str = cur_str,
@@ -853,11 +908,13 @@ pub fn apply_downloaded_update_and_relaunch(
             let script = build_windows_update_script(pid, &current_exe, downloaded_path, asset_kind);
             let script_path = standalone_root_dir()
                 .join("updates")
-                .join("apply-update.ps1");
+                .join(format!("apply-update-{}.ps1", pid));
             if let Some(parent) = script_path.parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            fs::write(&script_path, script)
+            let mut script_bytes = vec![0xEF, 0xBB, 0xBF];
+            script_bytes.extend_from_slice(script.as_bytes());
+            fs::write(&script_path, script_bytes)
                 .map_err(|e| format!("Could not write updater script: {}", e))?;
 
             Command::new("powershell")
@@ -1141,5 +1198,37 @@ mod tests {
         assert!(script.contains("$launcherPid = 4242"));
         assert!(script.contains("tovieit-social-rejects-launcher.exe"));
         assert!(script.contains("Start-Process -FilePath $currentExe"));
+    }
+
+    #[test]
+    fn windows_update_script_removes_backup_only_after_the_new_exe_started() {
+        let script = build_windows_update_script(
+            4242,
+            Path::new(r"C:\Apps\tovieit-social-rejects-launcher.exe"),
+            Path::new(r"C:\Temp\new.exe"),
+            AssetKind::PortableExe,
+        );
+        let start = script
+            .find("Start-Process -FilePath $currentExe")
+            .expect("script starts the new exe");
+        let remove = script
+            .find("Remove-Item -LiteralPath $backupExe")
+            .expect("script removes the backup");
+        assert!(remove > start, "backup must stay until the new exe started");
+        assert!(script.contains("$newProc.HasExited"), "script checks liveness");
+        assert!(
+            script.contains("Copy-Item -LiteralPath $backupExe -Destination $currentExe"),
+            "script rolls back on a failed start"
+        );
+    }
+
+    #[test]
+    fn update_checksum_url_must_be_present_and_https() {
+        assert!(require_sha256_url(None).is_err());
+        assert!(require_sha256_url(Some("http://example.com/a.sha256")).is_err());
+        assert_eq!(
+            require_sha256_url(Some("https://example.com/a.sha256")),
+            Ok("https://example.com/a.sha256")
+        );
     }
 }

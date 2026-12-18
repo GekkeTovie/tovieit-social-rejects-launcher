@@ -14,8 +14,8 @@ pub const DOWNLOAD_TIMEOUTS_MS: (i32, i32, i32, i32) = (10000, 12000, 20000, 600
 pub fn parse_url(url: &str) -> Result<(String, u16, String, bool), String> {
     let (secure, rest) = if let Some(r) = url.strip_prefix("https://") {
         (true, r)
-    } else if let Some(r) = url.strip_prefix("http://") {
-        (false, r)
+    } else if url.starts_with("http://") {
+        return Err(format!("Insecure http:// URL refused; use https://: {}", url));
     } else {
         return Err(format!("Unsupported URL scheme: {}", url));
     };
@@ -540,10 +540,7 @@ mod tests {
                 true
             ))
         );
-        assert_eq!(
-            parse_url("http://example.com"),
-            Ok(("example.com".to_string(), 80, "/".to_string(), false))
-        );
+        assert!(parse_url("http://example.com").is_err());
         assert_eq!(
             parse_url("https://example.com:8443/x"),
             Ok(("example.com".to_string(), 8443, "/x".to_string(), true))

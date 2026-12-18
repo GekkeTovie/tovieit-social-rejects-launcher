@@ -492,7 +492,7 @@ fn window_conf() -> Conf {
     };
     let (window_width, window_height) = crate::window::initial_client_size(saved_window.as_ref());
     Conf {
-        window_title: "TovieIT | Social Rejects Launcher".to_owned(),
+        window_title: WINDOW_TITLE.to_owned(),
         window_width: window_width as i32,
         window_height: window_height as i32,
         window_resizable: true,
@@ -581,6 +581,95 @@ fn show_error_box(message: &str, log: &std::path::Path) {
     eprintln!("{}\nThe full error is in {}", message, log.display());
 }
 
+const WINDOW_TITLE: &str = "TovieIT | Social Rejects Launcher";
+
+#[cfg(windows)]
+struct SingleInstanceGuard {
+    handle: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        if !self.handle.is_null() {
+            unsafe {
+                CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+struct SingleInstanceGuard;
+
+#[cfg(windows)]
+fn acquire_named_mutex(name: &str) -> Option<SingleInstanceGuard> {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 0, wide.as_ptr());
+        if handle.is_null() {
+            // Could not create the mutex: let the launcher start rather than block it.
+            return Some(SingleInstanceGuard { handle });
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(handle);
+            return None;
+        }
+        Some(SingleInstanceGuard { handle })
+    }
+}
+
+#[cfg(windows)]
+fn acquire_single_instance() -> Option<SingleInstanceGuard> {
+    acquire_named_mutex("Local\\TovieIT-Social-Rejects-Launcher")
+}
+
+#[cfg(not(windows))]
+fn acquire_single_instance() -> Option<SingleInstanceGuard> {
+    Some(SingleInstanceGuard)
+}
+
+#[cfg(windows)]
+fn focus_existing_window() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+    let title: Vec<u16> = WINDOW_TITLE.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        if !hwnd.is_null() {
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn focus_existing_window() {}
+
+fn runs_headless_cli() -> bool {
+    std::env::args().skip(1).any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--screenshot"
+                | "--self-test"
+                | "--dry-run-launch"
+                | "--verify-pack"
+                | "--linux-check"
+                | "--install"
+                | "--install-only"
+                | "--uninstall"
+                | "--install-linux"
+                | "--uninstall-linux"
+        )
+    })
+}
+
 fn main() {
     install_panic_report();
     // `--linux-check` must work without a window, so it runs before macroquad starts.
@@ -618,6 +707,17 @@ fn main() {
             }
         }
     }
+    let _single_instance = if runs_headless_cli() {
+        None
+    } else {
+        match acquire_single_instance() {
+            Some(guard) => Some(guard),
+            None => {
+                focus_existing_window();
+                std::process::exit(0);
+            }
+        }
+    };
     macroquad::Window::from_config(window_conf(), app_main());
 }
 
@@ -625,7 +725,19 @@ fn main() {
 /// Exit code 0 means: this machine can run the launcher.
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    use super::acquire_named_mutex;
     use super::write_crash_log;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_named_mutex_blocks_a_second_launcher() {
+        let name = format!("Local\\TovieIT-Launcher-test-{}", std::process::id());
+        let first = acquire_named_mutex(&name).expect("first instance acquires mutex");
+        assert!(acquire_named_mutex(&name).is_none(), "second instance is refused");
+        drop(first);
+        assert!(acquire_named_mutex(&name).is_some(), "mutex is free after exit");
+    }
 
     #[test]
     fn the_crash_log_holds_the_error_and_its_place() {

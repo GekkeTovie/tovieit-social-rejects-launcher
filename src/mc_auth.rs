@@ -92,7 +92,7 @@ pub fn save_account(acc: &StoredAccount) {
         let _ = fs::create_dir_all(parent);
     }
     if let Ok(json) = serde_json::to_string_pretty(acc) {
-        let _ = fs::write(path, json);
+        let _ = crate::paths::write_atomic(&path, json.as_bytes());
     }
 }
 

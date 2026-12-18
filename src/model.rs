@@ -597,7 +597,7 @@ pub fn save_state(state: &SavedState) {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(json) = serde_json::to_string_pretty(state) {
-        let _ = std::fs::write(path, json);
+        let _ = crate::paths::write_atomic(&path, json.as_bytes());
     }
 }
 

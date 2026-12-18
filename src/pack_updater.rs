@@ -213,6 +213,129 @@ pub fn parse_sha256_text(text: &str) -> Option<String> {
 }
 
 // ============================================================================
+// Pure-Rust FIPS 180-4 SHA-1 (Minecraft metadata and Maven checksums)
+// ============================================================================
+
+pub struct Sha1 {
+    h: [u32; 5],
+    buf: [u8; 64],
+    buf_len: usize,
+    total_len: u64,
+}
+
+impl Sha1 {
+    pub fn new() -> Self {
+        Self {
+            h: [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0],
+            buf: [0; 64],
+            buf_len: 0,
+            total_len: 0,
+        }
+    }
+
+    pub fn update(&mut self, data: &[u8]) {
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
+        let mut i = 0usize;
+        while i < data.len() {
+            let take = (64 - self.buf_len).min(data.len() - i);
+            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[i..i + take]);
+            self.buf_len += take;
+            i += take;
+            if self.buf_len == 64 {
+                let block = self.buf;
+                self.compress(&block);
+                self.buf_len = 0;
+            }
+        }
+    }
+
+    fn compress(&mut self, block: &[u8; 64]) {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                block[i * 4],
+                block[i * 4 + 1],
+                block[i * 4 + 2],
+                block[i * 4 + 3],
+            ]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e) =
+            (self.h[0], self.h[1], self.h[2], self.h[3], self.h[4]);
+        for i in 0..80 {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A827999u32),
+                20..=39 => (b ^ c ^ d, 0x6ED9EBA1u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDCu32),
+                _ => (b ^ c ^ d, 0xCA62C1D6u32),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(w[i]);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        self.h[0] = self.h[0].wrapping_add(a);
+        self.h[1] = self.h[1].wrapping_add(b);
+        self.h[2] = self.h[2].wrapping_add(c);
+        self.h[3] = self.h[3].wrapping_add(d);
+        self.h[4] = self.h[4].wrapping_add(e);
+    }
+
+    pub fn finalize_hex(mut self) -> String {
+        let bit_len = self.total_len.wrapping_mul(8);
+        let mut pad = vec![0x80u8];
+        while (self.buf_len + pad.len()) % 64 != 56 {
+            pad.push(0);
+        }
+        pad.extend_from_slice(&bit_len.to_be_bytes());
+        self.update(&pad);
+        let mut out = String::with_capacity(40);
+        for word in self.h {
+            out.push_str(&format!("{:08x}", word));
+        }
+        out
+    }
+}
+
+pub fn is_sha1_hex(text: &str) -> bool {
+    text.len() == 40 && text.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+pub fn parse_sha1_text(text: &str) -> Option<String> {
+    let tok = text.split_whitespace().next()?.trim().to_ascii_lowercase();
+    if is_sha1_hex(&tok) {
+        Some(tok)
+    } else {
+        None
+    }
+}
+
+pub fn sha1_file(path: &Path) -> Result<String, String> {
+    let mut f = File::open(path).map_err(|e| format!("Could not open {}: {}", path.display(), e))?;
+    let mut hasher = Sha1::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| format!("Could not read {}: {}", path.display(), e))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize_hex())
+}
+
+// ============================================================================
 // Tonebox Local Install Detection & GitHub Installer Runner
 // ============================================================================
 
@@ -476,14 +599,19 @@ fn run_tonebox_installer_blocking(
     let dest = dir.join(&safe_name);
     let part = dir.join(format!("{}.part", safe_name));
 
-    let expected_sha = if let Some(u) = sha256_url {
-        http_get_text(u, false)
-            .ok()
-            .filter(|(code, _)| *code == 200)
-            .and_then(|(_, body)| parse_sha256_text(&body))
-    } else {
-        None
-    };
+    let sha_url = sha256_url.ok_or_else(|| {
+        "Tonebox installer has no SHA-256 checksum URL; download refused.".to_string()
+    })?;
+    let (sha_code, sha_body) = http_get_text(sha_url, false)
+        .map_err(|e| format!("Could not fetch Tonebox SHA-256 checksum: {}", e))?;
+    if sha_code != 200 {
+        return Err(format!(
+            "Tonebox SHA-256 checksum returned HTTP {}; download refused.",
+            sha_code
+        ));
+    }
+    let expected_sha = parse_sha256_text(&sha_body)
+        .ok_or_else(|| "Tonebox SHA-256 checksum is empty or invalid; download refused.".to_string())?;
 
     if let Ok(mut g) = state.lock() {
         g.phase = format!("Downloading {}...", safe_name);
@@ -510,14 +638,12 @@ fn run_tonebox_installer_blocking(
             written, asset.size_bytes
         ));
     }
-    if let Some(expected) = expected_sha {
-        if let Ok(mut g) = state.lock() {
-            g.phase = "Verifying Tonebox Setup SHA-256...".to_string();
-        }
-        if actual_sha != expected {
-            let _ = fs::remove_file(&part);
-            return Err("Tonebox installer SHA-256 checksum mismatch!".to_string());
-        }
+    if let Ok(mut g) = state.lock() {
+        g.phase = "Verifying Tonebox Setup SHA-256...".to_string();
+    }
+    if actual_sha != expected_sha {
+        let _ = fs::remove_file(&part);
+        return Err("Tonebox installer SHA-256 checksum mismatch!".to_string());
     }
 
     let _ = fs::remove_file(&dest);
@@ -1176,10 +1302,19 @@ fn ensure_java25(
         .get("link")
         .and_then(|v| v.as_str())
         .ok_or_else(|| "Missing Adoptium download link.".to_string())?;
-    let expected_sha = pkg
+    let expected_sha = match pkg
         .get("checksum")
         .and_then(|v| v.as_str())
-        .map(|s| s.to_ascii_lowercase());
+        .map(|s| s.to_ascii_lowercase())
+    {
+        Some(s) if s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()) => s,
+        _ => {
+            return Err(
+                "Adoptium Java 25 package has no valid SHA-256 checksum; download refused."
+                    .to_string(),
+            )
+        }
+    };
 
     let tmp_zip = runtime_root.join("java-25.zip.part");
     let prog_dl = Arc::clone(prog);
@@ -1201,11 +1336,9 @@ fn ensure_java25(
         );
     })?;
 
-    if let Some(exp) = expected_sha {
-        if actual_sha != exp {
-            let _ = fs::remove_file(&tmp_zip);
-            return Err("Java 25 archive SHA-256 checksum mismatch!".to_string());
-        }
+    if actual_sha != expected_sha {
+        let _ = fs::remove_file(&tmp_zip);
+        return Err("Java 25 archive SHA-256 checksum mismatch!".to_string());
     }
 
     set_sync_phase(prog, "Extracting Java 25 runtime...", 95, 100);
@@ -1328,7 +1461,7 @@ fn ensure_minecraft_runtime(
     // Collect missing libraries & client JAR across all meta JSONs
     let libs_dir = runtime_root.join("libraries");
     let prism_libs = crate::mc_engine::prism_root_dir().join("libraries");
-    let mut lib_jobs: Vec<(String, PathBuf)> = Vec::new();
+    let mut lib_jobs: Vec<(String, PathBuf, String)> = Vec::new();
     let mut seen_dst: HashSet<PathBuf> = HashSet::new();
 
     for mf in &meta_files {
@@ -1336,21 +1469,32 @@ fn ensure_minecraft_runtime(
         let json: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
 
         // Main client JAR (in net.minecraft/26.3.json)
-        if let Some(main_url) = json
+        if let Some(artifact) = json
             .get("mainJar")
             .and_then(|m| m.get("downloads"))
             .and_then(|d| d.get("artifact"))
-            .and_then(|a| a.get("url"))
-            .and_then(|u| u.as_str())
         {
-            let client_dst = libs_dir
-                .join("com")
-                .join("mojang")
-                .join("minecraft")
-                .join(&profile.mc_version)
-                .join(format!("minecraft-{}-client.jar", profile.mc_version));
-            if !client_dst.is_file() && seen_dst.insert(client_dst.clone()) {
-                lib_jobs.push((main_url.to_string(), client_dst));
+            if let Some(main_url) = artifact.get("url").and_then(|u| u.as_str()) {
+                let expected_sha1 = artifact
+                    .get("sha1")
+                    .and_then(|s| s.as_str())
+                    .map(|s| s.to_ascii_lowercase())
+                    .filter(|s| is_sha1_hex(s))
+                    .ok_or_else(|| {
+                        format!(
+                            "Minecraft client {} has no valid SHA-1 checksum in metadata; download refused.",
+                            profile.mc_version
+                        )
+                    })?;
+                let client_dst = libs_dir
+                    .join("com")
+                    .join("mojang")
+                    .join("minecraft")
+                    .join(&profile.mc_version)
+                    .join(format!("minecraft-{}-client.jar", profile.mc_version));
+                if !client_dst.is_file() && seen_dst.insert(client_dst.clone()) {
+                    lib_jobs.push((main_url.to_string(), client_dst, expected_sha1));
+                }
             }
         }
 
@@ -1375,9 +1519,8 @@ fn ensure_minecraft_runtime(
                 let Some((_, rel_maven)) = maven_coord_to_rel_path(name) else {
                     continue;
                 };
-                let explicit_path = lib
-                    .get("downloads")
-                    .and_then(|d| d.get("artifact"))
+                let artifact = lib.get("downloads").and_then(|d| d.get("artifact"));
+                let explicit_path = artifact
                     .and_then(|a| a.get("path"))
                     .and_then(|s| s.as_str())
                     .filter(|s| !s.is_empty());
@@ -1386,36 +1529,67 @@ fn ensure_minecraft_runtime(
                 if dst.is_file() || !seen_dst.insert(dst.clone()) {
                     continue;
                 }
-                // Fast local read-only copy from Prism if available
-                let prism_src = prism_libs.join(rel);
-                if prism_src.is_file() {
-                    if let Some(p) = dst.parent() {
-                        let _ = fs::create_dir_all(p);
-                    }
-                    if fs::copy(&prism_src, &dst).is_ok() {
-                        continue;
-                    }
-                }
-                let url = lib
-                    .get("downloads")
-                    .and_then(|d| d.get("artifact"))
+                let url = artifact
                     .and_then(|a| a.get("url"))
                     .and_then(|u| u.as_str())
                     .map(str::to_string)
                     .or_else(|| {
                         let base = lib.get("url").and_then(|u| u.as_str())?;
                         Some(format!("{}/{}", base.trim_end_matches('/'), rel))
-                    });
-                if let Some(u) = url {
-                    lib_jobs.push((u, dst));
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "Minecraft library {} has no download URL or SHA-1 checksum; download refused.",
+                            name
+                        )
+                    })?;
+                let expected_sha1 = match artifact
+                    .and_then(|a| a.get("sha1"))
+                    .and_then(|s| s.as_str())
+                    .map(|s| s.to_ascii_lowercase())
+                    .filter(|s| is_sha1_hex(s))
+                {
+                    Some(value) => value,
+                    None => {
+                        let (code, body) = http_get_text(&format!("{}.sha1", url), false)
+                            .map_err(|e| {
+                                format!("Could not fetch SHA-1 for library {}: {}", name, e)
+                            })?;
+                        if code != 200 {
+                            return Err(format!(
+                                "No SHA-1 checksum for Minecraft library {} (HTTP {}); download refused.",
+                                name, code
+                            ));
+                        }
+                        parse_sha1_text(&body).ok_or_else(|| {
+                            format!(
+                                "Invalid SHA-1 checksum for Minecraft library {}; download refused.",
+                                name
+                            )
+                        })?
+                    }
+                };
+                // Fast local read-only copy from Prism if available and intact
+                let prism_src = prism_libs.join(rel);
+                if prism_src.is_file() {
+                    if let Some(p) = dst.parent() {
+                        let _ = fs::create_dir_all(p);
+                    }
+                    if fs::copy(&prism_src, &dst).is_ok() {
+                        if sha1_file(&dst).ok().as_deref() == Some(expected_sha1.as_str()) {
+                            continue;
+                        }
+                        let _ = fs::remove_file(&dst);
+                    }
                 }
+                lib_jobs.push((url, dst, expected_sha1));
             }
         }
     }
 
     if !lib_jobs.is_empty() {
         let total = lib_jobs.len();
-        for (i, (url, dst)) in lib_jobs.into_iter().enumerate() {
+        for (i, (url, dst, expected_sha1)) in lib_jobs.into_iter().enumerate() {
             set_sync_phase(
                 prog,
                 &format!("Downloading MC runtime libraries ({}/{})...", i + 1, total),
@@ -1427,6 +1601,16 @@ fn ensure_minecraft_runtime(
             }
             let part = dst.with_extension("jar.part");
             http_download_file(&url, &part, |_, _| {})?;
+            let actual = sha1_file(&part)?;
+            if actual != expected_sha1 {
+                let _ = fs::remove_file(&part);
+                return Err(format!(
+                    "SHA-1 mismatch for Minecraft library {} (expected {}, got {}).",
+                    dst.display(),
+                    &expected_sha1[..12],
+                    &actual[..12]
+                ));
+            }
             let _ = fs::remove_file(&dst);
             fs::rename(&part, &dst).map_err(|e| e.to_string())?;
         }
@@ -1508,7 +1692,28 @@ fn bootstrap_neoforge_installer(
             fs::create_dir_all(p).map_err(|e| e.to_string())?;
         }
         let part = inst_jar.with_extension("jar.part");
+        let (sha_code, sha_body) = http_get_text(&format!("{}.sha1", inst_url), false)
+            .map_err(|e| format!("Could not fetch NeoForge installer SHA-1: {}", e))?;
+        if sha_code != 200 {
+            return Err(format!(
+                "NeoForge installer SHA-1 returned HTTP {}; download refused.",
+                sha_code
+            ));
+        }
+        let expected_sha1 = parse_sha1_text(&sha_body).ok_or_else(|| {
+            "NeoForge installer SHA-1 is empty or invalid; download refused.".to_string()
+        })?;
         http_download_file(&inst_url, &part, |_, _| {})?;
+        let actual = sha1_file(&part)?;
+        if actual != expected_sha1 {
+            let _ = fs::remove_file(&part);
+            return Err(format!(
+                "NeoForge installer SHA-1 mismatch (expected {}, got {}).",
+                &expected_sha1[..12],
+                &actual[..12]
+            ));
+        }
+        let _ = fs::remove_file(&inst_jar);
         fs::rename(&part, &inst_jar).map_err(|e| e.to_string())?;
     }
 
@@ -1576,9 +1781,24 @@ fn ensure_minecraft_assets(
                 .and_then(|a| a.get("url"))
                 .and_then(|u| u.as_str())
                 .ok_or_else(|| "Missing assetIndex URL in net.minecraft meta.".to_string())?;
+            let expected_idx_sha1 = json
+                .get("assetIndex")
+                .and_then(|a| a.get("sha1"))
+                .and_then(|s| s.as_str())
+                .map(|s| s.to_ascii_lowercase())
+                .filter(|s| is_sha1_hex(s))
+                .ok_or_else(|| {
+                    "net.minecraft metadata has no valid assetIndex SHA-1 hash; download refused."
+                        .to_string()
+                })?;
             let (code, body) = http_get_text(idx_url, false)?;
             if code != 200 {
                 return Err(format!("Asset index download returned HTTP {}", code));
+            }
+            let mut idx_hasher = Sha1::new();
+            idx_hasher.update(body.as_bytes());
+            if idx_hasher.finalize_hex() != expected_idx_sha1 {
+                return Err("Minecraft asset index SHA-1 mismatch; download refused.".to_string());
             }
             fs::write(&idx_path, body).map_err(|e| e.to_string())?;
         }
@@ -1593,10 +1813,16 @@ fn ensure_minecraft_assets(
     let mut missing_hashes: Vec<String> = Vec::new();
     let mut seen = HashSet::new();
     for obj in objs.values() {
-        let Some(hash) = obj.get("hash").and_then(|h| h.as_str()) else {
-            continue;
-        };
-        if hash.len() < 2 || !seen.insert(hash.to_string()) {
+        let hash = obj
+            .get("hash")
+            .and_then(|h| h.as_str())
+            .map(|h| h.to_ascii_lowercase())
+            .filter(|h| is_sha1_hex(h))
+            .ok_or_else(|| {
+                "Minecraft asset index has an entry without a valid SHA-1 hash; download refused."
+                    .to_string()
+            })?;
+        if !seen.insert(hash.clone()) {
             continue;
         }
         let rel = format!("objects/{}/{}", &hash[..2], hash);
@@ -1610,10 +1836,13 @@ fn ensure_minecraft_assets(
                 let _ = fs::create_dir_all(p);
             }
             if fs::copy(&prism_src, &dst).is_ok() {
-                continue;
+                if sha1_file(&dst).ok().as_deref() == Some(hash.as_str()) {
+                    continue;
+                }
+                let _ = fs::remove_file(&dst);
             }
         }
-        missing_hashes.push(hash.to_string());
+        missing_hashes.push(hash);
     }
 
     if missing_hashes.is_empty() {
@@ -1645,9 +1874,20 @@ fn ensure_minecraft_assets(
             }
             let url = format!("https://resources.download.minecraft.net/{}/{}", &hash[..2], hash);
             let part = dst.with_extension("part");
-            if let Err(e) = http_download_file(&url, &part, |_, _| {})
-                .and_then(|_| fs::rename(&part, &dst).map_err(|e| e.to_string()))
-            {
+            let check: Result<(), String> = (|| {
+                http_download_file(&url, &part, |_, _| {})?;
+                let actual = sha1_file(&part)?;
+                if actual != hash {
+                    return Err(format!(
+                        "SHA-1 mismatch (expected {}, got {})",
+                        &hash[..12],
+                        &actual[..12]
+                    ));
+                }
+                fs::rename(&part, &dst).map_err(|e| e.to_string())?;
+                Ok(())
+            })();
+            if let Err(e) = check {
                 let _ = fs::remove_file(&part);
                 if let Ok(mut g) = err_slot.lock() {
                     if g.is_none() {
@@ -2286,8 +2526,19 @@ pub fn spawn_verify_stillbell_code(
     slot
 }
 
+pub fn new_feedback_request_id() -> String {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{}-{}-{}", std::process::id(), nanos, seq)
+}
+
 #[derive(Debug, Clone)]
 pub struct FeedbackRequest {
+    pub request_id: String,
     pub dev_code: String,
     pub category: String,
     pub title: String,
@@ -2313,7 +2564,9 @@ pub fn spawn_submit_stillbell_feedback(
     let slot = Arc::new(Mutex::new(None));
     let bg = Arc::clone(&slot);
     std::thread::spawn(move || {
+        let request_id = req.request_id.clone();
         let body = serde_json::json!({
+            "idempotency_key": request_id,
             "category": req.category,
             "title": req.title,
             "description": req.description,
@@ -2327,7 +2580,7 @@ pub fn spawn_submit_stillbell_feedback(
         let res = match http_request_stillbell_text(
             "POST",
             STILLBELL_FEEDBACK_URL,
-            &[("X-Dev-Code", req.dev_code.trim())],
+            &[("X-Dev-Code", req.dev_code.trim()), ("Idempotency-Key", request_id.as_str())],
             Some(&body),
         ) {
             Ok((200..=299, text)) => match serde_json::from_str::<Value>(&text) {
@@ -2877,5 +3130,25 @@ mod tests {
         assert_eq!(parsed[0].accept_textures, Some(1));
         assert_eq!(parsed[1].ip, "smp.example.com");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sha1_matches_known_vectors() {
+        let mut empty = Sha1::new();
+        empty.update(b"");
+        assert_eq!(empty.finalize_hex(), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+        let mut abc = Sha1::new();
+        abc.update(b"abc");
+        assert_eq!(abc.finalize_hex(), "a9993e364706816aba3e25717850c26c9cd0d89d");
+        let mut long = Sha1::new();
+        long.update(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
+        assert_eq!(long.finalize_hex(), "84983e441c3bd26ebaae4aa1f95129e5e54670f1");
+        assert!(parse_sha1_text("A9993E364706816ABA3E25717850C26C9CD0D89D  file.jar").is_some());
+        assert!(parse_sha1_text("not-a-sha1").is_none());
+    }
+
+    #[test]
+    fn feedback_request_ids_are_unique() {
+        assert_ne!(new_feedback_request_id(), new_feedback_request_id());
     }
 }

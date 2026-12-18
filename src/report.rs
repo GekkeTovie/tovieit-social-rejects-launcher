@@ -34,6 +34,12 @@ const LOG_ROTATE_KEEP_LINES: usize = 150;
 pub const NOT_INCLUDED_LINE: &str =
     "Not included: your user name, paths that hold it, account tokens, chat and profile content.";
 
+/// Stable key for one prepared report. The form keeps the last key for a short
+/// while so the same report cannot open twice by accident.
+pub fn duplicate_key(rep: &PreparedReport) -> String {
+    format!("{}\n{}", rep.title, rep.body)
+}
+
 /// One screen as the report lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DisplayInfo {
@@ -1501,6 +1507,16 @@ mod tests {
         assert_eq!(format_utc(0), "1970-01-01 00:00:00 UTC");
         assert_eq!(format_utc(1_700_000_000), "2023-11-14 22:13:20 UTC");
         assert_eq!(format_utc(1_798_156_800), "2026-12-25 00:00:00 UTC");
+    }
+
+    #[test]
+    fn identical_reports_share_a_duplicate_key() {
+        let data = sample_data();
+        let a = prepare_with_names(&data, "Settings page is slow", true, &[]);
+        let b = prepare_with_names(&data, "Settings page is slow", true, &[]);
+        let c = prepare_with_names(&data, "Settings page is slow", false, &[]);
+        assert_eq!(duplicate_key(&a), duplicate_key(&b));
+        assert_ne!(duplicate_key(&a), duplicate_key(&c));
     }
 
     #[test]

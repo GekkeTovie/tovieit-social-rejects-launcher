@@ -9,10 +9,37 @@
 //! The core is a pure function of a platform plus environment values, so a
 //! Windows machine can test the Linux and macOS results too.
 
+use std::fs::{self, File};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 /// Folder name used for the launcher's own files on every system.
 pub const APP_DIR: &str = "TovieITSocialRejectsLauncher";
+
+/// Writes a small state file atomically: a sibling temp file is written and
+/// flushed to disk first, then renamed over the target.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?;
+    fs::create_dir_all(parent)?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("state");
+    let tmp = parent.join(format!(".{}.tmp-{}", name, std::process::id()));
+    let result = (|| -> io::Result<()> {
+        let mut file = File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
 /// Binary name of the packaged Linux launcher in `~/.local/bin` and `/usr/bin`.
 pub const LINUX_BIN_NAME: &str = "tovieit-social-rejects-launcher";
 
@@ -381,5 +408,23 @@ mod tests {
             data_dir_on(Platform::MacOs, &env),
             PathBuf::from("/Users/tovie/Library/Application Support/TovieITSocialRejectsLauncher")
         );
+    }
+
+    #[test]
+    fn write_atomic_replaces_a_file_without_leaving_a_temp_file() {
+        let dir = std::env::temp_dir().join(format!("tovieit-atomic-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("state.json");
+        write_atomic(&path, b"first").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        write_atomic(&path, b"second").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

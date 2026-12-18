@@ -418,7 +418,7 @@
     "report_problem_label": "Wat ging er mis?",
     "report_problem_ph": "Kort: bijvoorbeeld HDR-kleuren zien er flets uit op volledig scherm",
     "report_include_logs": "Mijn logs meesturen (laatste 200 regels van het launcherlog)",
-    "report_not_included": "Niet inbegrepen: je gebruikersnaam, paden met je naam, accounttokens, chat- en profielinhoud.",
+    "report_not_included": "Niet inbegrepen: je gebruikersnaam, paden die je naam bevatten, accounttokens, chat- en profielinhoud.",
     "report_sent_title": "Wat er meegaat",
     "report_link_size": "Link: {} van 8000 tekens",
     "report_log_cut_hint": "Het log wordt ingekort tot de laatste {} regels om in de link te passen.",
@@ -428,9 +428,11 @@
     "report_fallback_title": "Kopieer dit in een nieuw GitHub-issue",
     "report_fallback_why": "De browser ging niet open, of de link was te lang.",
     "report_fallback_paste": "Plak deze tekst in een nieuw issue op:",
-    "report_copy_btn": "Kopieren",
+    "report_copy_btn": "Kopiëren",
     "report_back_btn": "Terug",
-    "report_copied_toast": "Meldings tekst gekopieerd naar het klembord",
+    "report_copied_toast": "Tekst van de melding gekopieerd naar het klembord",
+    "report_duplicate_toast": "Je hebt deze melding de afgelopen 10 minuten al geopend. Kijk in je browsertabs.",
+    "feedback_creating_issue": "GitHub-issue aanmaken op GekkeTovie/stillbell...",
     "toast_report_opened": "GitHub-issuepagina geopend. Druk op Submit new issue op GitHub."
   }
 }

@@ -24,8 +24,9 @@ use crate::model::{
 };
 use crate::pack_updater::{
     check_needs_pack_update, collect_sanitized_log_tail, detect_tonebox_install,
-    ensure_minecraft_server_entry, spawn_pack_install_or_update, spawn_pack_manifest_check,
-    spawn_submit_stillbell_feedback, spawn_tonebox_check, spawn_tonebox_installer_job,
+    ensure_minecraft_server_entry, new_feedback_request_id, spawn_pack_install_or_update,
+    spawn_pack_manifest_check, spawn_submit_stillbell_feedback, spawn_tonebox_check,
+    spawn_tonebox_installer_job,
     spawn_verify_stillbell_code, stillbell_pack_sync_pending, DevCodeVerifyResult, FeedbackRequest, FeedbackSubmitResult,
     PackCheckResult, PackManifest, PackSyncProgress, ToneboxCheckResult, ToneboxInstallJobState,
     STILLBELL_TEST_SERVER_ADDR, STILLBELL_TEST_SERVER_NAME, TONEBOX_GITHUB_REPO,
@@ -308,6 +309,7 @@ impl FeedbackCategory {
 
 #[derive(Debug, Clone)]
 pub struct FeedbackModal {
+    pub request_id: String,
     pub category: FeedbackCategory,
     pub title: String,
     pub description: String,
@@ -322,6 +324,7 @@ pub struct FeedbackModal {
 impl FeedbackModal {
     pub fn new(default_tester: String) -> Self {
         Self {
+            request_id: new_feedback_request_id(),
             category: FeedbackCategory::Combat,
             title: String::new(),
             description: String::new(),
@@ -422,6 +425,8 @@ pub struct LauncherApp {
     pub dev_code_modal: Option<DevCodeModal>,
     pub feedback_modal: Option<FeedbackModal>,
     pub report_modal: Option<ReportModal>,
+    /// Last report opened in the browser, to block an accidental duplicate.
+    pub last_report_issue: Option<(String, std::time::Instant)>,
     pub patch_notes_modal: Option<PatchNotesModal>,
     pub toast: Option<Toast>,
     pub time: f32,
@@ -688,6 +693,7 @@ impl LauncherApp {
             dev_code_modal: None,
             feedback_modal: None,
             report_modal: None,
+            last_report_issue: None,
             patch_notes_modal: None,
             toast: None,
             time: 0.0,
@@ -915,11 +921,21 @@ impl LauncherApp {
         }
         modal.preview = report::prepare(&modal.data, &modal.problem, modal.include_logs);
         let prepared = modal.preview.clone();
+        let key = report::duplicate_key(&prepared);
+        let duplicate = self
+            .last_report_issue
+            .as_ref()
+            .is_some_and(|(last_key, at)| last_key == &key && at.elapsed().as_secs() < 600);
+        if duplicate {
+            modal.status = Some((t("report_duplicate_toast").to_string(), true));
+            return;
+        }
         if !prepared.url.is_empty()
             && prepared.url.len() < report::MAX_URL_LEN
             && open_url(&prepared.url)
         {
             let title = prepared.title.clone();
+            self.last_report_issue = Some((key, std::time::Instant::now()));
             self.report_modal = None;
             report::log_event(&format!("report: opened GitHub issue page: {}", title));
             self.push_toast(t("toast_report_opened"), palette::ONLINE);
@@ -1030,10 +1046,11 @@ impl LauncherApp {
         };
         if let Some(m) = &mut self.feedback_modal {
             m.submitting = true;
-            m.status_message = Some("Creating GitHub Issue on GekkeTovie/stillbell...".into());
+            m.status_message = Some(t("feedback_creating_issue").to_string());
             m.status_is_error = false;
         }
         self.pending_feedback_submit = Some(spawn_submit_stillbell_feedback(FeedbackRequest {
+            request_id: fm.request_id.clone(),
             dev_code,
             category: fm.category.api_slug().to_string(),
             title: fm.title.trim().to_string(),
@@ -2752,10 +2769,6 @@ impl LauncherApp {
                     m.scroll_y = 0.0;
                     m.refresh();
                 }
-            }
-            if is_key_pressed(KeyCode::Enter) {
-                self.create_report_issue();
-                return inp;
             }
             if is_key_pressed(KeyCode::Backspace) {
                 if let Some(m) = &mut self.report_modal {
@@ -8595,7 +8608,7 @@ impl LauncherApp {
                         false,
                     );
                 }
-                let size_lbl = tf("report_link_size", &[&(m.preview.url.len())]);
+                let size_lbl = tf("report_link_size", &[&(m.preview.url.chars().count())]);
                 let size_w = fonts.measure_mono(&size_lbl, 10.5).width;
                 fonts.draw_mono(
                     &size_lbl,
@@ -9312,9 +9325,8 @@ fn mono_chars_per_line(fonts: &Fonts, size: f32, max_w: f32) -> usize {
 
 /// Breaks text into fixed-width rows for the report preview.
 ///
-/// The preview keeps printable ASCII only: the glyph cache holds printable
-/// ASCII plus two marks (0.6.13), and a glyph outside that set would make the
-/// font atlas grow while the window is on screen.
+/// The preview keeps printable text, including non-ASCII characters, so the
+/// form shows the user's own words instead of question marks.
 fn mono_rows(text: &str, chars_per_line: usize) -> Vec<String> {
     let mut rows = Vec::new();
     for raw in text.replace('\t', "    ").lines() {
@@ -9324,7 +9336,7 @@ fn mono_rows(text: &str, chars_per_line: usize) -> Vec<String> {
         }
         let chars: Vec<char> = raw
             .chars()
-            .map(|c| if c == ' ' || c.is_ascii_graphic() { c } else { '?' })
+            .map(|c| if c.is_control() { '?' } else { c })
             .collect();
         let mut i = 0usize;
         while i < chars.len() {
@@ -9427,11 +9439,9 @@ mod tests {
     }
 
     #[test]
-    fn the_report_preview_only_holds_cached_glyphs() {
-        // Non-ASCII and marks outside the glyph cache become '?', so the font
-        // atlas never has to grow for the preview (0.6.13).
+    fn the_report_preview_keeps_non_ascii_text() {
         let rows = mono_rows("HDR \u{2014} caf\u{e9}\n\nnext", 10);
-        assert_eq!(rows[0], "HDR ? caf?");
+        assert_eq!(rows[0], "HDR \u{2014} caf\u{e9}");
         assert_eq!(rows[1], "");
         assert_eq!(rows[2], "next");
         let long = "abcdefghij".repeat(3);
