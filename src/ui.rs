@@ -2192,7 +2192,7 @@ impl LauncherApp {
                     match apply_downloaded_update_and_relaunch(kind, &path) {
                         Ok(msg) => {
                             self.push_toast(msg, palette::ONLINE);
-                            std::process::exit(0);
+                            crate::updater::request_restart();
                         }
                         Err(err) => {
                             self.active_update_download = None;
@@ -6585,7 +6585,7 @@ impl LauncherApp {
                     let pkg_t = truncate_text(fonts, &pkg_line, 12.0, true, mw - 76.0);
                     fonts.draw(&pkg_t, mx0 + 36.0, pkg_y + 18.0, 12.0, palette::TXT, true);
                     fonts.draw(
-                        asset.kind.install_hint(),
+                        t(asset.kind.hint_key()),
                         mx0 + 36.0,
                         pkg_y + 34.0,
                         11.0,
@@ -6658,7 +6658,7 @@ impl LauncherApp {
                 };
                 draw_rounded_rect_gradient(yes_x, btn_y, yes_w, btn_h, 10.0, c1, c2, c3);
                 let lbl = if let Some(asset) = &rel.asset {
-                    asset.kind.action_label()
+                    t(asset.kind.action_key())
                 } else {
                     t("action_yes_github")
                 };
@@ -8306,7 +8306,7 @@ impl LauncherApp {
         if let Some(m) = &mut self.report_modal {
             if m.dirty {
                 let cpl = mono_chars_per_line(fonts, 10.5, mw - 48.0 - 28.0);
-                m.rows_form = mono_rows(&m.preview.body, cpl);
+                m.rows_form = mono_rows(&report::readable_preview(&m.preview.body), cpl);
                 m.rows_fallback = match &m.fallback {
                     Some(fb) => mono_rows(&fb.plain_text(), cpl),
                     None => Vec::new(),

@@ -363,6 +363,76 @@ fn build_body(
     out
 }
 
+/// Turns the Markdown issue body into plain readable text for the form preview.
+///
+/// The body sent to GitHub keeps its Markdown; only the preview on screen is
+/// cleaned: headings lose their `#`, HTML tags such as `<details>` and
+/// `<summary>` are removed, code fences and emphasis markers are dropped, and
+/// links show their label.
+pub fn readable_preview(body: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for raw in body.lines() {
+        let trimmed = raw.trim();
+        if trimmed.starts_with("```") {
+            continue;
+        }
+        if trimmed.starts_with("<details") || trimmed.starts_with("</details") {
+            continue;
+        }
+        let line = if let Some(rest) = trimmed.strip_prefix('<') {
+            match rest.find('>') {
+                Some(end) => strip_tags(&rest[end + 1..]),
+                None => strip_tags(trimmed),
+            }
+        } else if trimmed.starts_with('#') {
+            trimmed.trim_start_matches('#').trim().to_string()
+        } else {
+            strip_tags(trimmed)
+        };
+        let mut cleaned = clean_markdown(&line);
+        if cleaned.starts_with('_') && cleaned.ends_with('_') && cleaned.len() > 2 {
+            cleaned = cleaned[1..cleaned.len() - 1].to_string();
+        }
+        if cleaned.is_empty() && !lines.is_empty() && lines.last().map(|l| l.is_empty()).unwrap_or(false) {
+            continue;
+        }
+        lines.push(cleaned);
+    }
+    while lines.last().map(|l| l.is_empty()).unwrap_or(false) {
+        lines.pop();
+    }
+    lines.join("\n")
+}
+
+fn strip_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_tag = false;
+    for ch in text.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' if in_tag => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn clean_markdown(text: &str) -> String {
+    let mut out = text.replace("**", "").replace("__", "").replace('`', "");
+    while let Some(open) = out.find('[') {
+        let Some(mid) = out[open..].find("](").map(|i| open + i) else {
+            break;
+        };
+        let Some(close) = out[mid + 2..].find(')').map(|i| mid + 2 + i) else {
+            break;
+        };
+        let label = out[open + 1..mid].to_string();
+        out.replace_range(open..=close, &label);
+    }
+    out.trim().to_string()
+}
+
 /// Percent-encodes one URL query value.
 fn encode_component(text: &str) -> String {
     let mut out = String::with_capacity(text.len() * 3);
@@ -1407,6 +1477,21 @@ mod tests {
         assert!(!rep2.body.contains("abc123secret"), "{}", rep2.body);
         assert!(!rep2.body.contains("eyJhbGciOiJSUzI1NiJ9"), "{}", rep2.body);
         assert!(!rep2.body.contains("supersecretrefresh"), "{}", rep2.body);
+    }
+
+    #[test]
+    fn the_readable_preview_drops_markdown_syntax_but_keeps_the_words() {
+        let body = "### What went wrong\n\nHDR — café knippert\n\n<details>\n<summary>Launcher, system and log</summary>\n\n```text\nLog (last 1 of 1 lines):\nlauncher 0.6.21\n```\n</details>\n";
+        let preview = readable_preview(body);
+        assert!(preview.contains("What went wrong"));
+        assert!(!preview.contains("###"));
+        assert!(!preview.contains("<details>"));
+        assert!(!preview.contains("<summary>"));
+        assert!(!preview.contains("```"));
+        assert!(preview.contains("HDR — café knippert"));
+        assert!(preview.contains("Launcher, system and log"));
+        assert!(preview.contains("Log (last 1 of 1 lines):"));
+        assert!(preview.contains("launcher 0.6.21"));
     }
 
     #[test]

@@ -20,6 +20,7 @@ mod window;
 mod selftest;
 mod theme;
 mod titlebar;
+mod tray;
 mod ui;
 mod updater;
 
@@ -581,7 +582,7 @@ fn show_error_box(message: &str, log: &std::path::Path) {
     eprintln!("{}\nThe full error is in {}", message, log.display());
 }
 
-const WINDOW_TITLE: &str = "TovieIT | Social Rejects Launcher";
+pub(crate) const WINDOW_TITLE: &str = "TovieIT | Social Rejects Launcher";
 
 #[cfg(windows)]
 struct SingleInstanceGuard {
@@ -905,18 +906,22 @@ async fn app_main() {
     let mut frame_count: u32 = 0;
     let mut window_positioned = false;
     let mut window_shown = false;
+    let mut tray: Option<tray::Tray> = None;
 
     prevent_quit();
 
     loop {
-        if is_quit_requested() {
+        if is_quit_requested() || tray::quit_requested() {
             if !automated {
                 if let Some(geometry) = window_tracker.current() {
                     app.set_window_geometry(geometry);
                 }
                 crate::window::log_window_trace("window exit");
             }
-            std::process::exit(0);
+            if let Some(t) = tray.as_mut() {
+                t.stop();
+            }
+            break;
         }
 
         if !window_positioned {
@@ -941,6 +946,18 @@ async fn app_main() {
         let scripted = self_test.as_mut().map(|st| st.next_input());
 
         app.update_simulation(dt, scripted);
+        if crate::updater::take_restart_request() {
+            if !automated {
+                if let Some(geometry) = window_tracker.current() {
+                    app.set_window_geometry(geometry);
+                }
+                crate::window::log_window_trace("window exit for update");
+            }
+            if let Some(t) = tray.as_mut() {
+                t.stop();
+            }
+            break;
+        }
         if titlebar::enabled() {
             titlebar::apply_camera();
         }
@@ -968,6 +985,10 @@ async fn app_main() {
                 crate::window::log_window_trace("window startup");
             }
             window_shown = true;
+        }
+
+        if !automated && window_shown && tray.is_none() {
+            tray = tray::Tray::start();
         }
 
         if !automated {
@@ -1018,5 +1039,9 @@ async fn app_main() {
         }
 
         next_frame().await;
+    }
+
+    if let Some(mut t) = tray {
+        t.stop();
     }
 }

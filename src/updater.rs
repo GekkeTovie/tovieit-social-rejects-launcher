@@ -23,21 +23,37 @@ pub enum AssetKind {
 }
 
 impl AssetKind {
-    pub fn action_label(self) -> &'static str {
+    /// i18n key for the primary button text.
+    pub fn action_key(self) -> &'static str {
         match self {
-            AssetKind::PortableExe | AssetKind::ZipArchive => "Yes, Download & Install",
-            AssetKind::InstallerExe | AssetKind::MsiInstaller => "Yes, Download & Run Setup",
+            AssetKind::PortableExe | AssetKind::ZipArchive => "update_action_install",
+            AssetKind::InstallerExe | AssetKind::MsiInstaller => "update_action_setup",
         }
     }
 
-    pub fn install_hint(self) -> &'static str {
+    /// i18n key for the one-line hint under the package name.
+    pub fn hint_key(self) -> &'static str {
         match self {
-            AssetKind::PortableExe => "Direct in-place update & automatic restart",
-            AssetKind::ZipArchive => "Extracts release archive, replaces app & restarts",
-            AssetKind::InstallerExe => "Downloads Windows installer and launches setup",
-            AssetKind::MsiInstaller => "Downloads MSI package and launches installer",
+            AssetKind::PortableExe => "update_hint_portable",
+            AssetKind::ZipArchive => "update_hint_zip",
+            AssetKind::InstallerExe => "update_hint_installer",
+            AssetKind::MsiInstaller => "update_hint_msi",
         }
     }
+}
+
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
+static RESTART_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// Asks the main loop to stop so the update helper can replace the launcher.
+pub fn request_restart() {
+    RESTART_REQUESTED.store(true, AtomicOrdering::SeqCst);
+}
+
+/// True once an update asked for a restart. Clears the flag.
+pub fn take_restart_request() -> bool {
+    RESTART_REQUESTED.swap(false, AtomicOrdering::SeqCst)
 }
 
 #[derive(Debug, Clone)]
@@ -467,15 +483,31 @@ fn clean_inline_markdown(s: &str) -> String {
 
 /// Generates a realistic preview dialog payload so the user can test the changelog prompt
 /// before publishing their first GitHub Release.
+/// One number higher than the running version, so the preview never looks like a downgrade.
+pub fn next_preview_version(current: &str) -> String {
+    if let Some((mut nums, _pre)) = parse_semver(current) {
+        if let Some(last) = nums.last_mut() {
+            *last += 1;
+        }
+        return nums
+            .iter()
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(".");
+    }
+    format!("{}.1", current)
+}
+
 pub fn sample_preview_release(repo: &str) -> ReleaseInfo {
     let clean_repo = normalize_github_repo(repo).unwrap_or_else(|| DEFAULT_GITHUB_REPO.to_string());
+    let version = next_preview_version(CURRENT_VERSION);
     ReleaseInfo {
         repo: clean_repo.clone(),
-        tag_name: "v0.4.0".to_string(),
-        version: "0.4.0".to_string(),
-        title: "StillBell Combat & Launcher Update v0.4.0".to_string(),
+        tag_name: format!("v{}", version),
+        version: version.clone(),
+        title: format!("TovieIT | Social Rejects Launcher v{}", version),
         changelog: "## What's New\n- Direct GitHub self-updater checks releases on startup and asks before installing\n- Faster StillBell 26.3 NeoForge mod sync and cleaner shader profile switching\n- Improved SocialRejectsSMP live ping status and crash diagnostics\n\n## Bug Fixes\n- Fixed occasional Java 25 path detection when moving standalone folders".to_string(),
-        published_at: "Preview".to_string(),
+        published_at: String::new(),
         html_url: format!("https://github.com/{}/releases", clean_repo),
         prerelease: false,
         asset: Some(ReleaseAsset {
@@ -878,59 +910,145 @@ exit 1
     )
 }
 
+/// Builds a hidden PowerShell helper for an installer (.exe) or MSI update.
+///
+/// It waits for the running launcher to exit, keeps a `.bak` copy of the
+/// installed launcher, runs the setup to completion, starts the new launcher
+/// and keeps `.bak` only when the new one stays alive. On failure it puts
+/// `.bak` back and starts the old launcher again.
+pub fn build_windows_installer_update_script(
+    pid: u32,
+    current_exe: &Path,
+    downloaded_path: &Path,
+    asset_kind: AssetKind,
+) -> String {
+    let esc = |p: &Path| p.to_string_lossy().replace('\'', "''");
+    let cur_str = esc(current_exe);
+    let dl_str = esc(downloaded_path);
+    let work_dir = current_exe
+        .parent()
+        .map(esc)
+        .unwrap_or_else(|| esc(Path::new(".")));
+    let is_msi = asset_kind == AssetKind::MsiInstaller;
+
+    format!(
+        r#"$ErrorActionPreference = 'Stop'
+$launcherPid = {pid}
+$currentExe = '{cur_str}'
+$downloadFile = '{dl_str}'
+$workDir = '{work_dir}'
+$backupExe = "$currentExe.bak"
+$isMsi = {is_msi_ps}
+
+for ($i = 0; $i -lt 40; $i++) {{
+    if (-not (Get-Process -Id $launcherPid -ErrorAction SilentlyContinue)) {{ break }}
+    Start-Sleep -Milliseconds 300
+}}
+Start-Sleep -Milliseconds 350
+
+if (Test-Path -LiteralPath $currentExe) {{
+    Copy-Item -LiteralPath $currentExe -Destination $backupExe -Force
+}}
+
+$setupOk = $false
+try {{
+    if ($isMsi) {{
+        $setup = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', "`"$downloadFile`"", '/passive', '/norestart') -Wait -PassThru -ErrorAction Stop
+    }} else {{
+        $setup = Start-Process -FilePath $downloadFile -Wait -PassThru -ErrorAction Stop
+    }}
+    if ($null -ne $setup -and $setup.ExitCode -eq 0) {{ $setupOk = $true }}
+}} catch {{
+    $setupOk = $false
+}}
+
+$started = $false
+if ($setupOk -and (Test-Path -LiteralPath $currentExe)) {{
+    try {{
+        $newProc = Start-Process -FilePath $currentExe -WorkingDirectory $workDir -PassThru -ErrorAction Stop
+        if ($null -ne $newProc) {{
+            Start-Sleep -Milliseconds 1500
+            if (-not $newProc.HasExited) {{ $started = $true }}
+        }}
+    }} catch {{
+        $started = $false
+    }}
+}}
+
+if ($started) {{
+    Remove-Item -LiteralPath $backupExe -Force -ErrorAction SilentlyContinue
+    exit 0
+}}
+
+if (Test-Path -LiteralPath $backupExe) {{
+    Copy-Item -LiteralPath $backupExe -Destination $currentExe -Force -ErrorAction SilentlyContinue
+}}
+Start-Process -FilePath $currentExe -WorkingDirectory $workDir -ErrorAction SilentlyContinue | Out-Null
+exit 1
+"#,
+        pid = pid,
+        cur_str = cur_str,
+        dl_str = dl_str,
+        work_dir = work_dir,
+        is_msi_ps = if is_msi { "true" } else { "false" }
+    )
+}
+
+#[cfg(windows)]
+fn launch_update_helper(script: &str, pid: u32) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let script_path = standalone_root_dir()
+        .join("updates")
+        .join(format!("apply-update-{}.ps1", pid));
+    if let Some(parent) = script_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut script_bytes = vec![0xEF, 0xBB, 0xBF];
+    script_bytes.extend_from_slice(script.as_bytes());
+    fs::write(&script_path, script_bytes)
+        .map_err(|e| format!("Could not write updater script: {}", e))?;
+
+    Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+            &script_path.to_string_lossy(),
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Could not launch updater helper: {}", e))?;
+    Ok(())
+}
+
 /// Launches the external installer or self-swap helper so the launcher can exit cleanly and update itself.
 #[cfg(windows)]
 pub fn apply_downloaded_update_and_relaunch(
     asset_kind: AssetKind,
     downloaded_path: &Path,
 ) -> Result<String, String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
+    let current_exe = std::env::current_exe()
+        .map_err(|e| format!("Could not resolve current launcher executable: {}", e))?;
+    let pid = std::process::id();
     match asset_kind {
-        AssetKind::InstallerExe => {
-            Command::new(downloaded_path)
-                .spawn()
-                .map_err(|e| format!("Failed to start installer: {}", e))?;
-            Ok("Installer launched — closing launcher to complete setup.".to_string())
-        }
-        AssetKind::MsiInstaller => {
-            Command::new("msiexec")
-                .args(["/i", &downloaded_path.to_string_lossy()])
-                .spawn()
-                .map_err(|e| format!("Failed to start MSI installer: {}", e))?;
-            Ok("MSI installer launched — closing launcher to complete setup.".to_string())
+        AssetKind::InstallerExe | AssetKind::MsiInstaller => {
+            let script = build_windows_installer_update_script(
+                pid,
+                &current_exe,
+                downloaded_path,
+                asset_kind,
+            );
+            launch_update_helper(&script, pid)?;
+            Ok("Installer starts when the launcher closes, then restarts the launcher...".to_string())
         }
         AssetKind::PortableExe | AssetKind::ZipArchive => {
-            let current_exe = std::env::current_exe()
-                .map_err(|e| format!("Could not resolve current launcher executable: {}", e))?;
-            let pid = std::process::id();
             let script = build_windows_update_script(pid, &current_exe, downloaded_path, asset_kind);
-            let script_path = standalone_root_dir()
-                .join("updates")
-                .join(format!("apply-update-{}.ps1", pid));
-            if let Some(parent) = script_path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            let mut script_bytes = vec![0xEF, 0xBB, 0xBF];
-            script_bytes.extend_from_slice(script.as_bytes());
-            fs::write(&script_path, script_bytes)
-                .map_err(|e| format!("Could not write updater script: {}", e))?;
-
-            Command::new("powershell")
-                .args([
-                    "-NoProfile",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-WindowStyle",
-                    "Hidden",
-                    "-File",
-                    &script_path.to_string_lossy(),
-                ])
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
-                .map_err(|e| format!("Could not launch updater helper: {}", e))?;
-
+            launch_update_helper(&script, pid)?;
             Ok("Installing update & restarting launcher...".to_string())
         }
     }
@@ -1220,6 +1338,55 @@ mod tests {
             script.contains("Copy-Item -LiteralPath $backupExe -Destination $currentExe"),
             "script rolls back on a failed start"
         );
+    }
+
+    #[test]
+    fn windows_installer_update_script_backs_up_and_rolls_back() {
+        let script = build_windows_installer_update_script(
+            4242,
+            Path::new(r"C:\Apps\TovieIT-Social-Rejects-Launcher.exe"),
+            Path::new(r"C:\Temp\setup.exe"),
+            AssetKind::InstallerExe,
+        );
+        let backup = script.find("Copy-Item -LiteralPath $currentExe -Destination $backupExe").unwrap();
+        let setup = script.find("Start-Process -FilePath $downloadFile -Wait -PassThru").unwrap();
+        let start_new = script.find("Start-Process -FilePath $currentExe").unwrap();
+        let remove = script.find("Remove-Item -LiteralPath $backupExe").unwrap();
+        let restore = script
+            .find("Copy-Item -LiteralPath $backupExe -Destination $currentExe")
+            .unwrap();
+        assert!(backup < setup, "backup is made before setup runs");
+        assert!(setup < start_new, "the new launcher starts after setup");
+        assert!(start_new < remove, "backup stays until the new launcher runs");
+        assert!(remove < restore, "rollback branch comes after success path");
+        assert!(script.contains("$setup.ExitCode -eq 0"));
+        assert!(script.contains("$newProc.HasExited"));
+        assert!(script.contains("$isMsi = false"));
+
+        let msi = build_windows_installer_update_script(
+            77,
+            Path::new(r"C:\Apps\launcher.exe"),
+            Path::new(r"C:\Temp\setup.msi"),
+            AssetKind::MsiInstaller,
+        );
+        assert!(msi.contains("$isMsi = true"));
+        assert!(msi.contains("msiexec.exe"));
+        assert!(msi.contains("'/passive'"));
+    }
+
+    #[test]
+    fn the_preview_update_is_newer_and_has_no_downgrade_label() {
+        let preview = sample_preview_release(DEFAULT_GITHUB_REPO);
+        assert!(
+            is_newer_version(CURRENT_VERSION, &preview.version),
+            "preview {} must be newer than {}",
+            preview.version,
+            CURRENT_VERSION
+        );
+        assert_eq!(preview.tag_name, format!("v{}", preview.version));
+        assert!(preview.published_at.is_empty());
+        assert!(preview.title.contains(&preview.version));
+        assert!(preview.is_preview);
     }
 
     #[test]

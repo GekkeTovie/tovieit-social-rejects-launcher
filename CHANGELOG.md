@@ -2,6 +2,23 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## 0.6.21 - 2026-12-18
+
+### Tray and clean shutdown
+- A notification-area (tray) icon appears while the launcher runs. A left click brings the launcher window back; a right click opens a menu with "Open launcher" and "Quit". The text follows the launcher language.
+- Closing the window, choosing Quit in the tray menu and restarting for an update now stop the frame loop in an orderly way: the window placement is saved, the exit is logged, the tray icon is removed and its thread ends, and the process leaves through normal shutdown (releasing the single-instance lock) instead of a hard `process::exit`.
+
+### Launcher and installer updates
+- Installer (.exe) and MSI updates now run through a hidden helper like the portable update: it waits for the launcher to exit, saves the installed launcher as `.bak`, runs setup to completion, starts the new launcher and checks that it stays alive. Only then is `.bak` removed. If setup fails or the new launcher does not start, `.bak` is restored and the old launcher is started again.
+
+### Update dialog and report preview
+- The update dialog is fully translated: the primary button and the package hint come from the language files in Dutch and English.
+- The preview update uses a version one number above the running launcher (no downgrade arrow) and no longer shows "Released Preview".
+- The problem report form shows a readable preview: Markdown headings, code fences, `<details>`/`<summary>` tags and links are cleaned up on screen, while the issue text sent to GitHub keeps its Markdown. Non-ASCII text stays readable.
+
+### Version
+- `VERSION` holds `0.6.21`; `Cargo.toml` keeps the first three numbers, `0.6.21`.
+
 ## 0.6.20 - 2026-12-17
 
 ### Window controls
