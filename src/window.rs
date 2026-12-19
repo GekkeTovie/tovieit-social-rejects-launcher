@@ -165,6 +165,24 @@ fn intersection_area(a: WindowRect, b: WindowRect) -> i64 {
     (x1 - x0).max(0) * (y1 - y0).max(0)
 }
 
+/// True when a normal window covers almost the whole monitor work area, which
+/// is how Snap to the top edge can land on this system (a full work-area window
+/// without `WS_MAXIMIZE`). Such a placement is a maximize, not a new normal size.
+#[cfg(any(windows, test))]
+fn fills_work_area(rect: WindowRect, work: WindowRect) -> bool {
+    if rect.w < work.w - 2 || rect.h < work.h - 2 {
+        return false;
+    }
+    // A maximized window's outer rectangle sticks out above and left of the
+    // work area by the frame border. A normal Snap to the work area starts at
+    // (or inside) the work area's top-left corner.
+    if rect.x < work.x || rect.y < work.y {
+        return false;
+    }
+    let area = work.w as i64 * work.h as i64;
+    area > 0 && intersection_area(rect, work) * 100 >= area * 95
+}
+
 /// Fits a saved placement onto the monitors that are attached now.
 ///
 /// A placement on a monitor that is still there keeps its position. A size
@@ -238,6 +256,7 @@ struct WindowTrace {
     dpi_monitor: u32,
     dpi_scale: f32,
     placement: &'static str,
+    maximized: bool,
 }
 
 #[cfg(any(windows, test))]
@@ -259,7 +278,7 @@ fn format_window_trace(t: &WindowTrace) -> String {
         && t.outer.w >= t.monitor.w
         && t.outer.h >= t.monitor.h;
     format!(
-        "style=0x{:08X} ex=0x{:08X} popup={} caption={} thickframe={} maximizebox={} minimizebox={} sysmenu={} outer=({}, {}) {}x{} client={}x{} monitor=({}, {}) {}x{} work=({}, {}) {}x{} exact_monitor_rect={} client_matches_monitor={} dpi_window={} dpi_monitor={} dpi_scale={:.2} placement={} fullscreen_like={}",
+        "style=0x{:08X} ex=0x{:08X} popup={} caption={} thickframe={} maximizebox={} minimizebox={} sysmenu={} outer=({}, {}) {}x{} client={}x{} monitor=({}, {}) {}x{} work=({}, {}) {}x{} exact_monitor_rect={} client_matches_monitor={} dpi_window={} dpi_monitor={} dpi_scale={:.2} placement={} maximized={} fullscreen_like={}",
         t.style,
         t.ex_style,
         t.style & WS_POPUP != 0,
@@ -291,6 +310,7 @@ fn format_window_trace(t: &WindowTrace) -> String {
         dpi_label(t.dpi_monitor),
         t.dpi_scale,
         t.placement,
+        t.maximized,
         fullscreen_like
     )
 }
@@ -308,16 +328,18 @@ mod native {
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetClientRect, GetWindowLongW, GetWindowPlacement, GetWindowRect, IsIconic, IsZoomed,
-        SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-        HTCAPTION, HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON, HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT,
-        HTTOPRIGHT, MINMAXINFO, NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
-        SWP_NOMOVE, SWP_NOSIZE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_MAXIMIZE, SW_RESTORE,
-        WA_INACTIVE,
-        WINDOWPLACEMENT, WM_ACTIVATE, WM_CAPTURECHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_MOUSEMOVE, WM_NCCALCSIZE,
+        PostMessageW, SetWindowPlacement, SetWindowPos, ShowWindow, GWL_EXSTYLE, GWL_STYLE, HTBOTTOM,
+        HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTCLOSE, HTLEFT, HTMAXBUTTON,
+        HTMINBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, MINMAXINFO, NCCALCSIZE_PARAMS,
+        SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SW_MAXIMIZE, SW_RESTORE, WA_INACTIVE,
+        WINDOWPLACEMENT, WINDOWPOS, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_ENTERSIZEMOVE,
+        WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_MOUSEMOVE, WM_NCCALCSIZE,
         WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
-        WM_NCMOUSEMOVE,
+        WM_NCMOUSEMOVE, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WS_MAXIMIZE, WS_MINIMIZE,
     };
 
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
@@ -338,6 +360,17 @@ mod native {
     }
 
     static STARTUP_PLACEMENT: Mutex<Option<StartupPlacement>> = Mutex::new(None);
+    /// Last real normal (not maximized) outer rectangle. A Snap to the top edge
+    /// can land as a full work-area normal window; this keeps the restore size.
+    static RESTORE_BOUNDS: Mutex<Option<WindowRect>> = Mutex::new(None);
+    static STARTUP_GUARD_ACTIVE: AtomicBool = AtomicBool::new(false);
+    static ENFORCING_PLACEMENT: AtomicBool = AtomicBool::new(false);
+    static SYNC_POSTED: AtomicBool = AtomicBool::new(false);
+    static MOVE_ACTIVE: AtomicBool = AtomicBool::new(false);
+    static PRE_MOVE_BOUNDS: Mutex<Option<WindowRect>> = Mutex::new(None);
+    static MOVE_ENDED: Mutex<Option<Instant>> = Mutex::new(None);
+    const WM_SYNC_PLACEMENT: u32 = WM_APP + 1;
+    const MOVE_SNAP_GRACE: Duration = Duration::from_secs(2);
     const STARTUP_STABLE: Duration = Duration::from_millis(250);
     const STARTUP_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -361,6 +394,126 @@ mod native {
             w: rect.right - rect.left,
             h: rect.bottom - rect.top,
         }
+    }
+
+    fn rect_from_box(rect: WindowRect) -> RECT {
+        RECT {
+            left: rect.x,
+            top: rect.y,
+            right: rect.x + rect.w,
+            bottom: rect.y + rect.h,
+        }
+    }
+
+    unsafe fn monitor_work(handle: HWND) -> Option<WindowRect> {
+        let monitor = MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST);
+        if monitor.is_null() {
+            return None;
+        }
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+        Some(rect_box(info.rcWork))
+    }
+
+    fn tracked_normal() -> Option<WindowRect> {
+        RESTORE_BOUNDS.lock().ok().and_then(|slot| *slot)
+    }
+
+    fn log_normal_rect(prefix: &str, rect: WindowRect) {
+        let _ = crate::report::log_event(&format!(
+            "{}: normal=({}, {}) {}x{}",
+            prefix, rect.x, rect.y, rect.w, rect.h
+        ));
+    }
+
+    /// Keeps the restore bounds and treats a normal window that fills the work
+    /// area (Snap to the top edge) as a maximize. Windows normally sets
+    /// `WS_MAXIMIZE`, but Snap here can resize the window in the normal state;
+    /// without this the work-area size replaces the restore bounds and is saved
+    /// as the next startup size.
+    /// Queues a placement sync after the current window operation completes.
+    /// A restore sends `WM_WINDOWPOSCHANGED` while the window still has its
+    /// maximized rectangle; syncing there would see a normal window that fills
+    /// the work area and promote it straight back to maximized.
+    fn queue_sync_placement(handle: HWND) {
+        if !SYNC_POSTED.swap(true, Ordering::SeqCst) {
+            unsafe {
+                PostMessageW(handle, WM_SYNC_PLACEMENT, 0, 0);
+            }
+        }
+    }
+
+    unsafe fn sync_placement(handle: HWND) {
+        if STARTUP_GUARD_ACTIVE.load(Ordering::Relaxed) || IsIconic(handle) != 0 {
+            return;
+        }
+        if ENFORCING_PLACEMENT.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let mut outer = zero_rect();
+        if GetWindowRect(handle, &mut outer) != 0 {
+            let current = rect_box(outer);
+            if let Some(work) = monitor_work(handle) {
+                if IsZoomed(handle) != 0 {
+                    let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+                    wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+                    if GetWindowPlacement(handle, &mut wp) != 0 {
+                        let normal = rect_box(wp.rcNormalPosition);
+                        let valid = normal.w >= MIN_CLIENT_W as i32
+                            && normal.h >= MIN_CLIENT_H as i32
+                            && !fills_work_area(normal, work);
+                        if valid {
+                            if let Ok(mut slot) = RESTORE_BOUNDS.lock() {
+                                *slot = Some(normal);
+                            }
+                        } else if let Some(tracked) = tracked_normal() {
+                            if normal != tracked {
+                                wp.rcNormalPosition = rect_from_box(tracked);
+                                if SetWindowPlacement(handle, &wp) != 0 {
+                                    log_normal_rect("window restore bounds repaired", tracked);
+                                }
+                            }
+                        }
+                    }
+                } else if fills_work_area(current, work) {
+                    if let Some(mut tracked) = tracked_normal() {
+                        // A desktop drag to the top edge can end in a normal
+                        // work-area window just after the mouse is released.
+                        // Restore must go back to where that drag began.
+                        if let Ok(mut ended) = MOVE_ENDED.lock() {
+                            if ended.map_or(false, |at| at.elapsed() <= MOVE_SNAP_GRACE) {
+                                if let Ok(pre) = PRE_MOVE_BOUNDS.lock() {
+                                    if let Some(pre) = *pre {
+                                        tracked = pre;
+                                    }
+                                }
+                                *ended = None;
+                            }
+                        }
+                        if let Ok(mut slot) = RESTORE_BOUNDS.lock() {
+                            *slot = Some(tracked);
+                        }
+                        let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+                        wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+                        if GetWindowPlacement(handle, &mut wp) != 0 {
+                            wp.rcNormalPosition = rect_from_box(tracked);
+                            wp.showCmd = SW_SHOWMAXIMIZED as u32;
+                            if SetWindowPlacement(handle, &wp) != 0 {
+                                log_normal_rect("window snap promoted to maximized", tracked);
+                            }
+                        }
+                    }
+                } else if !MOVE_ACTIVE.load(Ordering::Relaxed) {
+                    if let Ok(mut slot) = RESTORE_BOUNDS.lock() {
+                        *slot = Some(current);
+                    }
+                }
+            }
+        }
+        ENFORCING_PLACEMENT.store(false, Ordering::SeqCst);
     }
 
     fn collect_monitors() -> Vec<MonitorBox> {
@@ -446,13 +599,63 @@ mod native {
         use crate::titlebar::{activate, clear_pointer, pressed, set_hovered, set_pressed};
         match msg {
             WM_GETMINMAXINFO => {
-                // The client covers the whole window, so the minimum track size
-                // is the minimum client size itself.
+                // Let the default fill the tracking limits first, then enforce the
+                // layout floor so resizing and Snap cannot go under it.
+                let result = DefSubclassProc(hwnd, msg, wparam, lparam);
                 let info = &mut *(lparam as *mut MINMAXINFO);
                 info.ptMinTrackSize = POINT {
                     x: MIN_CLIENT_W as i32,
                     y: MIN_CLIENT_H as i32,
                 };
+                result
+            }
+            WM_WINDOWPOSCHANGING => {
+                let result = DefSubclassProc(hwnd, msg, wparam, lparam);
+                let pos = &mut *(lparam as *mut WINDOWPOS);
+                let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+                let sizing = pos.flags & SWP_NOSIZE == 0;
+                let excluded = pos.flags & SWP_HIDEWINDOW != 0
+                    || style & (WS_MINIMIZE | WS_MAXIMIZE) != 0
+                    || IsIconic(hwnd) != 0;
+                if sizing && !excluded {
+                    if pos.cx < MIN_CLIENT_W as i32 {
+                        pos.cx = MIN_CLIENT_W as i32;
+                    }
+                    if pos.cy < MIN_CLIENT_H as i32 {
+                        pos.cy = MIN_CLIENT_H as i32;
+                    }
+                }
+                result
+            }
+            WM_WINDOWPOSCHANGED => {
+                let result = DefSubclassProc(hwnd, msg, wparam, lparam);
+                queue_sync_placement(hwnd);
+                result
+            }
+            WM_SYNC_PLACEMENT => {
+                SYNC_POSTED.store(false, Ordering::SeqCst);
+                sync_placement(hwnd);
+                0
+            }
+            WM_ENTERSIZEMOVE => {
+                // Do not adopt the intermediate positions of a drag as the
+                // restore bounds: a drag to the top edge ends in a Snap, and
+                // Restore must bring the window back to where the drag began.
+                MOVE_ACTIVE.store(true, Ordering::SeqCst);
+                if let Ok(mut slot) = PRE_MOVE_BOUNDS.lock() {
+                    *slot = tracked_normal();
+                }
+                if let Ok(mut ended) = MOVE_ENDED.lock() {
+                    *ended = None;
+                }
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            WM_EXITSIZEMOVE => {
+                MOVE_ACTIVE.store(false, Ordering::SeqCst);
+                if let Ok(mut ended) = MOVE_ENDED.lock() {
+                    *ended = Some(Instant::now());
+                }
+                queue_sync_placement(hwnd);
                 DefSubclassProc(hwnd, msg, wparam, lparam)
             }
             WM_NCCALCSIZE if wparam != 0 => {
@@ -663,6 +866,19 @@ mod native {
                     h,
                 )
             };
+            STARTUP_GUARD_ACTIVE.store(true, Ordering::Relaxed);
+            ENFORCING_PLACEMENT.store(false, Ordering::SeqCst);
+            SYNC_POSTED.store(false, Ordering::SeqCst);
+            MOVE_ACTIVE.store(false, Ordering::SeqCst);
+            if let Ok(mut slot) = PRE_MOVE_BOUNDS.lock() {
+                *slot = None;
+            }
+            if let Ok(mut ended) = MOVE_ENDED.lock() {
+                *ended = None;
+            }
+            if let Ok(mut slot) = RESTORE_BOUNDS.lock() {
+                *slot = Some(WindowRect { x, y, w, h });
+            }
             SetWindowPos(
                 handle,
                 std::ptr::null_mut(),
@@ -734,9 +950,13 @@ mod native {
         let handle = hwnd();
         let mut slot = match STARTUP_PLACEMENT.lock() {
             Ok(slot) => slot,
-            Err(_) => return false,
+            Err(_) => {
+                STARTUP_GUARD_ACTIVE.store(false, Ordering::Relaxed);
+                return false;
+            }
         };
         let Some(guard) = slot.as_mut() else {
+            STARTUP_GUARD_ACTIVE.store(false, Ordering::Relaxed);
             return false;
         };
         let Some(revealed) = guard.revealed_at else {
@@ -745,11 +965,13 @@ mod native {
         let now = Instant::now();
         if now.duration_since(revealed) > STARTUP_TIMEOUT {
             *slot = None;
+            STARTUP_GUARD_ACTIVE.store(false, Ordering::Relaxed);
             return false;
         }
         unsafe {
             if IsIconic(handle) != 0 {
                 *slot = None;
+                STARTUP_GUARD_ACTIVE.store(false, Ordering::Relaxed);
                 return false;
             }
             let mut outer = zero_rect();
@@ -762,10 +984,14 @@ mod native {
                 if !zoomed {
                     // Back to a normal window: the user restored it.
                     *slot = None;
+                    STARTUP_GUARD_ACTIVE.store(false, Ordering::Relaxed);
+                    sync_placement(handle);
                     return false;
                 }
                 if maximized_covers_work(handle, current) {
                     guard.last_seen = None;
+                    STARTUP_GUARD_ACTIVE.store(false, Ordering::Relaxed);
+                    sync_placement(handle);
                     return false;
                 }
                 if guard.last_seen != Some((current, zoomed)) {
@@ -784,10 +1010,14 @@ mod native {
             if zoomed {
                 // Maximized by the user: keep it and let the tracker save it.
                 *slot = None;
+                STARTUP_GUARD_ACTIVE.store(false, Ordering::Relaxed);
+                sync_placement(handle);
                 return false;
             }
             if current == guard.desired {
                 guard.last_seen = None;
+                STARTUP_GUARD_ACTIVE.store(false, Ordering::Relaxed);
+                sync_placement(handle);
                 return false;
             }
             let creation_like = current.w == guard.creation_w
@@ -796,6 +1026,8 @@ mod native {
             if !creation_like {
                 // Moved by the user: stop guarding and let the tracker save it.
                 *slot = None;
+                STARTUP_GUARD_ACTIVE.store(false, Ordering::Relaxed);
+                sync_placement(handle);
                 return false;
             }
             if guard.last_seen != Some((current, zoomed)) {
@@ -848,19 +1080,19 @@ mod native {
             if GetWindowPlacement(handle, &mut wp) == 0 {
                 return None;
             }
-            let normal = wp.rcNormalPosition;
+            let normal = tracked_normal().unwrap_or_else(|| rect_box(wp.rcNormalPosition));
             // The client covers the whole restored window, so the normal
             // rectangle is the size and position to remember directly.
-            let width = (normal.right - normal.left).max(MIN_CLIENT_W as i32) as u32;
-            let height = (normal.bottom - normal.top).max(MIN_CLIENT_H as i32) as u32;
+            let width = normal.w.max(MIN_CLIENT_W as i32) as u32;
+            let height = normal.h.max(MIN_CLIENT_H as i32) as u32;
             // WPF_RESTORETOMAXIMIZED: the window was maximized before it was
             // minimized, so it must come back maximized.
             let restore_to_max = wp.flags & 0x0002 != 0;
             let maximized = wp.showCmd == SW_SHOWMAXIMIZED as u32
                 || (wp.showCmd == SW_SHOWMINIMIZED as u32 && restore_to_max);
             Some(WindowGeometry {
-                x: Some(normal.left),
-                y: Some(normal.top),
+                x: Some(normal.x),
+                y: Some(normal.y),
                 width,
                 height,
                 maximized,
@@ -907,7 +1139,175 @@ mod native {
                 dpi_monitor,
                 dpi_scale: screen_dpi_scale(),
                 placement: placement_name(handle),
+                maximized: IsZoomed(handle) != 0,
             })
+        }
+    }
+}
+
+/// X11 minimum-size hint so the window manager keeps the layout floor when the
+/// user drags an edge or a corner. Loaded through libX11 at runtime, because
+/// miniquad also loads X11 lazily and exposes no hint API. Wayland has no
+/// public xdg_toplevel handle in miniquad; there the per-frame clamp below
+/// keeps the window at or above the floor.
+#[cfg(target_os = "linux")]
+mod linux_hints {
+    use super::{MIN_CLIENT_H, MIN_CLIENT_W};
+    use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void, CStr, CString};
+    use std::mem::zeroed;
+    use std::ptr::{null, null_mut};
+    use std::sync::OnceLock;
+
+    type Display = c_void;
+    type Window = c_ulong;
+
+    #[repr(C)]
+    struct XSizeHints {
+        flags: c_long,
+        x: c_int,
+        y: c_int,
+        width: c_int,
+        height: c_int,
+        min_width: c_int,
+        min_height: c_int,
+        max_width: c_int,
+        max_height: c_int,
+        width_inc: c_int,
+        height_inc: c_int,
+        min_aspect_x: c_int,
+        min_aspect_y: c_int,
+        max_aspect_x: c_int,
+        max_aspect_y: c_int,
+        base_width: c_int,
+        base_height: c_int,
+        win_gravity: c_int,
+    }
+    const PMIN_SIZE: c_long = 1 << 4;
+    const RTLD_LAZY: c_int = 1;
+
+    #[link(name = "dl")]
+    extern "C" {
+        fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+
+    struct Xlib {
+        open_display: unsafe extern "C" fn(*const c_char) -> *mut Display,
+        close_display: unsafe extern "C" fn(*mut Display) -> c_int,
+        default_root_window: unsafe extern "C" fn(*mut Display) -> Window,
+        query_tree: unsafe extern "C" fn(
+            *mut Display,
+            Window,
+            *mut Window,
+            *mut Window,
+            *mut *mut Window,
+            *mut c_uint,
+        ) -> c_int,
+        fetch_name: unsafe extern "C" fn(*mut Display, Window, *mut *mut c_char) -> c_int,
+        free: unsafe extern "C" fn(*mut c_void) -> c_int,
+        get_wm_normal_hints:
+            unsafe extern "C" fn(*mut Display, Window, *mut XSizeHints, *mut c_long) -> c_int,
+        set_wm_normal_hints: unsafe extern "C" fn(*mut Display, Window, *mut XSizeHints),
+        flush: unsafe extern "C" fn(*mut Display) -> c_int,
+    }
+
+    fn load_xlib() -> Option<Xlib> {
+        unsafe {
+            let handle = ["libX11.so.6", "libX11.so"]
+                .iter()
+                .find_map(|name| {
+                    let c_name = CString::new(*name).ok()?;
+                    let handle = dlopen(c_name.as_ptr(), RTLD_LAZY);
+                    (!handle.is_null()).then_some(handle)
+                })?;
+            let sym = |name: &str| -> Option<*mut c_void> {
+                let c_name = CString::new(name).ok()?;
+                let ptr = dlsym(handle, c_name.as_ptr());
+                (!ptr.is_null()).then_some(ptr)
+            };
+            macro_rules! load {
+                ($name:literal, $ty:ty) => {{
+                    let ptr = sym($name)?;
+                    std::mem::transmute::<*mut c_void, $ty>(ptr)
+                }};
+            }
+            Some(Xlib {
+                open_display: load!("XOpenDisplay", unsafe extern "C" fn(*const c_char) -> *mut Display),
+                close_display: load!("XCloseDisplay", unsafe extern "C" fn(*mut Display) -> c_int),
+                default_root_window:
+                    load!("XDefaultRootWindow", unsafe extern "C" fn(*mut Display) -> Window),
+                query_tree: load!("XQueryTree", unsafe extern "C" fn(*mut Display, Window, *mut Window, *mut Window, *mut *mut Window, *mut c_uint) -> c_int),
+                fetch_name: load!("XFetchName", unsafe extern "C" fn(*mut Display, Window, *mut *mut c_char) -> c_int),
+                free: load!("XFree", unsafe extern "C" fn(*mut c_void) -> c_int),
+                get_wm_normal_hints: load!("XGetWMNormalHints", unsafe extern "C" fn(*mut Display, Window, *mut XSizeHints, *mut c_long) -> c_int),
+                set_wm_normal_hints: load!("XSetWMNormalHints", unsafe extern "C" fn(*mut Display, Window, *mut XSizeHints)),
+                flush: load!("XFlush", unsafe extern "C" fn(*mut Display) -> c_int),
+            })
+        }
+    }
+
+    unsafe fn find_window(
+        x: &Xlib,
+        display: *mut Display,
+        window: Window,
+        title: &[u8],
+        depth: u32,
+    ) -> Option<Window> {
+        if depth > 5 {
+            return None;
+        }
+        let mut name: *mut c_char = null_mut();
+        if (x.fetch_name)(display, window, &mut name) != 0 && !name.is_null() {
+            let same = CStr::from_ptr(name).to_bytes() == title;
+            (x.free)(name as *mut c_void);
+            if same {
+                return Some(window);
+            }
+        }
+        let mut root: Window = 0;
+        let mut parent: Window = 0;
+        let mut children: *mut Window = null_mut();
+        let mut count: c_uint = 0;
+        if (x.query_tree)(display, window, &mut root, &mut parent, &mut children, &mut count) == 0 {
+            return None;
+        }
+        let mut found = None;
+        if !children.is_null() {
+            for index in 0..count as usize {
+                let child = *children.add(index);
+                if let Some(hit) = find_window(x, display, child, title, depth + 1) {
+                    found = Some(hit);
+                    break;
+                }
+            }
+            (x.free)(children as *mut c_void);
+        }
+        found
+    }
+
+    pub fn apply_min_size_hints() {
+        static XLIB: OnceLock<Option<Xlib>> = OnceLock::new();
+        let Some(x) = XLIB.get_or_init(load_xlib).as_ref() else {
+            return;
+        };
+        unsafe {
+            let display = (x.open_display)(null());
+            if display.is_null() {
+                return;
+            }
+            let root = (x.default_root_window)(display);
+            let title = crate::WINDOW_TITLE.as_bytes();
+            if let Some(window) = find_window(x, display, root, title, 0) {
+                let mut hints: XSizeHints = zeroed();
+                let mut supplied: c_long = 0;
+                let _ = (x.get_wm_normal_hints)(display, window, &mut hints, &mut supplied);
+                hints.flags |= PMIN_SIZE;
+                hints.min_width = MIN_CLIENT_W as c_int;
+                hints.min_height = MIN_CLIENT_H as c_int;
+                (x.set_wm_normal_hints)(display, window, &mut hints);
+                let _ = (x.flush)(display);
+            }
+            let _ = (x.close_display)(display);
         }
     }
 }
@@ -938,6 +1338,8 @@ pub fn apply_startup_geometry(saved: Option<&WindowGeometry>) {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
+        linux_hints::apply_min_size_hints();
     }
 }
 
@@ -963,6 +1365,16 @@ pub fn maintain_startup_placement() -> bool {
     }
     #[cfg(not(windows))]
     {
+        // Window managers that ignore minimum-size hints (some Wayland
+        // compositors) still must not shrink the layout below its floor.
+        let width = screen_width() as u32;
+        let height = screen_height() as u32;
+        if width > 0 && height > 0 && (width < MIN_CLIENT_W || height < MIN_CLIENT_H) {
+            macroquad::miniquad::window::set_window_size(
+                width.max(MIN_CLIENT_W),
+                height.max(MIN_CLIENT_H),
+            );
+        }
         false
     }
 }
@@ -1126,6 +1538,64 @@ mod tests {
     }
 
     #[test]
+    fn a_snap_to_the_work_area_counts_as_maximized_like() {
+        let work = WindowRect {
+            x: 0,
+            y: 0,
+            w: 3440,
+            h: 1410,
+        };
+        assert!(fills_work_area(
+            WindowRect {
+                x: 0,
+                y: 0,
+                w: 3440,
+                h: 1410,
+            },
+            work
+        ));
+        // The Snap animation on this PC can land slightly shifted.
+        assert!(fills_work_area(
+            WindowRect {
+                x: 75,
+                y: 0,
+                w: 3440,
+                h: 1410,
+            },
+            work
+        ));
+        assert!(!fills_work_area(
+            WindowRect {
+                x: 400,
+                y: 250,
+                w: 1280,
+                h: 760,
+            },
+            work
+        ));
+        // The maximized outer rectangle includes the frame border and must not
+        // count as a Snap while a restore is still moving the window.
+        assert!(!fills_work_area(
+            WindowRect {
+                x: -8,
+                y: -8,
+                w: 3456,
+                h: 1426,
+            },
+            work
+        ));
+        assert!(!fills_work_area(
+            WindowRect {
+                x: 0,
+                y: 0,
+                w: 1720,
+                h: 1410,
+            },
+            work
+        ));
+    }
+
+    #[test]
     fn a_placement_is_reported_only_after_it_stays_put() {
         let mut settle = PlacementSettle::new(None);
         let first = geometry(100, 100, 1280, 760, false);
@@ -1185,6 +1655,7 @@ mod tests {
             dpi_monitor: 144,
             dpi_scale: 1.0,
             placement: "normal",
+            maximized: false,
         };
         let line = format_window_trace(&native);
         assert!(line.contains("popup=false"), "{line}");
@@ -1196,6 +1667,7 @@ mod tests {
         assert!(line.contains("dpi_window=96(100%)"), "{line}");
         assert!(line.contains("dpi_monitor=144(150%)"), "{line}");
         assert!(line.contains("placement=normal"), "{line}");
+        assert!(line.contains("maximized=false"), "{line}");
         assert!(line.contains("fullscreen_like=false"), "{line}");
         assert!(line.contains("exact_monitor_rect=false"), "{line}");
     }
@@ -1233,6 +1705,7 @@ mod tests {
             dpi_monitor: 96,
             dpi_scale: 1.0,
             placement: "normal",
+            maximized: false,
         };
         let line = format_window_trace(&borderless);
         assert!(line.contains("popup=true"), "{line}");
