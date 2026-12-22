@@ -2,6 +2,13 @@
 
 All notable changes to TovieIT | Social Rejects Launcher.
 
+## Unreleased
+
+### Light theme and appearance
+- The launcher has a **Light** theme next to the default **Dark** theme and a **Follow system** option in Settings → Appearance. The choice is saved in `library.json` as `"theme"` (`"dark"`, `"light"` or `"system"`) and survives a restart; configs without the field open dark. `--theme dark|light|system` forces a theme for previews and screenshots.
+- All colours are named role tokens (surfaces, borders, typography, accents, states, artwork) in `src/theme.rs`, with `DARK` and `LIGHT` values side by side. Every screen, modal, title bar, DWM frame and procedural artwork reads the active palette. The light palette starts from tovie.it.com day tokens, with accent and state tones darkened so body text reaches 4.5:1 and control borders 3:1 on every surface (WCAG 2.1 AA; tests print the measured table).
+- Contrast fixes in both themes: control borders raised to 3:1, dedicated destructive button backgrounds, opaque badges over artwork, a backing pill behind progress labels and a stronger profile modal header overlay. `docs/theme-audit.md` lists every screen and state; `docs/opensource-publication.md` holds the tovie.it.com Open-source work card package.
+
 ## 0.6.21 - 2026-12-18
 
 ### Tray and clean shutdown

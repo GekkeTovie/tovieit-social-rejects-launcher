@@ -21,6 +21,11 @@ fn default_language() -> String {
     crate::i18n::SYSTEM_LANGUAGE.to_string()
 }
 
+/// Default theme setting: dark, so existing users keep the original look.
+fn default_theme() -> String {
+    crate::theme::DEFAULT_THEME.to_string()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EntryKind {
     Game,
@@ -233,6 +238,9 @@ pub struct LauncherConfig {
     /// "system" to follow the operating system, otherwise a language code such as "en" or "nl".
     #[serde(default = "default_language")]
     pub language: String,
+    /// "dark" (default), "light" or "system".
+    #[serde(default = "default_theme")]
+    pub theme: String,
     /// Unix seconds of the last automatic GitHub release check.
     #[serde(default)]
     pub last_update_check_at: i64,
@@ -262,6 +270,7 @@ impl Default for LauncherConfig {
             stillbell_dev_code: None,
             stillbell_tester_label: None,
             language: default_language(),
+            theme: default_theme(),
             last_update_check_at: 0,
             window: None,
         }
@@ -621,6 +630,24 @@ mod tests {
         let older: LauncherConfig =
             serde_json::from_str(&serde_json::to_string(&value).unwrap()).unwrap();
         assert_eq!(older.language, "system");
+    }
+
+    #[test]
+    fn theme_setting_survives_a_save_and_load_and_defaults_dark() {
+        let mut config = LauncherConfig::default();
+        assert_eq!(config.theme, "dark");
+
+        config.theme = "light".to_string();
+        let json = serde_json::to_string(&config).unwrap();
+        let back: LauncherConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.theme, "light");
+
+        // A config written before the theme setting existed still opens dark.
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        value.as_object_mut().unwrap().remove("theme");
+        let older: LauncherConfig =
+            serde_json::from_str(&serde_json::to_string(&value).unwrap()).unwrap();
+        assert_eq!(older.theme, "dark");
     }
 
     #[test]

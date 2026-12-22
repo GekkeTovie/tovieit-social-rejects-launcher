@@ -520,8 +520,9 @@ impl LauncherApp {
                 entries: default_entries(false),
             }
         };
-        // Pick the language before any text is built, so the first frame is already right.
+        // Pick the language and theme before the first frame is drawn.
         crate::i18n::set_language(&crate::i18n::resolve(&state.config.language));
+        crate::theme::palette::set_mode(crate::theme::resolve_theme(&state.config.theme));
 
         let selected_id = state
             .entries
@@ -938,7 +939,7 @@ impl LauncherApp {
             self.last_report_issue = Some((key, std::time::Instant::now()));
             self.report_modal = None;
             report::log_event(&format!("report: opened GitHub issue page: {}", title));
-            self.push_toast(t("toast_report_opened"), palette::ONLINE);
+            self.push_toast(t("toast_report_opened"), palette::active().online);
             return;
         }
         if let Some(modal) = self.report_modal.as_mut() {
@@ -1023,7 +1024,7 @@ impl LauncherApp {
         }
         if !self.persist_changes {
             self.feedback_modal = None;
-            self.push_toast(t("toast_preview_feedback"), palette::ONLINE);
+            self.push_toast(t("toast_preview_feedback"), palette::active().online);
             return;
         }
         let sb = self.entries.iter().find(|e| e.is_stillbell());
@@ -1076,7 +1077,7 @@ impl LauncherApp {
         if repo.is_empty() {
             if manual {
                 self.push_toast(t("error_set_repo"),
-                    palette::ACCENT3,
+                    palette::active().accent3,
                 );
             }
             return;
@@ -1139,7 +1140,7 @@ impl LauncherApp {
     fn push_manual_connect_toast(&mut self, address: &str) {
         self.toast = Some(Toast {
             message: tf("toast_stillbell_direct_connection", &[&address]),
-            accent: palette::ACCENT3,
+            accent: palette::active().accent3,
             timer: 3.4,
             copy_address: Some(address.to_string()),
         });
@@ -1262,7 +1263,7 @@ impl LauncherApp {
         });
         self.pending_refresh = Some(slot);
         self.pending_launch_after_refresh = launch_idx_after;
-        self.push_toast(t("toast_refreshing_session"), palette::ACCENT3);
+        self.push_toast(t("toast_refreshing_session"), palette::active().accent3);
     }
 
     pub fn trigger_prism_sync(
@@ -1284,7 +1285,7 @@ impl LauncherApp {
             if !silent_if_unchanged {
                 self.push_toast(
                     tf("toast_not_prism_linked", &[&(entry.name)]),
-                    palette::MUTED,
+                    palette::active().muted,
                 );
             }
             return;
@@ -1296,12 +1297,12 @@ impl LauncherApp {
         if launch_after {
             self.push_toast(
                 tf("toast_prism_install_first", &[&(entry.name)]),
-                palette::ACCENT3,
+                palette::active().accent3,
             );
         } else if !silent_if_unchanged {
             self.push_toast(
                 tf("toast_syncing_prism", &[&(entry.name)]),
-                palette::ACCENT3,
+                palette::active().accent3,
             );
         }
     }
@@ -1366,7 +1367,7 @@ impl LauncherApp {
             Err(_) => t("toast_pack_recovery_target_unreadable").into(),
         };
         self.remote_manifests.remove(entry_id);
-        self.push_toast(message, palette::DESTRUCTIVE);
+        self.push_toast(message, palette::active().destructive);
         true
     }
 
@@ -1378,7 +1379,7 @@ impl LauncherApp {
         // If this entry is currently running, primary button stops it cleanly
         if self.is_entry_running(&entry_snapshot.id) {
             if self.runner.stop_game() {
-                self.push_toast(tf("toast_stopped", &[&(entry_snapshot.name)]), palette::ACCENT);
+                self.push_toast(tf("toast_stopped", &[&(entry_snapshot.name)]), palette::active().accent);
             }
             return;
         }
@@ -1395,11 +1396,11 @@ impl LauncherApp {
                     entry.update_progress = 0.05;
                     entry.update_phase = t("phase_running_tonebox").into();
                 }
-                self.push_toast(t("toast_updating_tonebox"), palette::ACCENT3);
+                self.push_toast(t("toast_updating_tonebox"), palette::active().accent3);
                 return;
             }
             if self.active_tonebox_job.is_some() {
-                self.push_toast(t("toast_tonebox_running"), palette::ACCENT3);
+                self.push_toast(t("toast_tonebox_running"), palette::active().accent3);
                 return;
             }
             if let Some((rel, sha_url)) = self.tonebox_release.clone() {
@@ -1411,7 +1412,7 @@ impl LauncherApp {
                 self.active_tonebox_job = Some(spawn_tonebox_installer_job(rel.clone(), sha_url));
                 self.push_toast(
                     tf("toast_downloading_tonebox", &[&(rel.version)]),
-                    palette::ACCENT3,
+                    palette::active().accent3,
                 );
             } else {
                 let repo = entry_snapshot
@@ -1420,7 +1421,7 @@ impl LauncherApp {
                     .unwrap_or_else(|| TONEBOX_GITHUB_REPO.to_string());
                 self.pending_tonebox_check = Some(spawn_tonebox_check(repo));
                 self.push_toast(t("toast_fetching_tonebox"),
-                    palette::ACCENT3,
+                    palette::active().accent3,
                 );
             }
             return;
@@ -1440,7 +1441,7 @@ impl LauncherApp {
                 return;
             }
             if self.active_pack_sync.is_some() {
-                self.push_toast(t("toast_pack_busy"), palette::ACCENT3);
+                self.push_toast(t("toast_pack_busy"), palette::active().accent3);
                 return;
             }
             if entry_snapshot.is_stillbell() && !self.stillbell_has_dev_code() {
@@ -1485,12 +1486,12 @@ impl LauncherApp {
                 self.active_pack_sync = Some(handle);
                 self.push_toast(
                     tf("toast_syncing_pack", &[&(entry_snapshot.name), &(manifest.version)]),
-                    palette::ACCENT3,
+                    palette::active().accent3,
                 );
             } else if let Some(url) = entry_snapshot.pack_manifest_url.clone() {
                 if recovery_pending {
                     if !verify_pack {
-                        self.push_toast(t("toast_pack_recovery_pending"), palette::DESTRUCTIVE);
+                        self.push_toast(t("toast_pack_recovery_pending"), palette::active().destructive);
                         return;
                     }
                     self.launch_after_pack_check =
@@ -1513,7 +1514,7 @@ impl LauncherApp {
                 ));
                 self.push_toast(
                     tf("toast_checking_pack", &[&(entry_snapshot.name)]),
-                    palette::ACCENT3,
+                    palette::active().accent3,
                 );
             }
             return;
@@ -1528,7 +1529,7 @@ impl LauncherApp {
                 let target_ver = entry.latest_version.clone();
                 self.push_toast(
                     tf("toast_updating_to", &[&(name), &(target_ver)]),
-                    palette::ACCENT3,
+                    palette::active().accent3,
                 );
             }
             return;
@@ -1554,7 +1555,7 @@ impl LauncherApp {
                 // Automated --screenshot / --self-test: never spawn real Minecraft
                 self.push_toast(
                     tf("toast_verified_launch", &[&(mc_profile.loader.short_badge()), &(entry_snapshot.name)]),
-                    palette::ONLINE,
+                    palette::active().online,
                 );
                 return;
             }
@@ -1598,13 +1599,13 @@ impl LauncherApp {
             let trimmed = target.trim();
             if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
                 open_url(trimmed);
-                self.push_toast(tf("toast_opened_browser", &[&(name)]), palette::ONLINE);
+                self.push_toast(tf("toast_opened_browser", &[&(name)]), palette::active().online);
             } else {
                 match Command::new(trimmed).spawn() {
-                    Ok(_) => self.push_toast(tf("toast_launched", &[&(name)]), palette::ONLINE),
+                    Ok(_) => self.push_toast(tf("toast_launched", &[&(name)]), palette::active().online),
                     Err(_) => self.push_toast(
                         tf("toast_could_not_start", &[&(name)]),
-                        palette::DESTRUCTIVE,
+                        palette::active().destructive,
                     ),
                 }
             }
@@ -1615,15 +1616,15 @@ impl LauncherApp {
                 }
                 self.push_toast(
                     tf("toast_server_copied", &[&(addr)]),
-                    palette::ONLINE,
+                    palette::active().online,
                 );
             } else {
-                self.push_toast(tf("toast_connecting", &[&(name)]), palette::ONLINE);
+                self.push_toast(tf("toast_connecting", &[&(name)]), palette::active().online);
             }
         } else {
             self.push_toast(
                 tf("toast_launching_local", &[&(name)]),
-                palette::ONLINE,
+                palette::active().online,
             );
         }
     }
@@ -1665,7 +1666,7 @@ impl LauncherApp {
                 dev_code,
             ));
             self.launch_after_pack_check = Some((entry.id.clone(), PACK_CHECK_BEFORE_LAUNCH_SECS));
-            self.push_toast(tf("toast_checking_pack", &[&(entry.name)]), palette::ACCENT3);
+            self.push_toast(tf("toast_checking_pack", &[&(entry.name)]), palette::active().accent3);
         }
         true
     }
@@ -1691,7 +1692,7 @@ impl LauncherApp {
     ) {
         let manual_connect_address = if entry.is_stillbell() {
             if stillbell_pack_sync_pending(Path::new(&profile.game_dir)) {
-                self.push_toast(t("toast_pack_recovery_pending"), palette::DESTRUCTIVE);
+                self.push_toast(t("toast_pack_recovery_pending"), palette::active().destructive);
                 return;
             }
             let addr = entry
@@ -1725,19 +1726,19 @@ impl LauncherApp {
                 } else {
                     self.push_toast(
                         tf("toast_launched_java", &[&(entry.name), &(pid)]),
-                        palette::ONLINE,
+                        palette::active().online,
                     );
                 }
             }
             Err(err) => {
-                self.push_toast(tf("error_launch_failed", &[&(err)]), palette::DESTRUCTIVE);
+                self.push_toast(tf("error_launch_failed", &[&(err)]), palette::active().destructive);
             }
         }
     }
 
     pub fn trigger_standalone_migration(&mut self, idx: usize) {
         if self.active_migration.is_some() {
-            self.push_toast(t("toast_migration_running"), palette::ACCENT3);
+            self.push_toast(t("toast_migration_running"), palette::active().accent3);
             return;
         }
         let Some(entry) = self.entries.get(idx) else {
@@ -1764,7 +1765,7 @@ impl LauncherApp {
         self.active_migration = Some(handle);
         self.push_toast(
             tf("toast_copying_runtime", &[&(entry.name)]),
-            palette::ACCENT3,
+            palette::active().accent3,
         );
     }
 
@@ -1780,7 +1781,7 @@ impl LauncherApp {
         if self.entries.iter().any(|e| e.id == id) {
             self.push_toast(
                 tf("toast_already_in_library", &[&(inst.display_name)]),
-                palette::ACCENT,
+                palette::active().accent,
             );
             return;
         }
@@ -1819,7 +1820,7 @@ impl LauncherApp {
         self.save();
         self.push_toast(
             tf("toast_imported", &[&(inst.display_name)]),
-            palette::ONLINE,
+            palette::active().online,
         );
     }
 
@@ -1834,7 +1835,7 @@ impl LauncherApp {
         if let Some(&first_idx) = pending_indices.first() {
             self.trigger_primary_action(first_idx);
         } else {
-            self.push_toast(t("toast_all_updated"), palette::ONLINE);
+            self.push_toast(t("toast_all_updated"), palette::active().online);
         }
     }
 
@@ -1914,11 +1915,11 @@ impl LauncherApp {
         if pending > 0 {
             self.push_toast(
                 tf("toast_updates_ready", &[&(pending)]),
-                palette::ACCENT3,
+                palette::active().accent3,
             );
         } else {
             self.push_toast(t("toast_all_refreshed"),
-                palette::ONLINE,
+                palette::active().online,
             );
         }
     }
@@ -1986,11 +1987,11 @@ impl LauncherApp {
                     self.save();
                 }
                 self.push_toast(t("toast_standalone_ready"),
-                    palette::ONLINE,
+                    palette::active().online,
                 );
             } else {
                 let err = done.error.unwrap_or_else(|| t("error_unknown").to_string());
-                self.push_toast(tf("error_migration_failed", &[&(err)]), palette::DESTRUCTIVE);
+                self.push_toast(tf("error_migration_failed", &[&(err)]), palette::active().destructive);
             }
         }
 
@@ -2005,11 +2006,11 @@ impl LauncherApp {
                 self.device_login = None;
                 self.push_toast(
                     tf("toast_signed_in", &[&(acc.username)]),
-                    palette::ONLINE,
+                    palette::active().online,
                 );
             } else if let Some(err) = done.error {
                 self.device_login = None;
-                self.push_toast(tf("error_signin_failed", &[&(err)]), palette::DESTRUCTIVE);
+                self.push_toast(tf("error_signin_failed", &[&(err)]), palette::active().destructive);
             } else if done.cancelled {
                 self.device_login = None;
             }
@@ -2028,7 +2029,7 @@ impl LauncherApp {
                     self.account = acc;
                     self.push_toast(
                         tf("toast_session_refreshed", &[&(self.account.username)]),
-                        palette::ONLINE,
+                        palette::active().online,
                     );
                     if let Some(idx) = launch_idx {
                         if let Some(entry) = self.entries.get(idx).cloned() {
@@ -2041,7 +2042,7 @@ impl LauncherApp {
                 Err(err) => {
                     self.push_toast(
                         tf("error_token_refresh", &[&(err)]),
-                        palette::DESTRUCTIVE,
+                        palette::active().destructive,
                     );
                 }
             }
@@ -2073,9 +2074,9 @@ impl LauncherApp {
                     self.save();
                     if outcome.had_changes {
                         self.last_prism_sync_note = Some(outcome.summary.clone());
-                        self.push_toast(outcome.summary, palette::ONLINE);
+                        self.push_toast(outcome.summary, palette::active().online);
                     } else if !silent {
-                        self.push_toast(outcome.summary, palette::ONLINE);
+                        self.push_toast(outcome.summary, palette::active().online);
                     }
 
                     if let Some(idx) = launch_idx {
@@ -2095,7 +2096,7 @@ impl LauncherApp {
                 }
                 Err(err) => {
                     if !silent {
-                        self.push_toast(tf("error_prism_sync", &[&(err)]), palette::DESTRUCTIVE);
+                        self.push_toast(tf("error_prism_sync", &[&(err)]), palette::active().destructive);
                     }
                     if let Some(idx) = launch_idx {
                         if let Some(entry) = self.entries.get(idx).cloned() {
@@ -2116,7 +2117,7 @@ impl LauncherApp {
                         self.last_exit_seen = Some(code);
                         self.push_toast(
                             tf("toast_game_exited", &[&(sess.title), &(code)]),
-                            palette::DESTRUCTIVE,
+                            palette::active().destructive,
                         );
                     }
                 }
@@ -2155,21 +2156,21 @@ impl LauncherApp {
                     if res.manual {
                         self.push_toast(
                             tf("toast_launcher_uptodate", &[&(CURRENT_VERSION)]),
-                            palette::ONLINE,
+                            palette::active().online,
                         );
                     }
                 }
                 UpdateCheckStatus::NotPublishedYet(msg) => {
                     self.launcher_update_status = tf("update_status_no_release", &[&(res.repo)]);
                     if res.manual {
-                        self.push_toast(msg, palette::ACCENT3);
+                        self.push_toast(msg, palette::active().accent3);
                     }
                 }
                 UpdateCheckStatus::Error(err) => {
                     self.launcher_check_failed = true;
                     self.launcher_update_status = tf("update_status_check", &[&(err)]);
                     if res.manual {
-                        self.push_toast(tf("update_status_check_failed", &[&(err)]), palette::DESTRUCTIVE);
+                        self.push_toast(tf("update_status_check_failed", &[&(err)]), palette::active().destructive);
                     }
                 }
             }
@@ -2191,19 +2192,19 @@ impl LauncherApp {
                 if let (Some(kind), Some(path)) = (dl.asset_kind, dl.downloaded_path) {
                     match apply_downloaded_update_and_relaunch(kind, &path) {
                         Ok(msg) => {
-                            self.push_toast(msg, palette::ONLINE);
+                            self.push_toast(msg, palette::active().online);
                             crate::updater::request_restart();
                         }
                         Err(err) => {
                             self.active_update_download = None;
-                            self.push_toast(tf("error_install_failed", &[&(err)]), palette::DESTRUCTIVE);
+                            self.push_toast(tf("error_install_failed", &[&(err)]), palette::active().destructive);
                         }
                     }
                 }
             } else if dl.finished && !dl.succeeded {
                 self.active_update_download = None;
                 if let Some(err) = dl.error {
-                    self.push_toast(tf("error_update_download", &[&(err)]), palette::DESTRUCTIVE);
+                    self.push_toast(tf("error_update_download", &[&(err)]), palette::active().destructive);
                 }
             }
         }
@@ -2301,13 +2302,13 @@ impl LauncherApp {
                         .insert(res.entry_id.clone(), ver.clone());
                     self.push_toast(
                         tf("toast_entry_update_available", &[&(name), &(ver)]),
-                        palette::ACCENT3,
+                        palette::active().accent3,
                     );
                 }
                 if let Some((name, count)) = repair_note {
                     self.push_toast(
                         tf("toast_pack_repair_needed", &[&(name), &(count)]),
-                        palette::ACCENT3,
+                        palette::active().accent3,
                     );
                 }
                 self.save();
@@ -2365,7 +2366,7 @@ impl LauncherApp {
                 } else {
                     tf("toast_dev_unlocked_server", &[&(res.tester), &(res.server_address)])
                 };
-                self.push_toast(wl_msg, palette::ONLINE);
+                self.push_toast(wl_msg, palette::active().online);
             } else if let Some(m) = &mut self.dev_code_modal {
                 m.verifying = false;
                 m.status_message = Some(
@@ -2394,7 +2395,7 @@ impl LauncherApp {
                     Some(n) => tf("toast_feedback_sent", &[&(n)]),
                     None => t("feedback_submitted").to_string(),
                 };
-                self.push_toast(msg, palette::ONLINE);
+                self.push_toast(msg, palette::active().online);
             } else if let Some(m) = &mut self.feedback_modal {
                 m.submitting = false;
                 m.status_message = Some(
@@ -2437,7 +2438,7 @@ impl LauncherApp {
                     self.total_updates_completed += 1;
                     self.refresh_readiness_for(&ps.entry_id);
                     self.save();
-                    self.push_toast(ps.phase, palette::ONLINE);
+                    self.push_toast(ps.phase, palette::active().online);
                     // Start the game that was waiting for this sync
                     if self.launch_after_pack_sync.take().as_deref() == Some(ps.entry_id.as_str()) {
                         if let Some(idx) = self.entries.iter().position(|e| e.id == ps.entry_id) {
@@ -2452,7 +2453,7 @@ impl LauncherApp {
                         entry.update_phase.clear();
                     }
                     let err = ps.error.unwrap_or_else(|| t("error_pack_sync").to_string());
-                    self.push_toast(tf("error_pack_update", &[&(err)]), palette::DESTRUCTIVE);
+                    self.push_toast(tf("error_pack_update", &[&(err)]), palette::active().destructive);
                 }
             }
         }
@@ -2523,10 +2524,10 @@ impl LauncherApp {
                         self.total_updates_completed += 1;
                     }
                     self.save();
-                    self.push_toast(job.phase, palette::ONLINE);
+                    self.push_toast(job.phase, palette::active().online);
                 } else {
                     let err = job.error.unwrap_or_else(|| t("error_tonebox_installer").to_string());
-                    self.push_toast(tf("error_tonebox_setup", &[&(err)]), palette::DESTRUCTIVE);
+                    self.push_toast(tf("error_tonebox_setup", &[&(err)]), palette::active().destructive);
                 }
             }
         }
@@ -2592,7 +2593,7 @@ impl LauncherApp {
         if !completed_names.is_empty() {
             self.total_updates_completed += completed_names.len() as u32;
             let (name, ver) = completed_names.pop().unwrap();
-            self.push_toast(tf("toast_updated", &[&(name), &(ver)]), palette::ONLINE);
+            self.push_toast(tf("toast_updated", &[&(name), &(ver)]), palette::active().online);
             self.save();
         }
 
@@ -3122,7 +3123,7 @@ impl LauncherApp {
         };
         let name = m.name.trim().to_string();
         if name.is_empty() {
-            self.push_toast(t("error_title_required"), palette::DESTRUCTIVE);
+            self.push_toast(t("error_title_required"), palette::active().destructive);
             self.modal = Some(m);
             return;
         }
@@ -3171,7 +3172,7 @@ impl LauncherApp {
                     e.launch_target = target;
                 }
             }
-            self.push_toast(tf("toast_saved_changes", &[&(name)]), palette::ONLINE);
+            self.push_toast(tf("toast_saved_changes", &[&(name)]), palette::active().online);
         } else {
             let id = format!(
                 "custom-{}",
@@ -3230,7 +3231,7 @@ impl LauncherApp {
             };
             self.entries.push(new_entry);
             self.selected_id = id;
-            self.push_toast(tf("toast_added_library", &[&(name)]), palette::ONLINE);
+            self.push_toast(tf("toast_added_library", &[&(name)]), palette::active().online);
         }
         self.save();
     }
@@ -3344,11 +3345,11 @@ impl LauncherApp {
         my: f32,
         clicked: bool,
     ) {
-        draw_rectangle(x, y, w, h, palette::BG2);
-        draw_line(x + w, y, x + w, y + h, 1.0, palette::LINE);
+        draw_rectangle(x, y, w, h, palette::active().bg2);
+        draw_line(x + w, y, x + w, y + h, 1.0, palette::active().line);
 
         // The name and mark are in the title bar; the list fills the top instead.
-        fonts.draw(t("nav_section"), x + 20.0, y + NAV_LIST_TOP - 12.0, 10.5, palette::FAINT, true);
+        fonts.draw(t("nav_section"), x + 20.0, y + NAV_LIST_TOP - 12.0, 10.5, palette::active().faint, true);
 
         let pending_updates = self.pending_update_count();
         let mut ny = y + NAV_LIST_TOP;
@@ -3360,24 +3361,24 @@ impl LauncherApp {
             let hovered = point_in(mx, my, bx, ny, bw, bh);
 
             if active {
-                draw_rounded_rect(bx, ny, bw, bh, 10.0, palette::SURFACE2);
-                draw_rounded_rect_lines(bx, ny, bw, bh, 10.0, 1.0, palette::LINE2);
-                draw_rounded_rect(bx + 2.0, ny + 8.0, 3.5, bh - 16.0, 2.0, palette::ACCENT);
+                draw_rounded_rect(bx, ny, bw, bh, 10.0, palette::active().surface2);
+                draw_rounded_rect_lines(bx, ny, bw, bh, 10.0, 1.0, palette::active().line2);
+                draw_rounded_rect(bx + 2.0, ny + 8.0, 3.5, bh - 16.0, 2.0, palette::active().accent);
             } else if hovered {
-                draw_rounded_rect(bx, ny, bw, bh, 10.0, with_alpha(palette::SURFACE, 0.85));
+                draw_rounded_rect(bx, ny, bw, bh, 10.0, with_alpha(palette::active().surface, 0.85));
             }
 
             draw_nav_icon(
                 tab,
                 bx + 18.0,
                 ny + bh * 0.5,
-                if active { palette::ACCENT3 } else { palette::MUTED },
+                if active { palette::active().accent3 } else { palette::active().muted },
             );
 
             let text_col = if active || hovered {
-                palette::TXT
+                palette::active().txt
             } else {
-                palette::MUTED
+                palette::active().muted
             };
             fonts.draw(tab.label(), bx + 36.0, ny + 24.0, 13.5, text_col, active);
 
@@ -3385,7 +3386,7 @@ impl LauncherApp {
                 NavTab::Library => {
                     let cnt = format!("{}", self.entries.len());
                     let tw = fonts.measure_mono(&cnt, 11.0).width;
-                    fonts.draw_mono(&cnt, bx + bw - tw - 12.0, ny + 23.0, 11.0, palette::FAINT);
+                    fonts.draw_mono(&cnt, bx + bw - tw - 12.0, ny + 23.0, 11.0, palette::active().faint);
                 }
                 NavTab::Servers => {
                     let pulse = 0.65 + 0.35 * (self.time * 2.8).sin();
@@ -3393,7 +3394,7 @@ impl LauncherApp {
                         bx + bw - 16.0,
                         ny + bh * 0.5,
                         3.8,
-                        with_alpha(palette::ONLINE, pulse),
+                        with_alpha(palette::active().online, pulse),
                     );
                 }
                 NavTab::Updates if pending_updates > 0 => {
@@ -3405,9 +3406,9 @@ impl LauncherApp {
                         bw_pill,
                         18.0,
                         9.0,
-                        palette::ACCENT3,
-                        palette::ACCENT,
-                        palette::ACCENT2,
+                        palette::active().accent3,
+                        palette::active().accent,
+                        palette::active().accent2,
                     );
                     let tw = fonts.measure(&badge, 11.0, true).width;
                     fonts.draw(
@@ -3415,7 +3416,7 @@ impl LauncherApp {
                         bx + bw - bw_pill - 8.0 + (bw_pill - tw) * 0.5,
                         ny + 22.5,
                         11.0,
-                        palette::BTN_INK,
+                        palette::active().btn_ink,
                         true,
                     );
                 }
@@ -3453,7 +3454,7 @@ impl LauncherApp {
             card_w,
             acc_h,
             12.0,
-            if acc_hov { palette::SURFACE2 } else { palette::SURFACE },
+            if acc_hov { palette::active().surface2 } else { palette::active().surface },
         );
         draw_rounded_rect_lines(
             card_x,
@@ -3462,23 +3463,23 @@ impl LauncherApp {
             acc_h,
             12.0,
             1.0,
-            if acc_hov { palette::ACCENT } else { palette::LINE2 },
+            if acc_hov { palette::active().accent } else { palette::active().line2 },
         );
         let dot_col = match self.account.mode {
-            AuthMode::Microsoft if self.account.is_token_fresh() => palette::ONLINE,
-            AuthMode::Microsoft => palette::ACCENT3,
-            AuthMode::Offline => palette::ACCENT,
+            AuthMode::Microsoft if self.account.is_token_fresh() => palette::active().online,
+            AuthMode::Microsoft => palette::active().accent3,
+            AuthMode::Offline => palette::active().accent,
         };
         draw_circle(card_x + 15.0, acc_y + 22.0, 4.0, dot_col);
         let uname = truncate_text(fonts, &self.account.username, 13.0, true, card_w - 72.0);
-        fonts.draw(&uname, card_x + 26.0, acc_y + 26.0, 13.0, palette::TXT, true);
+        fonts.draw(&uname, card_x + 26.0, acc_y + 26.0, 13.0, palette::active().txt, true);
         let status_lbl = if self.persist_changes {
             self.account.status_badge()
         } else {
             "Direct MC 26.3".to_string()
         };
         let status_short = truncate_text(fonts, &status_lbl, 10.5, false, card_w - 28.0);
-        fonts.draw(&status_short, card_x + 14.0, acc_y + 46.0, 10.5, palette::MUTED, false);
+        fonts.draw(&status_short, card_x + 14.0, acc_y + 46.0, 10.5, palette::active().muted, false);
         // Right subtle "Auth" pill. Its width follows the label, so the text is
         // centred in it and keeps the same 14 pixel inset as the card lines; the
         // old 32 pixel pill let the label run 9 pixels past its right edge.
@@ -3486,13 +3487,13 @@ impl LauncherApp {
         let auth_tw = fonts.measure(auth_lbl, 9.5, true).width;
         let auth_w = (auth_tw + 12.0).round();
         let auth_x = card_x + card_w - 14.0 - auth_w;
-        draw_rounded_rect(auth_x, acc_y + 11.0, auth_w, 19.0, 6.0, palette::BG2);
+        draw_rounded_rect(auth_x, acc_y + 11.0, auth_w, 19.0, 6.0, palette::active().bg2);
         fonts.draw(
             auth_lbl,
             auth_x + (auth_w - auth_tw) * 0.5,
             acc_y + 24.0,
             9.5,
-            palette::ACCENT3,
+            palette::active().accent3,
             true,
         );
         if clicked && acc_hov {
@@ -3500,8 +3501,8 @@ impl LauncherApp {
         }
 
         // Bottom TovieIT Status Card
-        draw_rounded_rect(card_x, card_y, card_w, card_h, 14.0, palette::SURFACE);
-        draw_rounded_rect_lines(card_x, card_y, card_w, card_h, 14.0, 1.0, palette::LINE2);
+        draw_rounded_rect(card_x, card_y, card_w, card_h, 14.0, palette::active().surface);
+        draw_rounded_rect_lines(card_x, card_y, card_w, card_h, 14.0, 1.0, palette::active().line2);
 
         let sess = self.runner.snapshot();
         let is_game_running = sess.as_ref().map(|s| s.running).unwrap_or(false);
@@ -3510,14 +3511,14 @@ impl LauncherApp {
             card_x + 16.0,
             card_y + 20.0,
             4.0,
-            with_alpha(palette::ONLINE, pulse),
+            with_alpha(palette::active().online, pulse),
         );
         fonts.draw(
             if is_game_running { t("sidebar_game_active") } else { "TovieIT Hub" },
             card_x + 28.0,
             card_y + 24.0,
             13.0,
-            palette::TXT,
+            palette::active().txt,
             true,
         );
 
@@ -3542,9 +3543,9 @@ impl LauncherApp {
             card_y + 44.0,
             11.5,
             if has_launcher_update && !is_game_running {
-                palette::ACCENT3
+                palette::active().accent3
             } else {
-                palette::MUTED
+                palette::active().muted
             },
             false,
         );
@@ -3561,9 +3562,9 @@ impl LauncherApp {
                 btn_w,
                 btn_h,
                 8.0,
-                palette::ACCENT3,
-                palette::ACCENT,
-                palette::ACCENT2,
+                palette::active().accent3,
+                palette::active().accent,
+                palette::active().accent2,
             );
         } else {
             draw_rounded_rect(
@@ -3572,7 +3573,7 @@ impl LauncherApp {
                 btn_w,
                 btn_h,
                 8.0,
-                if btn_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
+                if btn_hov { palette::active().surface_elevated } else { palette::active().surface2 },
             );
             draw_rounded_rect_lines(
                 btn_x,
@@ -3581,7 +3582,7 @@ impl LauncherApp {
                 btn_h,
                 8.0,
                 1.0,
-                if btn_hov { palette::ACCENT } else { palette::LINE2 },
+                if btn_hov { palette::active().accent } else { palette::active().line2 },
             );
         }
         let check_lbl = if is_game_running {
@@ -3600,9 +3601,9 @@ impl LauncherApp {
             btn_y + 19.5,
             12.0,
             if has_launcher_update && !is_game_running {
-                palette::BTN_INK
+                palette::active().btn_ink
             } else {
-                palette::ACCENT3
+                palette::active().accent3
             },
             true,
         );
@@ -3622,7 +3623,7 @@ impl LauncherApp {
             card_x + 14.0,
             card_y + 102.0,
             10.5,
-            palette::FAINT,
+            palette::active().faint,
         );
     }
 
@@ -3637,11 +3638,11 @@ impl LauncherApp {
         my: f32,
         clicked: bool,
     ) {
-        draw_rectangle(x, y, w, h, with_alpha(palette::BG, 0.94));
-        draw_line(x, y + h, x + w, y + h, 1.0, palette::LINE);
+        draw_rectangle(x, y, w, h, with_alpha(palette::active().bg, 0.94));
+        draw_line(x, y + h, x + w, y + h, 1.0, palette::active().line);
 
         let title = self.active_tab.label();
-        fonts.draw(title, x + 26.0, y + 39.0, 21.0, palette::TXT, true);
+        fonts.draw(title, x + 26.0, y + 39.0, 21.0, palette::active().txt, true);
 
         let title_w = fonts.measure(title, 21.0, true).width;
         let badge = match self.active_tab {
@@ -3662,9 +3663,9 @@ impl LauncherApp {
             fonts.measure(&badge, 11.5, false).width + 18.0
         };
         if !badge.is_empty() {
-            draw_rounded_rect(x + 38.0 + title_w, y + 21.0, badge_w, 24.0, 12.0, palette::SURFACE);
-            draw_rounded_rect_lines(x + 38.0 + title_w, y + 21.0, badge_w, 24.0, 12.0, 1.0, palette::LINE);
-            fonts.draw(&badge, x + 47.0 + title_w, y + 37.0, 11.5, palette::MUTED, false);
+            draw_rounded_rect(x + 38.0 + title_w, y + 21.0, badge_w, 24.0, 12.0, palette::active().surface);
+            draw_rounded_rect_lines(x + 38.0 + title_w, y + 21.0, badge_w, 24.0, 12.0, 1.0, palette::active().line);
+            fonts.draw(&badge, x + 47.0 + title_w, y + 37.0, 11.5, palette::active().muted, false);
         }
 
         // Nothing may start left of the title: at a narrow width the button that
@@ -3684,7 +3685,7 @@ impl LauncherApp {
                 add_w,
                 add_h,
                 10.0,
-                if add_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
+                if add_hov { palette::active().surface_elevated } else { palette::active().surface2 },
             );
             draw_rounded_rect_lines(
                 add_x,
@@ -3693,7 +3694,7 @@ impl LauncherApp {
                 add_h,
                 10.0,
                 1.0,
-                if add_hov { palette::ACCENT } else { palette::LINE2 },
+                if add_hov { palette::active().accent } else { palette::active().line2 },
             );
             let add_lbl = t("topbar_add_app");
             let add_tw = fonts.measure(add_lbl, 13.0, true).width;
@@ -3702,7 +3703,7 @@ impl LauncherApp {
                 add_x + (add_w - add_tw) * 0.5,
                 add_y + 22.5,
                 13.0,
-                palette::TXT,
+                palette::active().txt,
                 true,
             );
             if clicked && add_hov {
@@ -3723,7 +3724,7 @@ impl LauncherApp {
         let search_hov =
             search_visible && point_in(mx, my, search_x, search_y, search_w, search_h);
         if search_visible {
-            draw_rounded_rect(search_x, search_y, search_w, search_h, 10.0, palette::SURFACE);
+            draw_rounded_rect(search_x, search_y, search_w, search_h, 10.0, palette::active().surface);
             draw_rounded_rect_lines(
                 search_x,
                 search_y,
@@ -3732,11 +3733,11 @@ impl LauncherApp {
                 10.0,
                 if self.search_focused { 1.5 } else { 1.0 },
                 if self.search_focused {
-                    palette::ACCENT
+                    palette::active().accent
                 } else if search_hov {
-                    palette::LINE_STRONG
+                    palette::active().line_strong
                 } else {
-                    palette::LINE2
+                    palette::active().line2
                 },
             );
             if self.search_query.is_empty() {
@@ -3744,11 +3745,11 @@ impl LauncherApp {
                     search_x + 14.0,
                     search_y + 22.5,
                     12.5,
-                    palette::FAINT,
+                    palette::active().faint,
                     false,
                 );
-                draw_rounded_rect(search_x + search_w - 28.0, search_y + 9.0, 18.0, 18.0, 4.0, palette::SURFACE2);
-                fonts.draw_mono(t("hint_slash"), search_x + search_w - 22.0, search_y + 22.0, 11.0, palette::MUTED);
+                draw_rounded_rect(search_x + search_w - 28.0, search_y + 9.0, 18.0, 18.0, 4.0, palette::active().surface2);
+                fonts.draw_mono(t("hint_slash"), search_x + search_w - 22.0, search_y + 22.0, 11.0, palette::active().muted);
             } else {
                 let caret = if self.search_focused && ((self.time * 2.0) as i32 % 2 == 0) {
                     "|"
@@ -3762,7 +3763,7 @@ impl LauncherApp {
                     false,
                     search_w - 28.0,
                 );
-                fonts.draw(&display, search_x + 14.0, search_y + 22.5, 12.5, palette::TXT, false);
+                fonts.draw(&display, search_x + 14.0, search_y + 22.5, 12.5, palette::active().txt, false);
             }
         }
         if clicked {
@@ -3827,7 +3828,7 @@ impl LauncherApp {
                 title_w,
                 text_w,
                 link: banner.link.clone(),
-                accent: banner.accent_color().unwrap_or(palette::ACCENT),
+                accent: banner.accent_color().unwrap_or(palette::active().accent),
                 icon,
                 label_w,
             });
@@ -3837,7 +3838,7 @@ impl LauncherApp {
             return;
         }
 
-        draw_rounded_rect(x, y, w, h, 13.0, with_alpha(palette::SURFACE, 0.92));
+        draw_rounded_rect(x, y, w, h, 13.0, with_alpha(palette::active().surface, 0.92));
         draw_rounded_rect_lines(
             x,
             y,
@@ -3845,7 +3846,7 @@ impl LauncherApp {
             h,
             13.0,
             1.0,
-            if hovered { palette::LINE2 } else { palette::LINE },
+            if hovered { palette::active().line2 } else { palette::active().line },
         );
 
         if !hovered {
@@ -3882,7 +3883,7 @@ impl LauncherApp {
                             icon_s,
                             icon_s,
                             8.0,
-                            palette::BG2,
+                            palette::active().bg2,
                         );
                         draw_texture_ex(
                             tex,
@@ -3898,9 +3899,9 @@ impl LauncherApp {
                     }
                     draw_rounded_rect(cx, mid_y - 3.0, 6.0, 6.0, 3.0, block.accent);
                     cx += 12.0;
-                    fonts.draw(&block.title, cx, text_y, title_size, palette::TXT, true);
+                    fonts.draw(&block.title, cx, text_y, title_size, palette::active().txt, true);
                     cx += block.title_w + 10.0;
-                    fonts.draw(&block.text, cx, text_y, text_size, palette::MUTED, false);
+                    fonts.draw(&block.text, cx, text_y, text_size, palette::active().muted, false);
                     cx += block.text_w + 12.0;
 
                     let chip_w = block.label_w + 22.0;
@@ -3929,7 +3930,7 @@ impl LauncherApp {
                         cx + 11.0,
                         text_y,
                         11.5,
-                        palette::TXT,
+                        palette::active().txt,
                         true,
                     );
                     if chip_hov {
@@ -4008,7 +4009,7 @@ impl LauncherApp {
             NavTab::Servers => "Community Servers",
             _ => "Library",
         };
-        fonts.draw(section_title, inner_x, cursor_y + 18.0, 16.0, palette::TXT, true);
+        fonts.draw(section_title, inner_x, cursor_y + 18.0, 16.0, palette::active().txt, true);
 
         let filters = [
             (QuickFilter::All, t("filter_all")),
@@ -4029,11 +4030,11 @@ impl LauncherApp {
                 ph,
                 12.0,
                 if active {
-                    with_alpha(palette::ACCENT, 0.22)
+                    with_alpha(palette::active().accent, 0.22)
                 } else if hov {
-                    palette::SURFACE2
+                    palette::active().surface2
                 } else {
-                    palette::SURFACE
+                    palette::active().surface
                 },
             );
             draw_rounded_rect_lines(
@@ -4043,14 +4044,14 @@ impl LauncherApp {
                 ph,
                 12.0,
                 1.0,
-                if active { palette::ACCENT } else { palette::LINE },
+                if active { palette::active().accent } else { palette::active().line },
             );
             fonts.draw(
                 lbl,
                 fx + 10.0,
                 py + 16.0,
                 11.5,
-                if active { palette::ACCENT3 } else { palette::MUTED },
+                if active { palette::active().accent3 } else { palette::active().muted },
                 active,
             );
             if clicked && hov {
@@ -4067,7 +4068,7 @@ impl LauncherApp {
                 inner_x + inner_w - hint_w,
                 cursor_y + 16.0,
                 11.5,
-                palette::FAINT,
+                palette::active().faint,
                 false,
             );
         }
@@ -4115,7 +4116,7 @@ impl LauncherApp {
                 self.focus_h + 3.0,
                 15.0,
                 2.0,
-                palette::ACCENT,
+                palette::active().accent,
             );
             self.hud.focus_rect = (self.focus_x, self.focus_y, self.focus_w, self.focus_h);
         }
@@ -4133,9 +4134,9 @@ impl LauncherApp {
             card_h,
             14.0,
             if add_hov {
-                with_alpha(palette::SURFACE2, 0.75)
+                with_alpha(palette::active().surface2, 0.75)
             } else {
-                with_alpha(palette::SURFACE, 0.45)
+                with_alpha(palette::active().surface, 0.45)
             },
         );
         draw_rounded_rect_lines(
@@ -4145,20 +4146,20 @@ impl LauncherApp {
             card_h,
             14.0,
             1.2,
-            if add_hov { palette::ACCENT } else { palette::LINE2 },
+            if add_hov { palette::active().accent } else { palette::active().line2 },
         );
         let plus_cx = ax + card_w * 0.5;
         let plus_cy = ay + card_h * 0.42;
-        draw_circle(plus_cx, plus_cy, 20.0, palette::SURFACE2);
-        draw_circle_lines(plus_cx, plus_cy, 20.0, 1.2, palette::LINE2);
-        draw_line(plus_cx - 7.0, plus_cy, plus_cx + 7.0, plus_cy, 2.0, palette::ACCENT3);
-        draw_line(plus_cx, plus_cy - 7.0, plus_cx, plus_cy + 7.0, 2.0, palette::ACCENT3);
+        draw_circle(plus_cx, plus_cy, 20.0, palette::active().surface2);
+        draw_circle_lines(plus_cx, plus_cy, 20.0, 1.2, palette::active().line2);
+        draw_line(plus_cx - 7.0, plus_cy, plus_cx + 7.0, plus_cy, 2.0, palette::active().accent3);
+        draw_line(plus_cx, plus_cy - 7.0, plus_cx, plus_cy + 7.0, 2.0, palette::active().accent3);
         let lbl = t("action_add_entry");
         let tw = fonts.measure(lbl, 13.5, true).width;
-        fonts.draw(lbl, ax + (card_w - tw) * 0.5, ay + card_h * 0.68, 13.5, palette::TXT, true);
+        fonts.draw(lbl, ax + (card_w - tw) * 0.5, ay + card_h * 0.68, 13.5, palette::active().txt, true);
         let sub = t("action_add_entry_sub");
         let sw_txt = fonts.measure(sub, 11.5, false).width;
-        fonts.draw(sub, ax + (card_w - sw_txt) * 0.5, ay + card_h * 0.79, 11.5, palette::MUTED, false);
+        fonts.draw(sub, ax + (card_w - sw_txt) * 0.5, ay + card_h * 0.79, 11.5, palette::active().muted, false);
 
         if clicked && add_hov {
             self.modal = Some(EntryModal::new_add());
@@ -4202,19 +4203,19 @@ impl LauncherApp {
         if entry.artwork != ArtworkTheme::StillBell {
             let solid_w = w * 0.46;
             let fade_w = w * 0.30;
-            draw_rectangle(x, y, solid_w, h, with_alpha(palette::SURFACE, 0.94));
+            draw_rectangle(x, y, solid_w, h, with_alpha(palette::active().surface, 0.94));
             draw_horizontal_gradient(
                 x + solid_w,
                 y,
                 fade_w,
                 h,
-                with_alpha(palette::SURFACE, 0.94),
-                with_alpha(palette::SURFACE, 0.0),
+                with_alpha(palette::active().surface, 0.94),
+                with_alpha(palette::active().surface, 0.0),
             );
         }
 
-        mask_rounded_corners(x, y, w, h, 18.0, palette::BG, true);
-        draw_rounded_rect_lines(x, y, w, h, 18.0, 1.2, palette::LINE2);
+        mask_rounded_corners(x, y, w, h, 18.0, palette::active().bg, true);
+        draw_rounded_rect_lines(x, y, w, h, 18.0, 1.2, palette::active().line2);
 
         let left_x = x + 24.0;
         let top_y = y + 18.0;
@@ -4227,8 +4228,8 @@ impl LauncherApp {
             let pill_h = 22.0;
             let pill_x = x + w - pill_w - 16.0;
             let pill_y = y + 13.0;
-            draw_rounded_rect(pill_x, pill_y, pill_w, pill_h, 11.0, with_alpha(palette::BG, 0.72));
-            draw_rounded_rect_lines(pill_x, pill_y, pill_w, pill_h, 11.0, 1.0, palette::LINE2);
+            draw_rounded_rect(pill_x, pill_y, pill_w, pill_h, 11.0, palette::active().surface2);
+            draw_rounded_rect_lines(pill_x, pill_y, pill_w, pill_h, 11.0, 1.0, palette::active().line2);
             let seg_w = (pill_w - 6.0) / 3.0;
             for (si, slbl) in labels.iter().enumerate() {
                 let sx_p = pill_x + 3.0 + si as f32 * seg_w;
@@ -4241,7 +4242,7 @@ impl LauncherApp {
                         seg_w,
                         pill_h - 4.0,
                         9.0,
-                        with_alpha(palette::ACCENT, 0.28),
+                        with_alpha(palette::active().accent, 0.28),
                     );
                 }
                 let tw = fonts.measure(slbl, 9.5, active).width;
@@ -4251,11 +4252,11 @@ impl LauncherApp {
                     pill_y + 14.5,
                     9.5,
                     if active {
-                        palette::ACCENT3
+                        palette::active().accent3
                     } else if hov {
-                        palette::TXT
+                        palette::active().txt
                     } else {
-                        palette::MUTED
+                        palette::active().muted
                     },
                     active,
                 );
@@ -4274,43 +4275,43 @@ impl LauncherApp {
             kw,
             22.0,
             11.0,
-            with_alpha(palette::ACCENT3, alpha),
-            with_alpha(palette::ACCENT, alpha),
-            with_alpha(palette::ACCENT2, alpha),
+            with_alpha(palette::active().accent3, alpha),
+            with_alpha(palette::active().accent, alpha),
+            with_alpha(palette::active().accent2, alpha),
         );
-        fonts.draw(kind_lbl, left_x + 10.0, top_y + 15.0, 10.5, palette::BTN_INK, true);
+        fonts.draw(kind_lbl, left_x + 10.0, top_y + 15.0, 10.5, palette::active().btn_ink, true);
 
         let mut sx = left_x + kw + 10.0;
         if let Some(mc) = &entry.minecraft {
             let loader_txt = mc.loader.short_badge();
             let lw = fonts.measure(&loader_txt, 10.5, true).width + 20.0;
-            draw_rounded_rect(sx, top_y, lw, 22.0, 11.0, with_alpha(palette::SURFACE2, 0.92));
-            draw_rounded_rect_lines(sx, top_y, lw, 22.0, 11.0, 1.0, palette::LINE2);
-            fonts.draw(&loader_txt, sx + 10.0, top_y + 15.0, 10.5, palette::TXT, true);
+            draw_rounded_rect(sx, top_y, lw, 22.0, 11.0, palette::active().surface2);
+            draw_rounded_rect_lines(sx, top_y, lw, 22.0, 11.0, 1.0, palette::active().line2);
+            fonts.draw(&loader_txt, sx + 10.0, top_y + 15.0, 10.5, palette::active().txt, true);
             sx += lw + 8.0;
 
             let (pill_txt, pill_col, pill_bg) = if is_running {
-                (t("hero_running_live").to_string(), palette::ONLINE, palette::ONLINE_BG)
+                (t("hero_running_live").to_string(), palette::active().online, palette::active().online_bg)
             } else if entry.has_update() {
                 (
                     tf("hero_update_ready", &[&(entry.latest_version)]),
-                    palette::ACCENT3,
-                    palette::UPDATE_BG,
+                    palette::active().accent3,
+                    palette::active().update_bg,
                 )
             } else if entry.is_stillbell() {
                 if self.stillbell_has_dev_code() {
-                    (t("hero_dev_unlocked").to_string(), palette::ONLINE, palette::ONLINE_BG)
+                    (t("hero_dev_unlocked").to_string(), palette::active().online, palette::active().online_bg)
                 } else {
-                    (t("hero_dev_required").to_string(), palette::ACCENT3, palette::UPDATE_BG)
+                    (t("hero_dev_required").to_string(), palette::active().accent3, palette::active().update_bg)
                 }
             } else if mc.standalone_migrated && mc.auto_sync_prism {
-                (t("hero_standalone_sync").to_string(), palette::ONLINE, palette::ONLINE_BG)
+                (t("hero_standalone_sync").to_string(), palette::active().online, palette::active().online_bg)
             } else if mc.standalone_migrated {
-                (t("hero_standalone_noprism").to_string(), palette::ONLINE, palette::ONLINE_BG)
+                (t("hero_standalone_noprism").to_string(), palette::active().online, palette::active().online_bg)
             } else if mc.auto_sync_prism {
-                (t("hero_direct_autosync").to_string(), palette::ACCENT3, palette::UPDATE_BG)
+                (t("hero_direct_autosync").to_string(), palette::active().accent3, palette::active().update_bg)
             } else {
-                (t("hero_direct_java").to_string(), palette::ACCENT3, palette::UPDATE_BG)
+                (t("hero_direct_java").to_string(), palette::active().accent3, palette::active().update_bg)
             };
             let pw = fonts.measure(&pill_txt, 10.0, true).width + 26.0;
             draw_rounded_rect(sx, top_y, pw, 22.0, 11.0, pill_bg);
@@ -4323,37 +4324,37 @@ impl LauncherApp {
                 if max_p > 0 && sx + 150.0 < x + w - 170.0 {
                     let s_txt = tf("hero_test_server", &[&(online), &(max_p)]);
                     let sw_p = fonts.measure(&s_txt, 10.0, true).width + 24.0;
-                    draw_rounded_rect(sx, top_y, sw_p, 22.0, 11.0, palette::ONLINE_BG);
-                    draw_rounded_rect_lines(sx, top_y, sw_p, 22.0, 11.0, 1.0, with_alpha(palette::ONLINE, 0.45));
-                    draw_circle(sx + 10.0, top_y + 11.0, 3.2, palette::ONLINE);
-                    fonts.draw(&s_txt, sx + 18.0, top_y + 15.0, 10.0, palette::ONLINE, true);
+                    draw_rounded_rect(sx, top_y, sw_p, 22.0, 11.0, palette::active().online_bg);
+                    draw_rounded_rect_lines(sx, top_y, sw_p, 22.0, 11.0, 1.0, with_alpha(palette::active().online, 0.45));
+                    draw_circle(sx + 10.0, top_y + 11.0, 3.2, palette::active().online);
+                    fonts.draw(&s_txt, sx + 18.0, top_y + 15.0, 10.0, palette::active().online, true);
                 }
             }
         } else if let (Some(online), Some(max_p)) = (entry.players_online, entry.max_players) {
             let s_txt = tf("hero_online", &[&(online), &(max_p)]);
             let sw_p = fonts.measure(&s_txt, 10.5, true).width + 28.0;
-            draw_rounded_rect(sx, top_y, sw_p, 22.0, 11.0, palette::ONLINE_BG);
-            draw_rounded_rect_lines(sx, top_y, sw_p, 22.0, 11.0, 1.0, with_alpha(palette::ONLINE, 0.45));
-            draw_circle(sx + 11.0, top_y + 11.0, 3.5, palette::ONLINE);
-            fonts.draw(&s_txt, sx + 20.0, top_y + 15.0, 10.5, palette::ONLINE, true);
+            draw_rounded_rect(sx, top_y, sw_p, 22.0, 11.0, palette::active().online_bg);
+            draw_rounded_rect_lines(sx, top_y, sw_p, 22.0, 11.0, 1.0, with_alpha(palette::active().online, 0.45));
+            draw_circle(sx + 11.0, top_y + 11.0, 3.5, palette::active().online);
+            fonts.draw(&s_txt, sx + 20.0, top_y + 15.0, 10.5, palette::active().online, true);
         } else if entry.has_update() {
             let s_txt = tf("hero_update_available", &[&(entry.latest_version)]);
             let sw_p = fonts.measure(&s_txt, 10.5, true).width + 20.0;
-            draw_rounded_rect(sx, top_y, sw_p, 22.0, 11.0, palette::UPDATE_BG);
-            draw_rounded_rect_lines(sx, top_y, sw_p, 22.0, 11.0, 1.0, with_alpha(palette::ACCENT3, 0.5));
-            fonts.draw(&s_txt, sx + 10.0, top_y + 15.0, 10.5, palette::ACCENT3, true);
+            draw_rounded_rect(sx, top_y, sw_p, 22.0, 11.0, palette::active().update_bg);
+            draw_rounded_rect_lines(sx, top_y, sw_p, 22.0, 11.0, 1.0, with_alpha(palette::active().accent3, 0.5));
+            fonts.draw(&s_txt, sx + 10.0, top_y + 15.0, 10.5, palette::active().accent3, true);
         } else if entry.check_failed {
             let s_txt = tf("hero_check_failed", &[&(entry.version)]);
             let sw_p = fonts.measure(&s_txt, 10.5, true).width + 20.0;
-            draw_rounded_rect(sx, top_y, sw_p, 22.0, 11.0, with_alpha(palette::SURFACE2, 0.9));
-            draw_rounded_rect_lines(sx, top_y, sw_p, 22.0, 11.0, 1.0, with_alpha(palette::ACCENT3, 0.45));
-            fonts.draw(&s_txt, sx + 10.0, top_y + 15.0, 10.5, palette::ACCENT3, true);
+            draw_rounded_rect(sx, top_y, sw_p, 22.0, 11.0, palette::active().surface2);
+            draw_rounded_rect_lines(sx, top_y, sw_p, 22.0, 11.0, 1.0, with_alpha(palette::active().accent3, 0.45));
+            fonts.draw(&s_txt, sx + 10.0, top_y + 15.0, 10.5, palette::active().accent3, true);
         } else {
             let s_txt = tf("hero_up_to_date", &[&(entry.version)]);
             let sw_p = fonts.measure(&s_txt, 10.5, true).width + 20.0;
-            draw_rounded_rect(sx, top_y, sw_p, 22.0, 11.0, with_alpha(palette::SURFACE2, 0.9));
-            draw_rounded_rect_lines(sx, top_y, sw_p, 22.0, 11.0, 1.0, palette::LINE2);
-            fonts.draw(&s_txt, sx + 10.0, top_y + 15.0, 10.5, palette::MUTED, true);
+            draw_rounded_rect(sx, top_y, sw_p, 22.0, 11.0, palette::active().surface2);
+            draw_rounded_rect_lines(sx, top_y, sw_p, 22.0, 11.0, 1.0, palette::active().line2);
+            fonts.draw(&s_txt, sx + 10.0, top_y + 15.0, 10.5, palette::active().muted, true);
         }
 
         // Title & Subtitle (with painted StillBell emblem medallion for StillBell)
@@ -4368,7 +4369,7 @@ impl LauncherApp {
             title_x,
             top_y + 54.0,
             27.0,
-            with_alpha(palette::TXT, alpha),
+            with_alpha(palette::active().txt, alpha),
             true,
         );
         fonts.draw(
@@ -4376,7 +4377,7 @@ impl LauncherApp {
             title_x,
             top_y + 74.0,
             13.0,
-            with_alpha(palette::ACCENT, alpha),
+            with_alpha(palette::active().accent, alpha),
             false,
         );
 
@@ -4395,7 +4396,7 @@ impl LauncherApp {
                 left_x,
                 top_y + 96.0 + i as f32 * 18.0,
                 12.5,
-                with_alpha(palette::MUTED, alpha),
+                with_alpha(palette::active().muted, alpha),
                 false,
             );
         }
@@ -4411,7 +4412,7 @@ impl LauncherApp {
         let primary_hov = point_in(mx, my, left_x, btn_y, primary_w, btn_h);
 
         if let Some(m) = mig {
-            draw_rounded_rect(left_x, btn_y, primary_w, btn_h, 10.0, palette::SURFACE2);
+            draw_rounded_rect(left_x, btn_y, primary_w, btn_h, 10.0, palette::active().surface2);
             let fill_w = (primary_w * m.ratio()).max(12.0);
             draw_rounded_rect_gradient(
                 left_x,
@@ -4419,16 +4420,24 @@ impl LauncherApp {
                 fill_w,
                 btn_h,
                 10.0,
-                palette::ACCENT3,
-                palette::ACCENT,
-                palette::ACCENT2,
+                palette::active().accent3,
+                palette::active().accent,
+                palette::active().accent2,
             );
-            draw_rounded_rect_lines(left_x, btn_y, primary_w, btn_h, 10.0, 1.0, palette::ACCENT);
+            draw_rounded_rect_lines(left_x, btn_y, primary_w, btn_h, 10.0, 1.0, palette::active().accent);
             let pct = tf("progress_migrating", &[&((m.ratio() * 100.0) as u32)]);
             let tw = fonts.measure(&pct, 12.5, true).width;
-            fonts.draw(&pct, left_x + (primary_w - tw) * 0.5, btn_y + 23.5, 12.5, palette::TXT, true);
+            draw_rounded_rect(
+                left_x + (primary_w - tw) * 0.5 - 7.0,
+                btn_y + 5.0,
+                tw + 14.0,
+                btn_h - 10.0,
+                6.0,
+                palette::active().surface2,
+            );
+            fonts.draw(&pct, left_x + (primary_w - tw) * 0.5, btn_y + 23.5, 12.5, palette::active().txt, true);
         } else if entry.updating {
-            draw_rounded_rect(left_x, btn_y, primary_w, btn_h, 10.0, palette::SURFACE2);
+            draw_rounded_rect(left_x, btn_y, primary_w, btn_h, 10.0, palette::active().surface2);
             let fill_w = (primary_w * entry.update_progress).max(12.0);
             draw_rounded_rect_gradient(
                 left_x,
@@ -4436,14 +4445,22 @@ impl LauncherApp {
                 fill_w,
                 btn_h,
                 10.0,
-                palette::ACCENT3,
-                palette::ACCENT,
-                palette::ACCENT2,
+                palette::active().accent3,
+                palette::active().accent,
+                palette::active().accent2,
             );
-            draw_rounded_rect_lines(left_x, btn_y, primary_w, btn_h, 10.0, 1.0, palette::ACCENT);
+            draw_rounded_rect_lines(left_x, btn_y, primary_w, btn_h, 10.0, 1.0, palette::active().accent);
             let pct = tf("progress_updating", &[&((entry.update_progress * 100.0) as u32)]);
             let tw = fonts.measure(&pct, 13.0, true).width;
-            fonts.draw(&pct, left_x + (primary_w - tw) * 0.5, btn_y + 24.0, 13.0, palette::TXT, true);
+            draw_rounded_rect(
+                left_x + (primary_w - tw) * 0.5 - 7.0,
+                btn_y + 5.0,
+                tw + 14.0,
+                btn_h - 10.0,
+                6.0,
+                palette::active().surface2,
+            );
+            fonts.draw(&pct, left_x + (primary_w - tw) * 0.5, btn_y + 24.0, 13.0, palette::active().txt, true);
         } else if is_running {
             draw_rounded_rect(
                 left_x,
@@ -4452,32 +4469,32 @@ impl LauncherApp {
                 btn_h,
                 10.0,
                 if primary_hov {
-                    with_alpha(palette::DESTRUCTIVE, 0.32)
+                    palette::active().destructive_bg_hover
                 } else {
-                    with_alpha(palette::DESTRUCTIVE, 0.22)
+                    palette::active().destructive_bg
                 },
             );
-            draw_rounded_rect_lines(left_x, btn_y, primary_w, btn_h, 10.0, 1.2, palette::DESTRUCTIVE);
+            draw_rounded_rect_lines(left_x, btn_y, primary_w, btn_h, 10.0, 1.2, palette::active().destructive);
             let lbl = t("action_stop_game");
             let tw = fonts.measure(lbl, 14.0, true).width;
-            fonts.draw(lbl, left_x + (primary_w - tw) * 0.5, btn_y + 24.0, 14.0, palette::DESTRUCTIVE, true);
+            fonts.draw(lbl, left_x + (primary_w - tw) * 0.5, btn_y + 24.0, 14.0, palette::active().destructive, true);
             if clicked && primary_hov {
                 self.trigger_primary_action(idx);
             }
         } else {
             let (c1, c2, c3) = if primary_hov {
                 (
-                    lerp_color(palette::ACCENT3, WHITE, 0.14),
-                    lerp_color(palette::ACCENT, WHITE, 0.10),
-                    palette::ACCENT,
+                    lerp_color(palette::active().accent3, WHITE, 0.14),
+                    lerp_color(palette::active().accent, WHITE, 0.10),
+                    palette::active().accent,
                 )
             } else {
-                (palette::ACCENT3, palette::ACCENT, palette::ACCENT2)
+                (palette::active().accent3, palette::active().accent, palette::active().accent2)
             };
             draw_rounded_rect_gradient(left_x, btn_y, primary_w, btn_h, 10.0, c1, c2, c3);
             let lbl = entry.primary_action_label(false);
             let tw = fonts.measure(lbl, 14.0, true).width;
-            fonts.draw(lbl, left_x + (primary_w - tw) * 0.5, btn_y + 24.0, 14.0, palette::BTN_INK, true);
+            fonts.draw(lbl, left_x + (primary_w - tw) * 0.5, btn_y + 24.0, 14.0, palette::active().btn_ink, true);
             if clicked && primary_hov {
                 self.trigger_primary_action(idx);
             }
@@ -4498,11 +4515,11 @@ impl LauncherApp {
                 btn_h,
                 10.0,
                 if has_upd {
-                    if pn_hov { with_alpha(palette::ACCENT, 0.28) } else { palette::UPDATE_BG }
+                    if pn_hov { with_alpha(palette::active().accent, 0.28) } else { palette::active().update_bg }
                 } else if pn_hov {
-                    palette::SURFACE_ELEVATED
+                    palette::active().surface_elevated
                 } else {
-                    palette::SURFACE2
+                    palette::active().surface2
                 },
             );
             draw_rounded_rect_lines(
@@ -4512,7 +4529,7 @@ impl LauncherApp {
                 btn_h,
                 10.0,
                 if has_upd { 1.3 } else { 1.0 },
-                if has_upd || pn_hov { palette::ACCENT3 } else { palette::LINE2 },
+                if has_upd || pn_hov { palette::active().accent3 } else { palette::active().line2 },
             );
             let pnlbl = t("action_patch_notes");
             let tw = fonts.measure(pnlbl, 12.0, true).width;
@@ -4521,7 +4538,7 @@ impl LauncherApp {
                 sx_btn + (pn_w - tw) * 0.5,
                 btn_y + 23.5,
                 12.0,
-                if has_upd { palette::ACCENT3 } else { palette::TXT },
+                if has_upd { palette::active().accent3 } else { palette::active().txt },
                 true,
             );
             if clicked && pn_hov {
@@ -4540,11 +4557,11 @@ impl LauncherApp {
                 btn_h,
                 10.0,
                 if unlocked {
-                    if code_hov { palette::SURFACE_ELEVATED } else { palette::ONLINE_BG }
+                    if code_hov { palette::active().surface_elevated } else { palette::active().online_bg }
                 } else if code_hov {
-                    with_alpha(palette::ACCENT, 0.22)
+                    with_alpha(palette::active().accent, 0.22)
                 } else {
-                    palette::UPDATE_BG
+                    palette::active().update_bg
                 },
             );
             draw_rounded_rect_lines(
@@ -4555,9 +4572,9 @@ impl LauncherApp {
                 10.0,
                 1.2,
                 if unlocked {
-                    palette::ONLINE
+                    palette::active().online
                 } else {
-                    palette::ACCENT3
+                    palette::active().accent3
                 },
             );
             let clbl = if unlocked { t("badge_dev_active") } else { t("badge_dev_code") };
@@ -4567,7 +4584,7 @@ impl LauncherApp {
                 sx_btn + (code_w - tw) * 0.5,
                 btn_y + 23.5,
                 12.0,
-                if unlocked { palette::ONLINE } else { palette::ACCENT3 },
+                if unlocked { palette::active().online } else { palette::active().accent3 },
                 true,
             );
             if clicked && code_hov {
@@ -4585,9 +4602,9 @@ impl LauncherApp {
                 btn_h,
                 10.0,
                 if fb_hov {
-                    with_alpha(palette::ACCENT, 0.24)
+                    with_alpha(palette::active().accent, 0.24)
                 } else {
-                    palette::SURFACE2
+                    palette::active().surface2
                 },
             );
             draw_rounded_rect_lines(
@@ -4597,7 +4614,7 @@ impl LauncherApp {
                 btn_h,
                 10.0,
                 1.2,
-                if fb_hov { palette::ACCENT3 } else { palette::ACCENT },
+                if fb_hov { palette::active().accent3 } else { palette::active().accent },
             );
             let flbl = t("action_feedback");
             let tw = fonts.measure(flbl, 12.0, true).width;
@@ -4606,7 +4623,7 @@ impl LauncherApp {
                 sx_btn + (fb_w - tw) * 0.5,
                 btn_y + 23.5,
                 12.0,
-                palette::ACCENT3,
+                palette::active().accent3,
                 true,
             );
             if clicked && fb_hov {
@@ -4625,7 +4642,7 @@ impl LauncherApp {
                 prof_w,
                 btn_h,
                 10.0,
-                if prof_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
+                if prof_hov { palette::active().surface_elevated } else { palette::active().surface2 },
             );
             draw_rounded_rect_lines(
                 sx_btn,
@@ -4634,11 +4651,11 @@ impl LauncherApp {
                 btn_h,
                 10.0,
                 1.0,
-                if prof_hov { palette::ACCENT } else { palette::LINE2 },
+                if prof_hov { palette::active().accent } else { palette::active().line2 },
             );
             let plbl = t("action_profile");
             let tw = fonts.measure(plbl, 12.0, true).width;
-            fonts.draw(plbl, sx_btn + (prof_w - tw) * 0.5, btn_y + 23.5, 12.0, palette::TXT, true);
+            fonts.draw(plbl, sx_btn + (prof_w - tw) * 0.5, btn_y + 23.5, 12.0, palette::active().txt, true);
             if clicked && prof_hov {
                 self.open_profile_modal(idx);
             }
@@ -4655,7 +4672,7 @@ impl LauncherApp {
                 log_w,
                 btn_h,
                 10.0,
-                if log_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
+                if log_hov { palette::active().surface_elevated } else { palette::active().surface2 },
             );
             draw_rounded_rect_lines(
                 sx_btn,
@@ -4664,11 +4681,11 @@ impl LauncherApp {
                 btn_h,
                 10.0,
                 1.0,
-                if log_hov { palette::ACCENT } else { palette::LINE2 },
+                if log_hov { palette::active().accent } else { palette::active().line2 },
             );
             let llbl = t("action_logs");
             let tw = fonts.measure(llbl, 12.0, false).width;
-            fonts.draw(llbl, sx_btn + (log_w - tw) * 0.5, btn_y + 23.5, 12.0, palette::MUTED, false);
+            fonts.draw(llbl, sx_btn + (log_w - tw) * 0.5, btn_y + 23.5, 12.0, palette::active().muted, false);
             if clicked && log_hov {
                 self.show_console = true;
             }
@@ -4689,7 +4706,7 @@ impl LauncherApp {
                 copy_w,
                 btn_h,
                 10.0,
-                if copy_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
+                if copy_hov { palette::active().surface_elevated } else { palette::active().surface2 },
             );
             draw_rounded_rect_lines(
                 sx_btn,
@@ -4698,16 +4715,16 @@ impl LauncherApp {
                 btn_h,
                 10.0,
                 1.0,
-                if copy_hov { palette::ACCENT } else { palette::LINE2 },
+                if copy_hov { palette::active().accent } else { palette::active().line2 },
             );
             let clbl = t("action_copy_ip");
             let tw = fonts.measure(clbl, 12.0, true).width;
-            fonts.draw(clbl, sx_btn + (copy_w - tw) * 0.5, btn_y + 23.5, 12.0, palette::TXT, true);
+            fonts.draw(clbl, sx_btn + (copy_w - tw) * 0.5, btn_y + 23.5, 12.0, palette::active().txt, true);
             if clicked && copy_hov {
                 if self.persist_changes {
                     copy_to_clipboard(addr);
                 }
-                self.push_toast(tf("toast_copied_ip", &[&(addr)]), palette::ONLINE);
+                self.push_toast(tf("toast_copied_ip", &[&(addr)]), palette::active().online);
             }
             sx_btn += copy_w + 7.0;
         } else if entry.server_address.is_none() {
@@ -4720,7 +4737,7 @@ impl LauncherApp {
                 chg_w,
                 btn_h,
                 10.0,
-                if chg_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
+                if chg_hov { palette::active().surface_elevated } else { palette::active().surface2 },
             );
             draw_rounded_rect_lines(
                 sx_btn,
@@ -4729,11 +4746,11 @@ impl LauncherApp {
                 btn_h,
                 10.0,
                 1.0,
-                if chg_hov { palette::ACCENT } else { palette::LINE2 },
+                if chg_hov { palette::active().accent } else { palette::active().line2 },
             );
             let clbl = t("action_patch_notes");
             let tw = fonts.measure(clbl, 12.5, false).width;
-            fonts.draw(clbl, sx_btn + (chg_w - tw) * 0.5, btn_y + 23.5, 12.5, palette::TXT, false);
+            fonts.draw(clbl, sx_btn + (chg_w - tw) * 0.5, btn_y + 23.5, 12.5, palette::active().txt, false);
             if clicked && chg_hov {
                 self.open_patch_notes_modal(idx);
             }
@@ -4750,7 +4767,7 @@ impl LauncherApp {
                 cfg_w,
                 btn_h,
                 10.0,
-                if cfg_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
+                if cfg_hov { palette::active().surface_elevated } else { palette::active().surface2 },
             );
             draw_rounded_rect_lines(
                 sx_btn,
@@ -4759,11 +4776,11 @@ impl LauncherApp {
                 btn_h,
                 10.0,
                 1.0,
-                if cfg_hov { palette::ACCENT } else { palette::LINE2 },
+                if cfg_hov { palette::active().accent } else { palette::active().line2 },
             );
             let cfglbl = t("action_configure");
             let tw = fonts.measure(cfglbl, 12.5, false).width;
-            fonts.draw(cfglbl, sx_btn + (cfg_w - tw) * 0.5, btn_y + 24.0, 12.5, palette::MUTED, false);
+            fonts.draw(cfglbl, sx_btn + (cfg_w - tw) * 0.5, btn_y + 24.0, 12.5, palette::active().muted, false);
             if clicked && cfg_hov {
                 self.modal = Some(EntryModal::new_edit(idx, &self.entries[idx]));
             }
@@ -4797,9 +4814,9 @@ impl LauncherApp {
                 meta_w + 18.0,
                 22.0,
                 8.0,
-                with_alpha(palette::BG, 0.76),
+                palette::active().surface2,
             );
-            fonts.draw_mono(&meta, x + w - meta_w - 25.0, y + h - 23.0, 11.0, palette::MUTED);
+            fonts.draw_mono(&meta, x + w - meta_w - 25.0, y + h - 23.0, 11.0, palette::active().muted);
         }
     }
 
@@ -4822,9 +4839,9 @@ impl LauncherApp {
         let hovered = point_in(mx, my, x, y, w, h);
 
         let bg = if hovered || selected {
-            palette::SURFACE2
+            palette::active().surface2
         } else {
-            palette::SURFACE
+            palette::active().surface
         };
         draw_rounded_rect(x, y, w, h, 14.0, bg);
 
@@ -4841,23 +4858,23 @@ impl LauncherApp {
             false,
             self.stillbell_scene,
         );
-        mask_rounded_corners(x, y, w, h, 14.0, palette::BG, false);
+        mask_rounded_corners(x, y, w, h, 14.0, palette::active().bg, false);
 
         // Top-left kind pill
         let kind_lbl = entry.kind.label();
         let kw = fonts.measure(kind_lbl, 9.5, true).width + 14.0;
-        draw_rounded_rect(x + 10.0, y + 10.0, kw, 19.0, 9.5, with_alpha(palette::BG, 0.80));
-        draw_rounded_rect_lines(x + 10.0, y + 10.0, kw, 19.0, 9.5, 1.0, palette::LINE2);
-        fonts.draw(kind_lbl, x + 17.0, y + 23.0, 9.5, palette::ACCENT3, true);
+        draw_rounded_rect(x + 10.0, y + 10.0, kw, 19.0, 9.5, palette::active().surface2);
+        draw_rounded_rect_lines(x + 10.0, y + 10.0, kw, 19.0, 9.5, 1.0, palette::active().line2);
+        fonts.draw(kind_lbl, x + 17.0, y + 23.0, 9.5, palette::active().accent3, true);
 
         // Top-right status pill
         match entry.status(is_running) {
             InstallStatus::Running => {
                 let lbl = t("status_running_word");
                 let rw = fonts.measure(lbl, 9.5, true).width + 20.0;
-                draw_rounded_rect(x + w - rw - 10.0, y + 10.0, rw, 19.0, 9.5, with_alpha(palette::BG, 0.86));
-                draw_circle(x + w - rw - 2.0, y + 19.5, 3.0, palette::ONLINE);
-                fonts.draw(lbl, x + w - rw + 5.0, y + 23.0, 9.5, palette::ONLINE, true);
+                draw_rounded_rect(x + w - rw - 10.0, y + 10.0, rw, 19.0, 9.5, palette::active().surface2);
+                draw_circle(x + w - rw - 2.0, y + 19.5, 3.0, palette::active().online);
+                fonts.draw(lbl, x + w - rw + 5.0, y + 23.0, 9.5, palette::active().online, true);
             }
             InstallStatus::NotInstalled => {
                 let u_lbl = t("status_install_word");
@@ -4868,7 +4885,7 @@ impl LauncherApp {
                     uw,
                     19.0,
                     9.5,
-                    with_alpha(palette::BG, 0.86),
+                    palette::active().surface2,
                 );
                 draw_rounded_rect_lines(
                     x + w - uw - 10.0,
@@ -4877,9 +4894,9 @@ impl LauncherApp {
                     19.0,
                     9.5,
                     1.0,
-                    palette::ACCENT,
+                    palette::active().accent,
                 );
-                fonts.draw(u_lbl, x + w - uw - 3.0, y + 23.0, 9.5, palette::ACCENT3, true);
+                fonts.draw(u_lbl, x + w - uw - 3.0, y + 23.0, 9.5, palette::active().accent3, true);
             }
             InstallStatus::UpdateAvailable => {
                 let u_lbl = t("status_update_word");
@@ -4890,17 +4907,17 @@ impl LauncherApp {
                     uw,
                     19.0,
                     9.5,
-                    palette::ACCENT3,
-                    palette::ACCENT,
-                    palette::ACCENT2,
+                    palette::active().accent3,
+                    palette::active().accent,
+                    palette::active().accent2,
                 );
-                fonts.draw(u_lbl, x + w - uw - 3.0, y + 23.0, 9.5, palette::BTN_INK, true);
+                fonts.draw(u_lbl, x + w - uw - 3.0, y + 23.0, 9.5, palette::active().btn_ink, true);
             }
             InstallStatus::Updating => {
                 let pct = tf("card_percent", &[&((entry.update_progress * 100.0) as u32)]);
                 let uw = fonts.measure_mono(&pct, 10.0).width + 14.0;
-                draw_rounded_rect(x + w - uw - 10.0, y + 10.0, uw, 19.0, 9.5, with_alpha(palette::BG, 0.85));
-                fonts.draw_mono(&pct, x + w - uw - 3.0, y + 23.0, 10.0, palette::ACCENT3);
+                draw_rounded_rect(x + w - uw - 10.0, y + 10.0, uw, 19.0, 9.5, palette::active().surface2);
+                fonts.draw_mono(&pct, x + w - uw - 3.0, y + 23.0, 10.0, palette::active().accent3);
             }
             _ => {
                 if let Some(online) = entry.players_online {
@@ -4910,12 +4927,12 @@ impl LauncherApp {
                         tf("card_online_count", &[&(online)])
                     };
                     let col = if entry.max_players == Some(0) {
-                        palette::MUTED
+                        palette::active().muted
                     } else {
-                        palette::ONLINE
+                        palette::active().online
                     };
                     let sw_p = fonts.measure(&s, 9.5, true).width + 20.0;
-                    draw_rounded_rect(x + w - sw_p - 10.0, y + 10.0, sw_p, 19.0, 9.5, with_alpha(palette::BG, 0.82));
+                    draw_rounded_rect(x + w - sw_p - 10.0, y + 10.0, sw_p, 19.0, 9.5, palette::active().surface2);
                     draw_circle(x + w - sw_p - 2.0, y + 19.5, 3.0, col);
                     fonts.draw(&s, x + w - sw_p + 5.0, y + 23.0, 9.5, col, true);
                 } else if let Some(mc) = &entry.minecraft {
@@ -4925,12 +4942,12 @@ impl LauncherApp {
                         t("badge_direct")
                     };
                     let col = if mc.standalone_migrated {
-                        palette::ONLINE
+                        palette::active().online
                     } else {
-                        palette::ACCENT3
+                        palette::active().accent3
                     };
                     let tw_p = fonts.measure(tag, 9.5, true).width + 14.0;
-                    draw_rounded_rect(x + w - tw_p - 10.0, y + 10.0, tw_p, 19.0, 9.5, with_alpha(palette::BG, 0.82));
+                    draw_rounded_rect(x + w - tw_p - 10.0, y + 10.0, tw_p, 19.0, 9.5, palette::active().surface2);
                     draw_rounded_rect_lines(x + w - tw_p - 10.0, y + 10.0, tw_p, 19.0, 9.5, 1.0, with_alpha(col, 0.45));
                     fonts.draw(tag, x + w - tw_p - 3.0, y + 23.0, 9.5, col, true);
                 }
@@ -4955,30 +4972,30 @@ impl LauncherApp {
             true,
             w - (card_title_x - x) - 20.0 - ver_w,
         );
-        fonts.draw(&title_str, card_title_x, by, 14.5, palette::TXT, true);
-        fonts.draw_mono(&ver_str, x + w - ver_w - 14.0, by - 1.0, 10.5, palette::FAINT);
+        fonts.draw(&title_str, card_title_x, by, 14.5, palette::active().txt, true);
+        fonts.draw_mono(&ver_str, x + w - ver_w - 14.0, by - 1.0, 10.5, palette::active().faint);
 
         let sub_str = truncate_text(fonts, &entry.subtitle, 11.5, false, w - 28.0);
-        fonts.draw(&sub_str, bx, by + 19.0, 11.5, palette::MUTED, false);
+        fonts.draw(&sub_str, bx, by + 19.0, 11.5, palette::active().muted, false);
 
         // Footer
         let foot_y = y + h - 32.0;
         if entry.updating {
             let bar_w = w - 28.0;
-            draw_rounded_rect(bx, foot_y + 10.0, bar_w, 6.0, 3.0, palette::BG2);
+            draw_rounded_rect(bx, foot_y + 10.0, bar_w, 6.0, 3.0, palette::active().bg2);
             draw_rounded_rect_gradient(
                 bx,
                 foot_y + 10.0,
                 (bar_w * entry.update_progress).max(6.0),
                 6.0,
                 3.0,
-                palette::ACCENT3,
-                palette::ACCENT,
-                palette::ACCENT2,
+                palette::active().accent3,
+                palette::active().accent,
+                palette::active().accent2,
             );
         } else {
             let last_played = localized_state_text(&entry.last_played);
-            fonts.draw(&last_played, bx, foot_y + 18.0, 11.0, palette::FAINT, false);
+            fonts.draw(&last_played, bx, foot_y + 18.0, 11.0, palette::active().faint, false);
 
             let act_lbl = entry.primary_action_label(is_running);
             let act_w = fonts.measure(act_lbl, 11.5, true).width + 22.0;
@@ -4988,9 +5005,9 @@ impl LauncherApp {
             let act_hov = point_in(mx, my, act_x, act_y, act_w, act_h);
 
             if is_running {
-                draw_rounded_rect(act_x, act_y, act_w, act_h, 7.0, with_alpha(palette::DESTRUCTIVE, 0.20));
-                draw_rounded_rect_lines(act_x, act_y, act_w, act_h, 7.0, 1.0, palette::DESTRUCTIVE);
-                fonts.draw(act_lbl, act_x + 11.0, act_y + 16.0, 11.5, palette::DESTRUCTIVE, true);
+                draw_rounded_rect(act_x, act_y, act_w, act_h, 7.0, palette::active().destructive_bg);
+                draw_rounded_rect_lines(act_x, act_y, act_w, act_h, 7.0, 1.0, palette::active().destructive);
+                fonts.draw(act_lbl, act_x + 11.0, act_y + 16.0, 11.5, palette::active().destructive, true);
             } else if entry.has_update() || act_hov {
                 draw_rounded_rect_gradient(
                     act_x,
@@ -4998,15 +5015,15 @@ impl LauncherApp {
                     act_w,
                     act_h,
                     7.0,
-                    palette::ACCENT3,
-                    palette::ACCENT,
-                    palette::ACCENT2,
+                    palette::active().accent3,
+                    palette::active().accent,
+                    palette::active().accent2,
                 );
-                fonts.draw(act_lbl, act_x + 11.0, act_y + 16.0, 11.5, palette::BTN_INK, true);
+                fonts.draw(act_lbl, act_x + 11.0, act_y + 16.0, 11.5, palette::active().btn_ink, true);
             } else {
-                draw_rounded_rect(act_x, act_y, act_w, act_h, 7.0, palette::SURFACE_ELEVATED);
-                draw_rounded_rect_lines(act_x, act_y, act_w, act_h, 7.0, 1.0, palette::LINE2);
-                fonts.draw(act_lbl, act_x + 11.0, act_y + 16.0, 11.5, palette::TXT, true);
+                draw_rounded_rect(act_x, act_y, act_w, act_h, 7.0, palette::active().surface_elevated);
+                draw_rounded_rect_lines(act_x, act_y, act_w, act_h, 7.0, 1.0, palette::active().line2);
+                fonts.draw(act_lbl, act_x + 11.0, act_y + 16.0, 11.5, palette::active().txt, true);
             }
 
             if clicked && act_hov {
@@ -5024,7 +5041,7 @@ impl LauncherApp {
                 h,
                 14.0,
                 1.0,
-                if hovered { palette::LINE_STRONG } else { palette::LINE },
+                if hovered { palette::active().line_strong } else { palette::active().line },
             );
         }
 
@@ -5058,19 +5075,19 @@ impl LauncherApp {
         let mut open_target: Option<String> = None;
 
         // Header: what this tab is, and which install file this PC gets
-        draw_rounded_rect(ix, cy, iw, 82.0, 16.0, palette::SURFACE);
-        draw_rounded_rect_lines(ix, cy, iw, 82.0, 16.0, 1.0, palette::LINE2);
-        fonts.draw(t("community_title"), ix + 22.0, cy + 34.0, 18.0, palette::TXT, true);
+        draw_rounded_rect(ix, cy, iw, 82.0, 16.0, palette::active().surface);
+        draw_rounded_rect_lines(ix, cy, iw, 82.0, 16.0, 1.0, palette::active().line2);
+        fonts.draw(t("community_title"), ix + 22.0, cy + 34.0, 18.0, palette::active().txt, true);
 
         let platform = tf("community_downloads_for", &[&(os.label())]);
         let plat_w = fonts.measure_mono(&platform, 11.5).width + 24.0;
         let plat_x = ix + iw - plat_w - 18.0;
         let intro_w = (plat_x - (ix + 22.0) - 24.0).max(120.0);
         let intro = truncate_text(fonts, t("community_intro"), 12.5, false, intro_w);
-        fonts.draw(&intro, ix + 22.0, cy + 58.0, 12.5, palette::MUTED, false);
-        draw_rounded_rect(plat_x, cy + 24.0, plat_w, 26.0, 8.0, palette::SURFACE2);
-        draw_rounded_rect_lines(plat_x, cy + 24.0, plat_w, 26.0, 8.0, 1.0, palette::LINE2);
-        fonts.draw_mono(&platform, plat_x + 12.0, cy + 41.0, 11.5, palette::ACCENT3);
+        fonts.draw(&intro, ix + 22.0, cy + 58.0, 12.5, palette::active().muted, false);
+        draw_rounded_rect(plat_x, cy + 24.0, plat_w, 26.0, 8.0, palette::active().surface2);
+        draw_rounded_rect_lines(plat_x, cy + 24.0, plat_w, 26.0, 8.0, 1.0, palette::active().line2);
+        fonts.draw_mono(&platform, plat_x + 12.0, cy + 41.0, 11.5, palette::active().accent3);
 
         self.hud.hero_drawn = true;
         cy += 106.0;
@@ -5083,15 +5100,15 @@ impl LauncherApp {
         let card_gap = 14.0;
         let mut py = cy;
         for project in &content.projects {
-            draw_rounded_rect(ix, py, left_w, card_h, 16.0, palette::SURFACE);
-            draw_rounded_rect_lines(ix, py, left_w, card_h, 16.0, 1.0, palette::LINE2);
+            draw_rounded_rect(ix, py, left_w, card_h, 16.0, palette::active().surface);
+            draw_rounded_rect_lines(ix, py, left_w, card_h, 16.0, 1.0, palette::active().line2);
 
             // Author logo when the file is on disk, otherwise a neutral mark
             let logo_s = 58.0;
             let logo_x = ix + 18.0;
             let logo_y = py + 18.0;
             if let Some(tex) = self.community_logos.get(&project.id) {
-                draw_rounded_rect(logo_x, logo_y, logo_s, logo_s, 14.0, palette::BG2);
+                draw_rounded_rect(logo_x, logo_y, logo_s, logo_s, 14.0, palette::active().bg2);
                 draw_texture_ex(
                     tex,
                     logo_x + 6.0,
@@ -5103,23 +5120,23 @@ impl LauncherApp {
                     },
                 );
             } else {
-                draw_rounded_rect(logo_x, logo_y, logo_s, logo_s, 14.0, palette::SURFACE2);
-                draw_rounded_rect_lines(logo_x, logo_y, logo_s, logo_s, 14.0, 1.0, palette::LINE2);
+                draw_rounded_rect(logo_x, logo_y, logo_s, logo_s, 14.0, palette::active().surface2);
+                draw_rounded_rect_lines(logo_x, logo_y, logo_s, logo_s, 14.0, 1.0, palette::active().line2);
                 let gx = logo_x + logo_s * 0.5;
                 let gy = logo_y + logo_s * 0.5;
-                draw_rectangle(gx - 13.0, gy - 4.5, 7.0, 9.0, palette::ACCENT);
+                draw_rectangle(gx - 13.0, gy - 4.5, 7.0, 9.0, palette::active().accent);
                 draw_triangle(
                     vec2(gx - 6.0, gy - 4.5),
                     vec2(gx + 3.0, gy - 12.0),
                     vec2(gx + 3.0, gy + 12.0),
-                    palette::ACCENT,
+                    palette::active().accent,
                 );
-                draw_circle_lines(gx + 8.0, gy, 6.0, 1.4, with_alpha(palette::ACCENT, 0.75));
+                draw_circle_lines(gx + 8.0, gy, 6.0, 1.4, with_alpha(palette::active().accent, 0.75));
             }
 
             let tx = logo_x + logo_s + 16.0;
             let by_line = tf("community_by_line", &[&(project.name), &(project.author)]);
-            fonts.draw(&by_line, tx, py + 33.0, 16.0, palette::TXT, true);
+            fonts.draw(&by_line, tx, py + 33.0, 16.0, palette::active().txt, true);
 
             let release: Option<CommunityRelease> =
                 self.community_releases.get(&project.id).cloned();
@@ -5136,12 +5153,12 @@ impl LauncherApp {
                 ix + left_w - vw - 18.0,
                 py + 31.0,
                 11.5,
-                palette::FAINT,
+                palette::active().faint,
             );
 
             let source = tf("community_source", &[&(project.repo_slug())]);
             let source = truncate_text(fonts, &source, 10.5, false, left_w - (tx - ix) - 24.0);
-            fonts.draw(&source, tx, py + 51.0, 10.5, palette::FAINT, false);
+            fonts.draw(&source, tx, py + 51.0, 10.5, palette::active().faint, false);
 
             let summary_w = left_w - (tx - ix) - 24.0;
             let summary = project.summary_text();
@@ -5149,7 +5166,7 @@ impl LauncherApp {
                 .iter()
                 .enumerate()
             {
-                fonts.draw(line, tx, py + 72.0 + i as f32 * 17.0, 12.5, palette::MUTED, false);
+                fonts.draw(line, tx, py + 72.0 + i as f32 * 17.0, 12.5, palette::active().muted, false);
             }
 
             // Buttons: the platform install file first, then repo and releases page
@@ -5183,9 +5200,9 @@ impl LauncherApp {
                 primary_w,
                 btn_h,
                 9.0,
-                palette::ACCENT3,
-                palette::ACCENT,
-                palette::ACCENT2,
+                palette::active().accent3,
+                palette::active().accent,
+                palette::active().accent2,
             );
             let tw = fonts.measure(&primary_label, 12.5, true).width;
             fonts.draw(
@@ -5193,7 +5210,7 @@ impl LauncherApp {
                 tx + (primary_w - tw) * 0.5,
                 btn_y + 21.5,
                 12.5,
-                palette::BTN_INK,
+                palette::active().btn_ink,
                 true,
             );
             if clicked && primary_hov && !primary_url.trim().is_empty() {
@@ -5213,9 +5230,9 @@ impl LauncherApp {
                     btn_h,
                     9.0,
                     if hov {
-                        palette::SURFACE_ELEVATED
+                        palette::active().surface_elevated
                     } else {
-                        palette::SURFACE2
+                        palette::active().surface2
                     },
                 );
                 draw_rounded_rect_lines(
@@ -5225,10 +5242,10 @@ impl LauncherApp {
                     btn_h,
                     9.0,
                     1.0,
-                    if hov { palette::ACCENT } else { palette::LINE2 },
+                    if hov { palette::active().accent } else { palette::active().line2 },
                 );
                 let lw = fonts.measure(label, 12.0, true).width;
-                fonts.draw(label, bx + (width - lw) * 0.5, btn_y + 21.5, 12.0, palette::TXT, true);
+                fonts.draw(label, bx + (width - lw) * 0.5, btn_y + 21.5, 12.0, palette::active().txt, true);
                 if clicked && hov && !url.trim().is_empty() {
                     open_target = Some(url);
                 }
@@ -5249,12 +5266,12 @@ impl LauncherApp {
             false,
             left_w,
         );
-        fonts.draw(&note, ix, left_bottom + 24.0, 11.5, palette::FAINT, false);
+        fonts.draw(&note, ix, left_bottom + 24.0, 11.5, palette::active().faint, false);
 
         // Right: the SocialRejects community block
         let right_h = ((left_bottom - cy) + 36.0).max(240.0);
-        draw_rounded_rect(right_x, cy, right_w, right_h, 16.0, palette::SURFACE2);
-        draw_rounded_rect_lines(right_x, cy, right_w, right_h, 16.0, 1.0, palette::LINE2);
+        draw_rounded_rect(right_x, cy, right_w, right_h, 16.0, palette::active().surface2);
+        draw_rounded_rect_lines(right_x, cy, right_w, right_h, 16.0, 1.0, palette::active().line2);
 
         let rx = right_x + 20.0;
         let rw = right_w - 40.0;
@@ -5263,14 +5280,14 @@ impl LauncherApp {
             rx,
             cy + 34.0,
             16.0,
-            palette::TXT,
+            palette::active().txt,
             true,
         );
         for (i, line) in wrap_lines(fonts, t("community_body"), 12.5, rw, 4)
             .iter()
             .enumerate()
         {
-            fonts.draw(line, rx, cy + 60.0 + i as f32 * 17.0, 12.5, palette::MUTED, false);
+            fonts.draw(line, rx, cy + 60.0 + i as f32 * 17.0, 12.5, palette::active().muted, false);
         }
 
         let link_h = 40.0;
@@ -5282,13 +5299,13 @@ impl LauncherApp {
             rw,
             link_h,
             10.0,
-            palette::ACCENT3,
-            palette::ACCENT,
-            palette::ACCENT2,
+            palette::active().accent3,
+            palette::active().accent,
+            palette::active().accent2,
         );
         let dl = t("community_discord");
         let dlw = fonts.measure(dl, 13.0, true).width;
-        fonts.draw(dl, rx + (rw - dlw) * 0.5, first_y + 25.0, 13.0, palette::BTN_INK, true);
+        fonts.draw(dl, rx + (rw - dlw) * 0.5, first_y + 25.0, 13.0, palette::active().btn_ink, true);
         if clicked && discord_hov && !content.links.discord_url.trim().is_empty() {
             open_target = Some(content.links.discord_url.clone());
         }
@@ -5302,9 +5319,9 @@ impl LauncherApp {
             link_h,
             10.0,
             if gh_hov {
-                palette::SURFACE_ELEVATED
+                palette::active().surface_elevated
             } else {
-                palette::SURFACE
+                palette::active().surface
             },
         );
         draw_rounded_rect_lines(
@@ -5314,11 +5331,11 @@ impl LauncherApp {
             link_h,
             10.0,
             1.0,
-            if gh_hov { palette::ACCENT } else { palette::LINE2 },
+            if gh_hov { palette::active().accent } else { palette::active().line2 },
         );
         let gl = t("community_github");
         let glw = fonts.measure(gl, 13.0, true).width;
-        fonts.draw(gl, rx + (rw - glw) * 0.5, second_y + 25.0, 13.0, palette::TXT, true);
+        fonts.draw(gl, rx + (rw - glw) * 0.5, second_y + 25.0, 13.0, palette::active().txt, true);
         if clicked && gh_hov && !content.links.github_url.trim().is_empty() {
             open_target = Some(content.links.github_url.clone());
         }
@@ -5352,17 +5369,17 @@ impl LauncherApp {
             .map(|(i, _)| i)
             .collect();
 
-        draw_rounded_rect(ix, cy, iw, 82.0, 16.0, palette::SURFACE);
-        draw_rounded_rect_lines(ix, cy, iw, 82.0, 16.0, 1.0, palette::LINE2);
+        draw_rounded_rect(ix, cy, iw, 82.0, 16.0, palette::active().surface);
+        draw_rounded_rect_lines(ix, cy, iw, 82.0, 16.0, 1.0, palette::active().line2);
 
         let headline = if pending.is_empty() {
             t("updates_headline_ok")
         } else {
             t("updates_headline_available")
         };
-        fonts.draw(headline, ix + 22.0, cy + 34.0, 18.0, palette::TXT, true);
+        fonts.draw(headline, ix + 22.0, cy + 34.0, 18.0, palette::active().txt, true);
         let sub = tf("updates_pending_line", &[&(self.pending_update_count()), &(self.config.release_channel)]);
-        fonts.draw(&sub, ix + 22.0, cy + 58.0, 13.0, palette::MUTED, false);
+        fonts.draw(&sub, ix + 22.0, cy + 58.0, 13.0, palette::active().muted, false);
 
         let btn_w = 136.0;
         let btn_h = 38.0;
@@ -5376,22 +5393,22 @@ impl LauncherApp {
                 btn_w,
                 btn_h,
                 10.0,
-                palette::ACCENT3,
-                palette::ACCENT,
-                palette::ACCENT2,
+                palette::active().accent3,
+                palette::active().accent,
+                palette::active().accent2,
             );
             let lbl = t("action_update_all");
             let tw = fonts.measure(lbl, 13.5, true).width;
-            fonts.draw(lbl, btn_x + (btn_w - tw) * 0.5, btn_y + 24.0, 13.5, palette::BTN_INK, true);
+            fonts.draw(lbl, btn_x + (btn_w - tw) * 0.5, btn_y + 24.0, 13.5, palette::active().btn_ink, true);
             if clicked && btn_hov {
                 self.start_update_all();
             }
         } else {
-            draw_rounded_rect(btn_x, btn_y, btn_w, btn_h, 10.0, palette::SURFACE2);
-            draw_rounded_rect_lines(btn_x, btn_y, btn_w, btn_h, 10.0, 1.0, palette::LINE2);
+            draw_rounded_rect(btn_x, btn_y, btn_w, btn_h, 10.0, palette::active().surface2);
+            draw_rounded_rect_lines(btn_x, btn_y, btn_w, btn_h, 10.0, 1.0, palette::active().line2);
             let lbl = t("action_check_again");
             let tw = fonts.measure(lbl, 13.5, true).width;
-            fonts.draw(lbl, btn_x + (btn_w - tw) * 0.5, btn_y + 24.0, 13.5, palette::TXT, true);
+            fonts.draw(lbl, btn_x + (btn_w - tw) * 0.5, btn_y + 24.0, 13.5, palette::active().txt, true);
             if clicked && btn_hov {
                 self.check_for_updates();
             }
@@ -5402,14 +5419,14 @@ impl LauncherApp {
         // If a newer launcher build was found on GitHub, show a dedicated Update Card here
         if let Some(rel) = self.available_release.clone() {
             let row_h = 84.0;
-            draw_rounded_rect(ix, cy, iw, row_h, 14.0, palette::SURFACE2);
-            draw_rounded_rect_lines(ix, cy, iw, row_h, 14.0, 1.3, palette::ACCENT);
+            draw_rounded_rect(ix, cy, iw, row_h, 14.0, palette::active().surface2);
+            draw_rounded_rect_lines(ix, cy, iw, row_h, 14.0, 1.3, palette::active().accent);
             fonts.draw(
                 "TovieIT | Social Rejects Launcher",
                 ix + 20.0,
                 cy + 30.0,
                 16.0,
-                palette::TXT,
+                palette::active().txt,
                 true,
             );
             let ver = tf("updates_jump_github", &[&(CURRENT_VERSION), &(rel.version)]);
@@ -5418,10 +5435,10 @@ impl LauncherApp {
                 ix + 20.0 + fonts.measure("TovieIT | Social Rejects Launcher", 16.0, true).width + 14.0,
                 cy + 29.0,
                 11.5,
-                palette::ACCENT3,
+                palette::active().accent3,
             );
             let summary = truncate_text(fonts, &rel.title, 12.5, false, iw - 230.0);
-            fonts.draw(&summary, ix + 20.0, cy + 54.0, 12.5, palette::MUTED, false);
+            fonts.draw(&summary, ix + 20.0, cy + 54.0, 12.5, palette::active().muted, false);
 
             let act_w = 156.0;
             let act_h = 34.0;
@@ -5434,13 +5451,13 @@ impl LauncherApp {
                 act_w,
                 act_h,
                 9.0,
-                palette::ACCENT3,
-                palette::ACCENT,
-                palette::ACCENT2,
+                palette::active().accent3,
+                palette::active().accent,
+                palette::active().accent2,
             );
             let lbl = t("action_view_changelog");
             let tw = fonts.measure(lbl, 12.5, true).width;
-            fonts.draw(lbl, act_x + (act_w - tw) * 0.5, act_y + 21.5, 12.5, palette::BTN_INK, true);
+            fonts.draw(lbl, act_x + (act_w - tw) * 0.5, act_y + 21.5, 12.5, palette::active().btn_ink, true);
             if clicked && act_hov {
                 self.update_modal = Some(UpdatePromptModal::new(rel));
             }
@@ -5450,17 +5467,17 @@ impl LauncherApp {
         for idx in pending {
             let e = self.entries[idx].clone();
             let row_h = 86.0;
-            draw_rounded_rect(ix, cy, iw, row_h, 14.0, palette::SURFACE);
-            draw_rounded_rect_lines(ix, cy, iw, row_h, 14.0, 1.0, palette::LINE2);
+            draw_rounded_rect(ix, cy, iw, row_h, 14.0, palette::active().surface);
+            draw_rounded_rect_lines(ix, cy, iw, row_h, 14.0, 1.0, palette::active().line2);
 
-            fonts.draw(&e.name, ix + 20.0, cy + 30.0, 16.0, palette::TXT, true);
+            fonts.draw(&e.name, ix + 20.0, cy + 30.0, 16.0, palette::active().txt, true);
             let ver = tf("updates_jump", &[&(e.version), &(e.latest_version)]);
             fonts.draw_mono(
                 &ver,
                 ix + 20.0 + fonts.measure(&e.name, 16.0, true).width + 14.0,
                 cy + 29.0,
                 12.0,
-                palette::ACCENT3,
+                palette::active().accent3,
             );
 
             let first_line = e
@@ -5472,7 +5489,7 @@ impl LauncherApp {
                 .trim_start_matches('#')
                 .trim();
             let notes = truncate_text(fonts, first_line, 12.5, false, iw - 340.0);
-            fonts.draw(&notes, ix + 20.0, cy + 54.0, 12.5, palette::MUTED, false);
+            fonts.draw(&notes, ix + 20.0, cy + 54.0, 12.5, palette::active().muted, false);
 
             let act_w = 132.0;
             let act_h = 34.0;
@@ -5489,7 +5506,7 @@ impl LauncherApp {
                 pn_w,
                 act_h,
                 9.0,
-                if pn_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
+                if pn_hov { palette::active().surface_elevated } else { palette::active().surface2 },
             );
             draw_rounded_rect_lines(
                 pn_x,
@@ -5498,30 +5515,38 @@ impl LauncherApp {
                 act_h,
                 9.0,
                 1.0,
-                if pn_hov { palette::ACCENT } else { palette::LINE2 },
+                if pn_hov { palette::active().accent } else { palette::active().line2 },
             );
             let pnlbl = t("action_patch_notes");
             let pntw = fonts.measure(pnlbl, 12.0, true).width;
-            fonts.draw(pnlbl, pn_x + (pn_w - pntw) * 0.5, act_y + 21.5, 12.0, palette::TXT, true);
+            fonts.draw(pnlbl, pn_x + (pn_w - pntw) * 0.5, act_y + 21.5, 12.0, palette::active().txt, true);
             if clicked && pn_hov {
                 self.open_patch_notes_modal(idx);
             }
 
             if e.updating {
-                draw_rounded_rect(act_x, act_y, act_w, act_h, 9.0, palette::SURFACE2);
+                draw_rounded_rect(act_x, act_y, act_w, act_h, 9.0, palette::active().surface2);
                 draw_rounded_rect_gradient(
                     act_x,
                     act_y,
                     (act_w * e.update_progress).max(10.0),
                     act_h,
                     9.0,
-                    palette::ACCENT3,
-                    palette::ACCENT,
-                    palette::ACCENT2,
+                    palette::active().accent3,
+                    palette::active().accent,
+                    palette::active().accent2,
                 );
                 let pct = tf("card_percent", &[&((e.update_progress * 100.0) as u32)]);
                 let tw = fonts.measure(&pct, 12.0, true).width;
-                fonts.draw(&pct, act_x + (act_w - tw) * 0.5, act_y + 21.0, 12.0, palette::TXT, true);
+                draw_rounded_rect(
+                    act_x + (act_w - tw) * 0.5 - 7.0,
+                    act_y + 5.0,
+                    tw + 14.0,
+                    act_h - 10.0,
+                    6.0,
+                    palette::active().surface2,
+                );
+                fonts.draw(&pct, act_x + (act_w - tw) * 0.5, act_y + 21.0, 12.0, palette::active().txt, true);
             } else {
                 draw_rounded_rect_gradient(
                     act_x,
@@ -5529,13 +5554,13 @@ impl LauncherApp {
                     act_w,
                     act_h,
                     9.0,
-                    palette::ACCENT3,
-                    palette::ACCENT,
-                    palette::ACCENT2,
+                    palette::active().accent3,
+                    palette::active().accent,
+                    palette::active().accent2,
                 );
                 let lbl = t("action_update_now");
                 let tw = fonts.measure(lbl, 12.5, true).width;
-                fonts.draw(lbl, act_x + (act_w - tw) * 0.5, act_y + 21.5, 12.5, palette::BTN_INK, true);
+                fonts.draw(lbl, act_x + (act_w - tw) * 0.5, act_y + 21.5, 12.5, palette::active().btn_ink, true);
                 if clicked && act_hov {
                     self.trigger_primary_action(idx);
                 }
@@ -5545,7 +5570,7 @@ impl LauncherApp {
         }
 
         cy += 8.0;
-        fonts.draw(t("updates_up_to_date"), ix, cy + 16.0, 14.5, palette::MUTED, true);
+        fonts.draw(t("updates_up_to_date"), ix, cy + 16.0, 14.5, palette::active().muted, true);
         cy += 28.0;
         let up_to_date_indices: Vec<usize> = self
             .entries
@@ -5557,10 +5582,10 @@ impl LauncherApp {
         for idx in up_to_date_indices {
             let entry = self.entries[idx].clone();
             let row_h = 46.0;
-            draw_rounded_rect(ix, cy, iw, row_h, 10.0, with_alpha(palette::SURFACE, 0.72));
-            draw_rounded_rect_lines(ix, cy, iw, row_h, 10.0, 1.0, palette::LINE);
-            draw_circle(ix + 18.0, cy + row_h * 0.5, 4.0, palette::ONLINE);
-            fonts.draw(&entry.name, ix + 32.0, cy + 28.0, 14.0, palette::TXT, true);
+            draw_rounded_rect(ix, cy, iw, row_h, 10.0, with_alpha(palette::active().surface, 0.72));
+            draw_rounded_rect_lines(ix, cy, iw, row_h, 10.0, 1.0, palette::active().line);
+            draw_circle(ix + 18.0, cy + row_h * 0.5, 4.0, palette::active().online);
+            fonts.draw(&entry.name, ix + 32.0, cy + 28.0, 14.0, palette::active().txt, true);
 
             let pn_w = 96.0;
             let pn_x = ix + iw - pn_w - 14.0;
@@ -5572,7 +5597,7 @@ impl LauncherApp {
                 pn_w,
                 28.0,
                 8.0,
-                if pn_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
+                if pn_hov { palette::active().surface_elevated } else { palette::active().surface2 },
             );
             draw_rounded_rect_lines(
                 pn_x,
@@ -5581,18 +5606,18 @@ impl LauncherApp {
                 28.0,
                 8.0,
                 1.0,
-                if pn_hov { palette::ACCENT } else { palette::LINE2 },
+                if pn_hov { palette::active().accent } else { palette::active().line2 },
             );
             let pnlbl = t("action_patch_notes");
             let pntw = fonts.measure(pnlbl, 11.5, false).width;
-            fonts.draw(pnlbl, pn_x + (pn_w - pntw) * 0.5, pn_y + 18.5, 11.5, palette::TXT, false);
+            fonts.draw(pnlbl, pn_x + (pn_w - pntw) * 0.5, pn_y + 18.5, 11.5, palette::active().txt, false);
             if clicked && pn_hov {
                 self.open_patch_notes_modal(idx);
             }
 
             let v = tf("updates_current", &[&(entry.version)]);
             let vw = fonts.measure_mono(&v, 11.5).width;
-            fonts.draw_mono(&v, pn_x - vw - 14.0, cy + 28.0, 11.5, palette::FAINT);
+            fonts.draw_mono(&v, pn_x - vw - 14.0, cy + 28.0, 11.5, palette::active().faint);
             self.hud.cards_drawn += 1;
             cy += row_h + 8.0;
         }
@@ -5633,7 +5658,7 @@ impl LauncherApp {
         let updater_card_h = 166.0;
         let prefs_card_h = 216.0;
         let lang_card_h = 122.0;
-        let theme_card_h = 152.0;
+        let theme_card_h = 204.0;
         let report_card_h = 100.0;
         let storage_card_h = 74.0;
         let gap = 18.0;
@@ -5659,13 +5684,13 @@ impl LauncherApp {
         let mut cy = y + 20.0 - self.scroll_y;
 
         // Card 0: PrismLauncher Auto-Sync, Independence & Profile Importer
-        draw_rounded_rect(ix, cy, iw, prism_card_h, 16.0, palette::SURFACE);
-        draw_rounded_rect_lines(ix, cy, iw, prism_card_h, 16.0, 1.0, palette::LINE2);
+        draw_rounded_rect(ix, cy, iw, prism_card_h, 16.0, palette::active().surface);
+        draw_rounded_rect_lines(ix, cy, iw, prism_card_h, 16.0, 1.0, palette::active().line2);
         fonts.draw(t("settings_prism_title"),
             ix + 22.0,
             cy + 32.0,
             17.0,
-            palette::TXT,
+            palette::active().txt,
             true,
         );
 
@@ -5683,7 +5708,7 @@ impl LauncherApp {
             t("prism_desc_direct")
         };
         let sb_desc_t = truncate_text(fonts, sb_desc, 12.0, false, iw - 240.0);
-        fonts.draw(&sb_desc_t, ix + 22.0, cy + 54.0, 12.0, palette::MUTED, false);
+        fonts.draw(&sb_desc_t, ix + 22.0, cy + 54.0, 12.0, palette::active().muted, false);
 
         // Auto-sync Prism toggle row inside Card 0
         let as_y = cy + 72.0;
@@ -5691,7 +5716,7 @@ impl LauncherApp {
             ix + 22.0,
             as_y + 18.0,
             13.0,
-            palette::TXT,
+            palette::active().txt,
             false,
         );
         if draw_toggle(ix + iw - 70.0, as_y + 4.0, self.config.auto_sync_prism, mx, my, clicked) {
@@ -5706,7 +5731,7 @@ impl LauncherApp {
             114.0,
             28.0,
             8.0,
-            if sync_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
+            if sync_hov { palette::active().surface_elevated } else { palette::active().surface2 },
         );
         draw_rounded_rect_lines(
             sync_now_x,
@@ -5715,7 +5740,7 @@ impl LauncherApp {
             28.0,
             8.0,
             1.0,
-            if sync_hov { palette::ACCENT } else { palette::LINE2 },
+            if sync_hov { palette::active().accent } else { palette::active().line2 },
         );
         let sn_lbl = if self.pending_prism_sync.is_some() {
             t("prism_syncing")
@@ -5723,7 +5748,7 @@ impl LauncherApp {
             t("prism_sync_now")
         };
         let sn_tw = fonts.measure(sn_lbl, 11.5, true).width;
-        fonts.draw(sn_lbl, sync_now_x + (114.0 - sn_tw) * 0.5, as_y + 20.0, 11.5, palette::ACCENT3, true);
+        fonts.draw(sn_lbl, sync_now_x + (114.0 - sn_tw) * 0.5, as_y + 20.0, 11.5, palette::active().accent3, true);
         if clicked && sync_hov {
             if let Some(i) = stillbell_idx {
                 self.trigger_prism_sync(i, false, false);
@@ -5739,27 +5764,35 @@ impl LauncherApp {
         let mbtn_hov = point_in(mx, my, mbtn_x, mbtn_y, mbtn_w, mbtn_h);
 
         if let Some(m) = mig_snap.filter(|m| m.running) {
-            draw_rounded_rect(mbtn_x, mbtn_y, mbtn_w, mbtn_h, 9.0, palette::SURFACE2);
+            draw_rounded_rect(mbtn_x, mbtn_y, mbtn_w, mbtn_h, 9.0, palette::active().surface2);
             draw_rounded_rect_gradient(
                 mbtn_x,
                 mbtn_y,
                 (mbtn_w * m.ratio()).max(12.0),
                 mbtn_h,
                 9.0,
-                palette::ACCENT3,
-                palette::ACCENT,
-                palette::ACCENT2,
+                palette::active().accent3,
+                palette::active().accent,
+                palette::active().accent2,
             );
             let lbl = tf("progress_copying", &[&((m.ratio() * 100.0) as u32)]);
             let tw = fonts.measure(&lbl, 12.0, true).width;
-            fonts.draw(&lbl, mbtn_x + (mbtn_w - tw) * 0.5, mbtn_y + 21.5, 12.0, palette::TXT, true);
+            draw_rounded_rect(
+                mbtn_x + (mbtn_w - tw) * 0.5 - 7.0,
+                mbtn_y + 5.0,
+                tw + 14.0,
+                mbtn_h - 10.0,
+                6.0,
+                palette::active().surface2,
+            );
+            fonts.draw(&lbl, mbtn_x + (mbtn_w - tw) * 0.5, mbtn_y + 21.5, 12.0, palette::active().txt, true);
         } else {
             if is_sb_standalone {
-                draw_rounded_rect(mbtn_x, mbtn_y, mbtn_w, mbtn_h, 9.0, palette::ONLINE_BG);
-                draw_rounded_rect_lines(mbtn_x, mbtn_y, mbtn_w, mbtn_h, 9.0, 1.0, palette::ONLINE);
+                draw_rounded_rect(mbtn_x, mbtn_y, mbtn_w, mbtn_h, 9.0, palette::active().online_bg);
+                draw_rounded_rect_lines(mbtn_x, mbtn_y, mbtn_w, mbtn_h, 9.0, 1.0, palette::active().online);
                 let lbl = t("action_re_sync");
                 let tw = fonts.measure(lbl, 12.5, true).width;
-                fonts.draw(lbl, mbtn_x + (mbtn_w - tw) * 0.5, mbtn_y + 21.5, 12.5, palette::ONLINE, true);
+                fonts.draw(lbl, mbtn_x + (mbtn_w - tw) * 0.5, mbtn_y + 21.5, 12.5, palette::active().online, true);
             } else {
                 draw_rounded_rect_gradient(
                     mbtn_x,
@@ -5767,13 +5800,13 @@ impl LauncherApp {
                     mbtn_w,
                     mbtn_h,
                     9.0,
-                    palette::ACCENT3,
-                    palette::ACCENT,
-                    palette::ACCENT2,
+                    palette::active().accent3,
+                    palette::active().accent,
+                    palette::active().accent2,
                 );
                 let lbl = t("action_make_standalone");
                 let tw = fonts.measure(lbl, 12.5, true).width;
-                fonts.draw(lbl, mbtn_x + (mbtn_w - tw) * 0.5, mbtn_y + 21.5, 12.5, palette::BTN_INK, true);
+                fonts.draw(lbl, mbtn_x + (mbtn_w - tw) * 0.5, mbtn_y + 21.5, 12.5, palette::active().btn_ink, true);
             }
             if clicked && mbtn_hov {
                 if let Some(i) = stillbell_idx {
@@ -5784,13 +5817,13 @@ impl LauncherApp {
 
         // Importable Prism Profiles list
         let mut py = cy + 120.0;
-        draw_line(ix + 22.0, py - 8.0, ix + iw - 22.0, py - 8.0, 1.0, palette::LINE);
+        draw_line(ix + 22.0, py - 8.0, ix + iw - 22.0, py - 8.0, 1.0, palette::active().line);
         if prism_importable.is_empty() {
             fonts.draw(t("settings_prism_none"),
                 ix + 22.0,
                 py + 16.0,
                 12.0,
-                palette::FAINT,
+                palette::active().faint,
                 false,
             );
         } else {
@@ -5798,21 +5831,21 @@ impl LauncherApp {
                 ix + 22.0,
                 py + 14.0,
                 12.0,
-                palette::ACCENT,
+                palette::active().accent,
                 true,
             );
             py += 26.0;
             let mut to_import: Option<DiscoveredPrismInstance> = None;
             for inst in &prism_importable {
-                draw_rounded_rect(ix + 22.0, py, iw - 44.0, 32.0, 8.0, palette::BG2);
-                fonts.draw(&inst.display_name, ix + 34.0, py + 21.0, 12.5, palette::TXT, true);
+                draw_rounded_rect(ix + 22.0, py, iw - 44.0, 32.0, 8.0, palette::active().bg2);
+                fonts.draw(&inst.display_name, ix + 34.0, py + 21.0, 12.5, palette::active().txt, true);
                 let info = format!(
                     "MC {} • {} • {} mods",
                     inst.profile.mc_version,
                     inst.profile.loader.short_badge(),
                     inst.active_mods
                 );
-                fonts.draw_mono(&info, ix + 270.0, py + 20.5, 10.5, palette::MUTED);
+                fonts.draw_mono(&info, ix + 270.0, py + 20.5, 10.5, palette::active().muted);
 
                 let imp_x = ix + iw - 108.0;
                 let imp_hov = point_in(mx, my, imp_x, py + 4.0, 76.0, 24.0);
@@ -5822,7 +5855,7 @@ impl LauncherApp {
                     76.0,
                     24.0,
                     6.0,
-                    if imp_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
+                    if imp_hov { palette::active().surface_elevated } else { palette::active().surface2 },
                 );
                 draw_rounded_rect_lines(
                     imp_x,
@@ -5831,9 +5864,9 @@ impl LauncherApp {
                     24.0,
                     6.0,
                     1.0,
-                    if imp_hov { palette::ACCENT } else { palette::LINE2 },
+                    if imp_hov { palette::active().accent } else { palette::active().line2 },
                 );
-                fonts.draw(t("action_import"), imp_x + 12.0, py + 19.5, 11.0, palette::ACCENT3, true);
+                fonts.draw(t("action_import"), imp_x + 12.0, py + 19.5, 11.0, palette::active().accent3, true);
                 if clicked && imp_hov {
                     to_import = Some(inst.clone());
                 }
@@ -5847,24 +5880,24 @@ impl LauncherApp {
         cy += prism_card_h + 18.0;
 
         // Card 1: GitHub Self-Updater
-        draw_rounded_rect(ix, cy, iw, updater_card_h, 16.0, palette::SURFACE);
-        draw_rounded_rect_lines(ix, cy, iw, updater_card_h, 16.0, 1.0, palette::LINE2);
+        draw_rounded_rect(ix, cy, iw, updater_card_h, 16.0, palette::active().surface);
+        draw_rounded_rect_lines(ix, cy, iw, updater_card_h, 16.0, 1.0, palette::active().line2);
         fonts.draw(t("settings_github_title"),
             ix + 22.0,
             cy + 32.0,
             17.0,
-            palette::TXT,
+            palette::active().txt,
             true,
         );
         let ver_badge = tf("updater_installed", &[&(CURRENT_VERSION)]);
         let vb_w = fonts.measure_mono(&ver_badge, 10.5).width + 16.0;
         let vb_x = ix + 22.0 + fonts.measure(t("settings_github_title"), 17.0, true).width + 12.0;
-        draw_rounded_rect(vb_x, cy + 16.0, vb_w, 20.0, 10.0, palette::SURFACE2);
-        draw_rounded_rect_lines(vb_x, cy + 16.0, vb_w, 20.0, 10.0, 1.0, palette::LINE2);
-        fonts.draw_mono(&ver_badge, vb_x + 8.0, cy + 30.0, 10.5, palette::ACCENT3);
+        draw_rounded_rect(vb_x, cy + 16.0, vb_w, 20.0, 10.0, palette::active().surface2);
+        draw_rounded_rect_lines(vb_x, cy + 16.0, vb_w, 20.0, 10.0, 1.0, palette::active().line2);
+        fonts.draw_mono(&ver_badge, vb_x + 8.0, cy + 30.0, 10.5, palette::active().accent3);
 
         let up_sub = truncate_text(fonts, &self.launcher_update_status, 12.0, false, iw - 280.0);
-        fonts.draw(&up_sub, ix + 22.0, cy + 54.0, 12.0, palette::MUTED, false);
+        fonts.draw(&up_sub, ix + 22.0, cy + 54.0, 12.0, palette::active().muted, false);
 
         // Top-right Check GitHub Now button
         let chk_w = 148.0;
@@ -5878,9 +5911,9 @@ impl LauncherApp {
             chk_w,
             chk_h,
             9.0,
-            palette::ACCENT3,
-            palette::ACCENT,
-            palette::ACCENT2,
+            palette::active().accent3,
+            palette::active().accent,
+            palette::active().accent2,
         );
         let chk_lbl = if self.pending_update_check.is_some() {
             t("updater_checking")
@@ -5893,7 +5926,7 @@ impl LauncherApp {
             chk_x + (chk_w - chk_tw) * 0.5,
             chk_y + 20.5,
             12.0,
-            palette::BTN_INK,
+            palette::active().btn_ink,
             true,
         );
         if clicked && chk_hov {
@@ -5910,7 +5943,7 @@ impl LauncherApp {
             prev_w,
             chk_h,
             9.0,
-            if prev_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
+            if prev_hov { palette::active().surface_elevated } else { palette::active().surface2 },
         );
         draw_rounded_rect_lines(
             prev_x,
@@ -5919,7 +5952,7 @@ impl LauncherApp {
             chk_h,
             9.0,
             1.0,
-            if prev_hov { palette::ACCENT } else { palette::LINE2 },
+            if prev_hov { palette::active().accent } else { palette::active().line2 },
         );
         let prev_lbl = if self.available_release.is_some() {
             t("updater_view_update")
@@ -5932,7 +5965,7 @@ impl LauncherApp {
             prev_x + (prev_w - prev_tw) * 0.5,
             chk_y + 20.5,
             11.5,
-            palette::TXT,
+            palette::active().txt,
             true,
         );
         if clicked && prev_hov {
@@ -5949,14 +5982,14 @@ impl LauncherApp {
             ix + 22.0,
             repo_lbl_y,
             12.0,
-            palette::MUTED,
+            palette::active().muted,
             false,
         );
         let rbox_y = repo_lbl_y + 10.0;
         let rbox_w = iw - 44.0;
         let rbox_h = 34.0;
         let rbox_hov = point_in(mx, my, ix + 22.0, rbox_y, rbox_w, rbox_h);
-        draw_rounded_rect(ix + 22.0, rbox_y, rbox_w, rbox_h, 9.0, palette::BG2);
+        draw_rounded_rect(ix + 22.0, rbox_y, rbox_w, rbox_h, 9.0, palette::active().bg2);
         draw_rounded_rect_lines(
             ix + 22.0,
             rbox_y,
@@ -5965,11 +5998,11 @@ impl LauncherApp {
             9.0,
             if self.settings_repo_focused { 1.5 } else { 1.0 },
             if self.settings_repo_focused {
-                palette::ACCENT
+                palette::active().accent
             } else if rbox_hov {
-                palette::LINE_STRONG
+                palette::active().line_strong
             } else {
-                palette::LINE2
+                palette::active().line2
             },
         );
         let r_caret = if self.settings_repo_focused && ((self.time * 2.2) as i32 % 2 == 0) {
@@ -5994,9 +6027,9 @@ impl LauncherApp {
             rbox_y + 22.0,
             12.5,
             if self.config.github_repo.is_empty() && !self.settings_repo_focused {
-                palette::FAINT
+                palette::active().faint
             } else {
-                palette::TXT
+                palette::active().txt
             },
             false,
         );
@@ -6015,34 +6048,34 @@ impl LauncherApp {
             ix + 22.0,
             rbox_y + 52.0,
             11.0,
-            palette::FAINT,
+            palette::active().faint,
             false,
         );
 
         cy += updater_card_h + 18.0;
 
         // Card: Report a problem (GitHub issue with the launcher data)
-        draw_rounded_rect(ix, cy, iw, report_card_h, 16.0, palette::SURFACE);
-        draw_rounded_rect_lines(ix, cy, iw, report_card_h, 16.0, 1.0, palette::LINE2);
-        fonts.draw(t("report_card_title"), ix + 22.0, cy + 30.0, 17.0, palette::TXT, true);
+        draw_rounded_rect(ix, cy, iw, report_card_h, 16.0, palette::active().surface);
+        draw_rounded_rect_lines(ix, cy, iw, report_card_h, 16.0, 1.0, palette::active().line2);
+        fonts.draw(t("report_card_title"), ix + 22.0, cy + 30.0, 17.0, palette::active().txt, true);
         let rep_btn_w = 172.0;
         let rep_btn_h = 34.0;
         let rep_btn_x = ix + iw - rep_btn_w - 20.0;
         let rep_btn_y = cy + 20.0;
         let rep_btn_hov = point_in(mx, my, rep_btn_x, rep_btn_y, rep_btn_w, rep_btn_h);
         let rep_desc = truncate_text(fonts, t("report_card_desc"), 12.0, false, iw - 250.0);
-        fonts.draw(&rep_desc, ix + 22.0, cy + 52.0, 12.0, palette::MUTED, false);
+        fonts.draw(&rep_desc, ix + 22.0, cy + 52.0, 12.0, palette::active().muted, false);
         let rep_note = truncate_text(fonts, t("report_not_included"), 11.0, false, iw - 250.0);
-        fonts.draw(&rep_note, ix + 22.0, cy + 74.0, 11.0, palette::FAINT, false);
+        fonts.draw(&rep_note, ix + 22.0, cy + 74.0, 11.0, palette::active().faint, false);
         draw_rounded_rect_gradient(
             rep_btn_x,
             rep_btn_y,
             rep_btn_w,
             rep_btn_h,
             9.0,
-            palette::ACCENT3,
-            palette::ACCENT,
-            palette::ACCENT2,
+            palette::active().accent3,
+            palette::active().accent,
+            palette::active().accent2,
         );
         let rep_lbl = t("report_open_btn");
         let rep_tw = fonts.measure(rep_lbl, 12.5, true).width;
@@ -6051,7 +6084,7 @@ impl LauncherApp {
             rep_btn_x + (rep_btn_w - rep_tw) * 0.5,
             rep_btn_y + 21.5,
             12.5,
-            palette::BTN_INK,
+            palette::active().btn_ink,
             true,
         );
         if clicked && rep_btn_hov {
@@ -6062,39 +6095,39 @@ impl LauncherApp {
 
         // Card 2: Launcher Preferences
         let card1_h = prefs_card_h;
-        draw_rounded_rect(ix, cy, iw, card1_h, 16.0, palette::SURFACE);
-        draw_rounded_rect_lines(ix, cy, iw, card1_h, 16.0, 1.0, palette::LINE2);
-        fonts.draw(t("settings_title"), ix + 22.0, cy + 32.0, 17.0, palette::TXT, true);
+        draw_rounded_rect(ix, cy, iw, card1_h, 16.0, palette::active().surface);
+        draw_rounded_rect_lines(ix, cy, iw, card1_h, 16.0, 1.0, palette::active().line2);
+        fonts.draw(t("settings_title"), ix + 22.0, cy + 32.0, 17.0, palette::active().txt, true);
 
         let t1_y = cy + 56.0;
-        fonts.draw(t("settings_updates_title"), ix + 22.0, t1_y + 18.0, 14.0, palette::TXT, false);
-        fonts.draw(t("settings_updates_desc"), ix + 22.0, t1_y + 36.0, 12.0, palette::MUTED, false);
+        fonts.draw(t("settings_updates_title"), ix + 22.0, t1_y + 18.0, 14.0, palette::active().txt, false);
+        fonts.draw(t("settings_updates_desc"), ix + 22.0, t1_y + 36.0, 12.0, palette::active().muted, false);
         if draw_toggle(ix + iw - 70.0, t1_y + 10.0, self.config.auto_check_updates, mx, my, clicked) {
             self.config.auto_check_updates = !self.config.auto_check_updates;
             self.save();
         }
 
-        draw_line(ix + 22.0, t1_y + 52.0, ix + iw - 22.0, t1_y + 52.0, 1.0, palette::LINE);
+        draw_line(ix + 22.0, t1_y + 52.0, ix + iw - 22.0, t1_y + 52.0, 1.0, palette::active().line);
 
         let t2_y = t1_y + 62.0;
-        fonts.draw(t("settings_minimize_title"), ix + 22.0, t2_y + 18.0, 14.0, palette::TXT, false);
-        fonts.draw(t("settings_minimize_desc"), ix + 22.0, t2_y + 36.0, 12.0, palette::MUTED, false);
+        fonts.draw(t("settings_minimize_title"), ix + 22.0, t2_y + 18.0, 14.0, palette::active().txt, false);
+        fonts.draw(t("settings_minimize_desc"), ix + 22.0, t2_y + 36.0, 12.0, palette::active().muted, false);
         if draw_toggle(ix + iw - 70.0, t2_y + 10.0, self.config.minimize_on_launch, mx, my, clicked) {
             self.config.minimize_on_launch = !self.config.minimize_on_launch;
             self.save();
         }
 
-        draw_line(ix + 22.0, t2_y + 52.0, ix + iw - 22.0, t2_y + 52.0, 1.0, palette::LINE);
+        draw_line(ix + 22.0, t2_y + 52.0, ix + iw - 22.0, t2_y + 52.0, 1.0, palette::active().line);
 
         let t3_y = t2_y + 62.0;
-        fonts.draw(t("settings_channel"), ix + 22.0, t3_y + 18.0, 14.0, palette::TXT, false);
+        fonts.draw(t("settings_channel"), ix + 22.0, t3_y + 18.0, 14.0, palette::active().txt, false);
         let ch_btn_x = ix + iw - 144.0;
         let ch_hov = point_in(mx, my, ch_btn_x, t3_y, 122.0, 30.0);
-        draw_rounded_rect(ch_btn_x, t3_y, 122.0, 30.0, 8.0, palette::SURFACE2);
-        draw_rounded_rect_lines(ch_btn_x, t3_y, 122.0, 30.0, 8.0, 1.0, if ch_hov { palette::ACCENT } else { palette::LINE2 });
+        draw_rounded_rect(ch_btn_x, t3_y, 122.0, 30.0, 8.0, palette::active().surface2);
+        draw_rounded_rect_lines(ch_btn_x, t3_y, 122.0, 30.0, 8.0, 1.0, if ch_hov { palette::active().accent } else { palette::active().line2 });
         let ch_lbl = tf("updates_channel", &[&(self.config.release_channel)]);
         let tw = fonts.measure(&ch_lbl, 12.0, true).width;
-        fonts.draw(&ch_lbl, ch_btn_x + (122.0 - tw) * 0.5, t3_y + 19.5, 12.0, palette::ACCENT3, true);
+        fonts.draw(&ch_lbl, ch_btn_x + (122.0 - tw) * 0.5, t3_y + 19.5, 12.0, palette::active().accent3, true);
         if clicked && ch_hov {
             self.config.release_channel = if self.config.release_channel == "Stable" {
                 "Beta".to_string()
@@ -6107,10 +6140,10 @@ impl LauncherApp {
         cy += card1_h + 18.0;
 
         // Language card: the languages come from the files in assets/i18n
-        draw_rounded_rect(ix, cy, iw, lang_card_h, 16.0, palette::SURFACE);
-        draw_rounded_rect_lines(ix, cy, iw, lang_card_h, 16.0, 1.0, palette::LINE2);
-        fonts.draw(t("settings_language_title"), ix + 22.0, cy + 32.0, 17.0, palette::TXT, true);
-        fonts.draw(t("settings_language_desc"), ix + 22.0, cy + 54.0, 12.0, palette::MUTED, false);
+        draw_rounded_rect(ix, cy, iw, lang_card_h, 16.0, palette::active().surface);
+        draw_rounded_rect_lines(ix, cy, iw, lang_card_h, 16.0, 1.0, palette::active().line2);
+        fonts.draw(t("settings_language_title"), ix + 22.0, cy + 32.0, 17.0, palette::active().txt, true);
+        fonts.draw(t("settings_language_desc"), ix + 22.0, cy + 54.0, 12.0, palette::active().muted, false);
 
         let mut language_options: Vec<(String, String)> = vec![(
             crate::i18n::SYSTEM_LANGUAGE.to_string(),
@@ -6138,12 +6171,12 @@ impl LauncherApp {
                     chip_w,
                     32.0,
                     9.0,
-                    palette::ACCENT3,
-                    palette::ACCENT,
-                    palette::ACCENT2,
+                    palette::active().accent3,
+                    palette::active().accent,
+                    palette::active().accent2,
                 );
             } else {
-                draw_rounded_rect(lang_x, lang_y, chip_w, 32.0, 9.0, palette::SURFACE2);
+                draw_rounded_rect(lang_x, lang_y, chip_w, 32.0, 9.0, palette::active().surface2);
                 draw_rounded_rect_lines(
                     lang_x,
                     lang_y,
@@ -6151,7 +6184,7 @@ impl LauncherApp {
                     32.0,
                     9.0,
                     1.0,
-                    if chip_hov { palette::ACCENT } else { palette::LINE2 },
+                    if chip_hov { palette::active().accent } else { palette::active().line2 },
                 );
             }
             let tw = fonts.measure(label, 12.5, true).width;
@@ -6161,9 +6194,9 @@ impl LauncherApp {
                 lang_y + 21.0,
                 12.5,
                 if selected {
-                    palette::BTN_INK
+                    palette::active().btn_ink
                 } else {
-                    palette::TXT
+                    palette::active().txt
                 },
                 true,
             );
@@ -6177,48 +6210,114 @@ impl LauncherApp {
             crate::i18n::set_language(&crate::i18n::resolve(&self.config.language));
             self.refresh_language_texts();
             self.save();
-            self.push_toast(tf("toast_language_changed", &[&(label)]), palette::ONLINE);
+            self.push_toast(tf("toast_language_changed", &[&(label)]), palette::active().online);
         }
 
         cy += lang_card_h + 18.0;
 
-        // Card 2: Tovie.it.com Night Theme Showcase
+        // Card: Appearance (theme switch + active palette tokens)
         let card2_h = theme_card_h;
-        draw_rounded_rect(ix, cy, iw, card2_h, 16.0, palette::SURFACE);
-        draw_rounded_rect_lines(ix, cy, iw, card2_h, 16.0, 1.0, palette::LINE2);
-        fonts.draw(t("settings_theme_title"), ix + 22.0, cy + 32.0, 17.0, palette::TXT, true);
-        fonts.draw(t("settings_theme_desc"), ix + 22.0, cy + 54.0, 12.5, palette::MUTED, false);
+        draw_rounded_rect(ix, cy, iw, card2_h, 16.0, palette::active().surface);
+        draw_rounded_rect_lines(ix, cy, iw, card2_h, 16.0, 1.0, palette::active().line2);
+        fonts.draw(t("settings_theme_title"), ix + 22.0, cy + 32.0, 17.0, palette::active().txt, true);
+        fonts.draw(t("settings_theme_desc"), ix + 22.0, cy + 54.0, 12.0, palette::active().muted, false);
 
+        let theme_options = [
+            ("dark", t("settings_theme_dark")),
+            ("light", t("settings_theme_light")),
+            (crate::theme::SYSTEM_THEME, t("settings_theme_system")),
+        ];
+        let mut picked_theme: Option<(String, &'static str)> = None;
+        let mut th_x = ix + 22.0;
+        let th_y = cy + 70.0;
+        for (code, label) in theme_options {
+            let chip_w = fonts.measure(label, 12.5, true).width + 30.0;
+            let selected = self.config.theme.eq_ignore_ascii_case(code);
+            let chip_hov = point_in(mx, my, th_x, th_y, chip_w, 32.0);
+            if selected {
+                draw_rounded_rect_gradient(
+                    th_x,
+                    th_y,
+                    chip_w,
+                    32.0,
+                    9.0,
+                    palette::active().accent3,
+                    palette::active().accent,
+                    palette::active().accent2,
+                );
+            } else {
+                draw_rounded_rect(th_x, th_y, chip_w, 32.0, 9.0, palette::active().surface2);
+                draw_rounded_rect_lines(
+                    th_x,
+                    th_y,
+                    chip_w,
+                    32.0,
+                    9.0,
+                    1.0,
+                    if chip_hov { palette::active().accent } else { palette::active().line2 },
+                );
+            }
+            let tw = fonts.measure(label, 12.5, true).width;
+            fonts.draw(
+                label,
+                th_x + (chip_w - tw) * 0.5,
+                th_y + 21.0,
+                12.5,
+                if selected {
+                    palette::active().btn_ink
+                } else {
+                    palette::active().txt
+                },
+                true,
+            );
+            if clicked && chip_hov && !selected {
+                picked_theme = Some((code.to_string(), label));
+            }
+            th_x += chip_w + 10.0;
+        }
+        if let Some((code, label)) = picked_theme {
+            self.config.theme = code;
+            crate::theme::palette::set_mode(crate::theme::resolve_theme(&self.config.theme));
+            crate::window::apply_theme_frame();
+            self.save();
+            self.push_toast(
+                tf("toast_theme_changed", &[&label]),
+                palette::active().online,
+            );
+        }
+
+        let p = palette::active();
         let swatches = [
-            ("BG", "#0e0b08", palette::BG),
-            ("Surface", "#1a140e", palette::SURFACE2),
-            ("Champagne", "#f3c98b", palette::ACCENT3),
-            ("Amber", "#e6a96b", palette::ACCENT),
-            ("Copper", "#d9824f", palette::ACCENT2),
-            ("Cream Ink", "#f2e9dd", palette::TXT),
+            (t("settings_theme_swatch_bg"), p.bg),
+            (t("settings_theme_swatch_surface"), p.surface2),
+            (t("settings_theme_swatch_accent_hi"), p.accent3),
+            (t("settings_theme_swatch_accent"), p.accent),
+            (t("settings_theme_swatch_accent_lo"), p.accent2),
+            (t("settings_theme_swatch_text"), p.txt),
         ];
         let sw_w = ((iw - 44.0) - 5.0 * 12.0) / 6.0;
-        for (i, (name, hex_s, col)) in swatches.iter().enumerate() {
+        for (i, (name, col)) in swatches.iter().enumerate() {
             let sx = ix + 22.0 + i as f32 * (sw_w + 12.0);
-            let sy = cy + 74.0;
+            let sy = cy + 122.0;
             draw_rounded_rect(sx, sy, sw_w, 34.0, 8.0, *col);
-            draw_rounded_rect_lines(sx, sy, sw_w, 34.0, 8.0, 1.0, palette::LINE2);
-            fonts.draw(name, sx, sy + 50.0, 11.5, palette::TXT, true);
-            fonts.draw_mono(hex_s, sx, sy + 64.0, 10.5, palette::FAINT);
+            draw_rounded_rect_lines(sx, sy, sw_w, 34.0, 8.0, 1.0, p.line2);
+            fonts.draw(name, sx, sy + 50.0, 11.5, p.txt, true);
+            let hex_s = palette::hex_code(*col);
+            fonts.draw_mono(&hex_s, sx, sy + 64.0, 10.5, p.faint);
         }
 
         cy += card2_h + 18.0;
 
         // Card 3: Reset Library
         let card3_h = storage_card_h;
-        draw_rounded_rect(ix, cy, iw, card3_h, 16.0, palette::SURFACE);
-        draw_rounded_rect_lines(ix, cy, iw, card3_h, 16.0, 1.0, palette::LINE2);
-        fonts.draw(t("settings_storage_title"), ix + 22.0, cy + 30.0, 15.0, palette::TXT, true);
-        fonts.draw(t("settings_storage_desc"), ix + 22.0, cy + 50.0, 12.0, palette::MUTED, false);
+        draw_rounded_rect(ix, cy, iw, card3_h, 16.0, palette::active().surface);
+        draw_rounded_rect_lines(ix, cy, iw, card3_h, 16.0, 1.0, palette::active().line2);
+        fonts.draw(t("settings_storage_title"), ix + 22.0, cy + 30.0, 15.0, palette::active().txt, true);
+        fonts.draw(t("settings_storage_desc"), ix + 22.0, cy + 50.0, 12.0, palette::active().muted, false);
         let rst_x = ix + iw - 148.0;
         let rst_y = cy + 20.0;
         let rst_hov = point_in(mx, my, rst_x, rst_y, 126.0, 34.0);
-        draw_rounded_rect(rst_x, rst_y, 126.0, 34.0, 9.0, palette::SURFACE2);
+        draw_rounded_rect(rst_x, rst_y, 126.0, 34.0, 9.0, palette::active().surface2);
         draw_rounded_rect_lines(
             rst_x,
             rst_y,
@@ -6226,16 +6325,16 @@ impl LauncherApp {
             34.0,
             9.0,
             1.0,
-            if rst_hov { palette::DESTRUCTIVE } else { palette::LINE2 },
+            if rst_hov { palette::active().destructive } else { palette::active().line2 },
         );
         let rlbl = t("action_reset_defaults");
         let tw = fonts.measure(rlbl, 12.5, true).width;
-        fonts.draw(rlbl, rst_x + (126.0 - tw) * 0.5, rst_y + 21.5, 12.5, palette::DESTRUCTIVE, true);
+        fonts.draw(rlbl, rst_x + (126.0 - tw) * 0.5, rst_y + 21.5, 12.5, palette::active().destructive, true);
         if clicked && rst_hov {
             self.entries = default_entries(self.persist_changes);
             self.selected_id = self.entries[0].id.clone();
             self.save();
-            self.push_toast(t("toast_restored_defaults"), palette::ACCENT3);
+            self.push_toast(t("toast_restored_defaults"), palette::active().accent3);
         }
 
         self.hud.hero_drawn = true;
@@ -6253,8 +6352,8 @@ impl LauncherApp {
         my: f32,
         clicked: bool,
     ) {
-        draw_rectangle(x, y, w, h, palette::BG2);
-        draw_line(x, y, x + w, y, 1.0, palette::LINE);
+        draw_rectangle(x, y, w, h, palette::active().bg2);
+        draw_line(x, y, x + w, y, 1.0, palette::active().line);
 
         let left = t("status_shortcuts");
         let left_w = fonts.measure(left, 11.0, false).width;
@@ -6286,7 +6385,7 @@ impl LauncherApp {
                 rx,
                 y + 19.0,
                 11.0,
-                if hov { palette::ACCENT3 } else { palette::ACCENT },
+                if hov { palette::active().accent3 } else { palette::active().accent },
                 true,
             );
             if clicked && hov {
@@ -6295,7 +6394,7 @@ impl LauncherApp {
         }
         if show_left {
             // MUTED, not FAINT: FAINT on the bar was 5.50:1, this is 8.16:1.
-            fonts.draw(left, x + BAR_INSET, y + 19.0, 11.0, palette::MUTED, false);
+            fonts.draw(left, x + BAR_INSET, y + 19.0, 11.0, palette::active().muted, false);
         }
         if show_right {
             fonts.draw(
@@ -6303,7 +6402,7 @@ impl LauncherApp {
                 x + w - link_space - rw - BAR_INSET,
                 y + 19.0,
                 11.0,
-                palette::MUTED,
+                palette::active().muted,
                 false,
             );
         }
@@ -6323,7 +6422,7 @@ impl LauncherApp {
                 copy_to_clipboard(address);
             }
             let message = tf("toast_copied_ip", &[&address]);
-            self.push_toast(message, palette::ONLINE);
+            self.push_toast(message, palette::active().online);
         }
         true
     }
@@ -6342,25 +6441,25 @@ impl LauncherApp {
             Rect::new(sw - width - 22.0, bottom_y - 54.0, width, 40.0)
         };
 
-        draw_rounded_rect(bx, by, bw, bh, 11.0, with_alpha(palette::SURFACE_ELEVATED, 0.96 * alpha));
-        draw_rounded_rect_lines(bx, by, bw, bh, 11.0, 1.2, with_alpha(palette::LINE_STRONG, alpha));
+        draw_rounded_rect(bx, by, bw, bh, 11.0, with_alpha(palette::active().surface_elevated, 0.96 * alpha));
+        draw_rounded_rect_lines(bx, by, bw, bh, 11.0, 1.2, with_alpha(palette::active().line_strong, alpha));
         draw_rounded_rect(bx + 4.0, by + 8.0, 4.0, bh - 16.0, 2.0, with_alpha(toast.accent, alpha));
         if let Some(layout) = manual {
             for (i, line) in layout.lines.iter().enumerate() {
-                fonts.draw(line, bx + 18.0, by + 20.0 + 17.0 * i as f32, 13.0, with_alpha(palette::TXT, alpha), false);
+                fonts.draw(line, bx + 18.0, by + 20.0 + 17.0 * i as f32, 13.0, with_alpha(palette::active().txt, alpha), false);
             }
             let Rect { x, y, w, h } = layout.copy;
             let hover = pointer.is_some_and(|(mx, my)| point_in(mx, my, x, y, w, h));
-            let bg = if hover { palette::SURFACE_ELEVATED } else { palette::SURFACE2 };
-            let border = if hover { palette::ACCENT } else { palette::LINE2 };
+            let bg = if hover { palette::active().surface_elevated } else { palette::active().surface2 };
+            let border = if hover { palette::active().accent } else { palette::active().line2 };
             draw_rounded_rect(x, y, w, h, 8.0, with_alpha(bg, alpha));
             draw_rounded_rect_lines(x, y, w, h, 8.0, 1.0, with_alpha(border, alpha));
             let label = t("action_copy_ip");
             let tw = fonts.measure(label, 12.0, true).width;
-            fonts.draw(label, x + (w - tw) * 0.5, y + 17.0, 12.0, with_alpha(palette::TXT, alpha), true);
+            fonts.draw(label, x + (w - tw) * 0.5, y + 17.0, 12.0, with_alpha(palette::active().txt, alpha), true);
         } else {
             let msg = truncate_text(fonts, &toast.message, 13.0, false, bw - 30.0);
-            fonts.draw(&msg, bx + 18.0, by + 25.0, 13.0, with_alpha(palette::TXT, alpha), false);
+            fonts.draw(&msg, bx + 18.0, by + 25.0, 13.0, with_alpha(palette::active().txt, alpha), false);
         }
     }
 
@@ -6377,24 +6476,24 @@ impl LauncherApp {
         my: f32,
         clicked: bool,
     ) {
-        draw_rectangle(0.0, 0.0, sw, sh, palette::SCRIM);
+        draw_rectangle(0.0, 0.0, sw, sh, palette::active().scrim);
 
         let mw = 640.0;
         let mh = 504.0;
         let mx0 = (sw - mw) * 0.5;
         let my0 = (sh - mh) * 0.5;
 
-        draw_rounded_rect(mx0, my0, mw, mh, 18.0, palette::SURFACE);
-        draw_rounded_rect_lines(mx0, my0, mw, mh, 18.0, 1.2, palette::LINE2);
+        draw_rounded_rect(mx0, my0, mw, mh, 18.0, palette::active().surface);
+        draw_rounded_rect_lines(mx0, my0, mw, mh, 18.0, 1.2, palette::active().line2);
         draw_rounded_rect_gradient(
             mx0 + 24.0,
             my0 + 1.0,
             mw - 48.0,
             3.0,
             1.5,
-            palette::ACCENT3,
-            palette::ACCENT,
-            palette::ACCENT2,
+            palette::active().accent3,
+            palette::active().accent,
+            palette::active().accent2,
         );
 
         let dl_snap = self
@@ -6427,30 +6526,30 @@ impl LauncherApp {
                 bw,
                 22.0,
                 11.0,
-                palette::ACCENT3,
-                palette::ACCENT,
-                palette::ACCENT2,
+                palette::active().accent3,
+                palette::active().accent,
+                palette::active().accent2,
             );
-            fonts.draw(badge_lbl, mx0 + 34.0, top_y + 15.0, 10.5, palette::BTN_INK, true);
+            fonts.draw(badge_lbl, mx0 + 34.0, top_y + 15.0, 10.5, palette::active().btn_ink, true);
 
             if rel.prerelease {
                 let px = mx0 + 24.0 + bw + 8.0;
-                draw_rounded_rect(px, top_y, 78.0, 22.0, 11.0, palette::UPDATE_BG);
-                draw_rounded_rect_lines(px, top_y, 78.0, 22.0, 11.0, 1.0, palette::ACCENT);
-                fonts.draw(t("settings_beta"), px + 22.0, top_y + 15.0, 10.0, palette::ACCENT3, true);
+                draw_rounded_rect(px, top_y, 78.0, 22.0, 11.0, palette::active().update_bg);
+                draw_rounded_rect_lines(px, top_y, 78.0, 22.0, 11.0, 1.0, palette::active().accent);
+                fonts.draw(t("settings_beta"), px + 22.0, top_y + 15.0, 10.0, palette::active().accent3, true);
             }
 
             // Version jump pill top-right
             let ver_pill = tf("updates_jump", &[&(CURRENT_VERSION), &(rel.version)]);
             let vp_w = fonts.measure_mono(&ver_pill, 11.5).width + 22.0;
             let vp_x = mx0 + mw - vp_w - 24.0;
-            draw_rounded_rect(vp_x, top_y, vp_w, 24.0, 12.0, palette::BG2);
-            draw_rounded_rect_lines(vp_x, top_y, vp_w, 24.0, 12.0, 1.0, palette::ACCENT);
-            fonts.draw_mono(&ver_pill, vp_x + 11.0, top_y + 16.0, 11.5, palette::ACCENT3);
+            draw_rounded_rect(vp_x, top_y, vp_w, 24.0, 12.0, palette::active().bg2);
+            draw_rounded_rect_lines(vp_x, top_y, vp_w, 24.0, 12.0, 1.0, palette::active().accent);
+            fonts.draw_mono(&ver_pill, vp_x + 11.0, top_y + 16.0, 11.5, palette::active().accent3);
 
             // Release title & repository subtitle
             let title_t = truncate_text(fonts, &rel.title, 20.0, true, mw - 48.0);
-            fonts.draw(&title_t, mx0 + 24.0, my0 + 70.0, 20.0, palette::TXT, true);
+            fonts.draw(&title_t, mx0 + 24.0, my0 + 70.0, 20.0, palette::active().txt, true);
 
             let meta = if rel.published_at.is_empty() {
                 tf("update_source", &[&(rel.repo)])
@@ -6458,14 +6557,14 @@ impl LauncherApp {
                 tf("update_source_released", &[&(rel.repo), &(rel.published_at)])
             };
             let meta_t = truncate_text(fonts, &meta, 12.0, false, mw - 48.0);
-            fonts.draw(&meta_t, mx0 + 24.0, my0 + 91.0, 12.0, palette::MUTED, false);
+            fonts.draw(&meta_t, mx0 + 24.0, my0 + 91.0, 12.0, palette::active().muted, false);
 
             // Changelog section header & recessed scrollable box
             fonts.draw(t("updates_changelog_title"),
                 mx0 + 24.0,
                 my0 + 118.0,
                 12.5,
-                palette::ACCENT,
+                palette::active().accent,
                 true,
             );
 
@@ -6473,8 +6572,8 @@ impl LauncherApp {
             let box_y = my0 + 126.0;
             let box_w = mw - 48.0;
             let box_h = 216.0;
-            draw_rounded_rect(box_x, box_y, box_w, box_h, 12.0, palette::BG2);
-            draw_rounded_rect_lines(box_x, box_y, box_w, box_h, 12.0, 1.0, palette::LINE2);
+            draw_rounded_rect(box_x, box_y, box_w, box_h, 12.0, palette::active().bg2);
+            draw_rounded_rect_lines(box_x, box_y, box_w, box_h, 12.0, 1.0, palette::active().line2);
 
             // Build wrapped visual lines from release markdown
             struct DisplayRow {
@@ -6532,15 +6631,15 @@ impl LauncherApp {
                 let baseline = cur_y + 14.0;
                 if baseline >= min_vis_y + 10.0 && baseline <= max_vis_y {
                     if r.is_heading {
-                        fonts.draw(&r.text, box_x + 14.0, baseline, 13.0, palette::ACCENT3, true);
+                        fonts.draw(&r.text, box_x + 14.0, baseline, 13.0, palette::active().accent3, true);
                     } else if !r.text.is_empty() {
                         if r.is_bullet_start {
-                            draw_circle(box_x + 18.0, baseline - 4.0, 2.5, palette::ACCENT);
+                            draw_circle(box_x + 18.0, baseline - 4.0, 2.5, palette::active().accent);
                         }
                         let col = if r.indent > 0.0 {
-                            palette::TXT
+                            palette::active().txt
                         } else {
-                            palette::MUTED
+                            palette::active().muted
                         };
                         fonts.draw(&r.text, box_x + 14.0 + r.indent, baseline, 12.5, col, false);
                     }
@@ -6553,17 +6652,17 @@ impl LauncherApp {
                 let track_x = box_x + box_w - 8.0;
                 let track_y = box_y + 10.0;
                 let track_h = box_h - 20.0;
-                draw_rounded_rect(track_x, track_y, 3.0, track_h, 1.5, palette::SURFACE2);
+                draw_rounded_rect(track_x, track_y, 3.0, track_h, 1.5, palette::active().surface2);
                 let thumb_h = (track_h * (view_h / total_content_h.max(1.0))).clamp(24.0, track_h);
                 let thumb_y = track_y + (track_h - thumb_h) * (um.scroll_y / max_scroll);
-                draw_rounded_rect(track_x, thumb_y, 3.0, thumb_h, 1.5, palette::ACCENT);
+                draw_rounded_rect(track_x, thumb_y, 3.0, thumb_h, 1.5, palette::active().accent);
             }
 
             // Package details OR active download progress bar
             let pkg_y = my0 + 354.0;
             if let Some(dl) = &dl_snap {
-                draw_rounded_rect(mx0 + 24.0, pkg_y, mw - 48.0, 42.0, 10.0, palette::BG2);
-                draw_rounded_rect_lines(mx0 + 24.0, pkg_y, mw - 48.0, 42.0, 10.0, 1.0, palette::ACCENT);
+                draw_rounded_rect(mx0 + 24.0, pkg_y, mw - 48.0, 42.0, 10.0, palette::active().bg2);
+                draw_rounded_rect_lines(mx0 + 24.0, pkg_y, mw - 48.0, 42.0, 10.0, 1.0, palette::active().accent);
                 let fill_w = ((mw - 48.0) * dl.ratio()).clamp(14.0, mw - 48.0);
                 draw_rounded_rect_gradient(
                     mx0 + 24.0,
@@ -6571,25 +6670,25 @@ impl LauncherApp {
                     fill_w,
                     42.0,
                     10.0,
-                    with_alpha(palette::ACCENT3, 0.32),
-                    with_alpha(palette::ACCENT, 0.28),
-                    with_alpha(palette::ACCENT2, 0.24),
+                    with_alpha(palette::active().accent3, 0.32),
+                    with_alpha(palette::active().accent, 0.28),
+                    with_alpha(palette::active().accent2, 0.24),
                 );
                 let prog = truncate_text(fonts, &dl.progress_label(), 12.5, true, mw - 72.0);
-                fonts.draw(&prog, mx0 + 38.0, pkg_y + 25.5, 12.5, palette::TXT, true);
+                fonts.draw(&prog, mx0 + 38.0, pkg_y + 25.5, 12.5, palette::active().txt, true);
             } else {
-                draw_rounded_rect(mx0 + 24.0, pkg_y, mw - 48.0, 42.0, 10.0, palette::SURFACE2);
-                draw_rounded_rect_lines(mx0 + 24.0, pkg_y, mw - 48.0, 42.0, 10.0, 1.0, palette::LINE);
+                draw_rounded_rect(mx0 + 24.0, pkg_y, mw - 48.0, 42.0, 10.0, palette::active().surface2);
+                draw_rounded_rect_lines(mx0 + 24.0, pkg_y, mw - 48.0, 42.0, 10.0, 1.0, palette::active().line);
                 if let Some(asset) = &rel.asset {
                     let pkg_line = format!("{}  ({})", asset.name, format_bytes(asset.size_bytes));
                     let pkg_t = truncate_text(fonts, &pkg_line, 12.0, true, mw - 76.0);
-                    fonts.draw(&pkg_t, mx0 + 36.0, pkg_y + 18.0, 12.0, palette::TXT, true);
+                    fonts.draw(&pkg_t, mx0 + 36.0, pkg_y + 18.0, 12.0, palette::active().txt, true);
                     fonts.draw(
                         t(asset.kind.hint_key()),
                         mx0 + 36.0,
                         pkg_y + 34.0,
                         11.0,
-                        palette::MUTED,
+                        palette::active().muted,
                         false,
                     );
                 } else {
@@ -6597,14 +6696,14 @@ impl LauncherApp {
                         mx0 + 36.0,
                         pkg_y + 18.0,
                         12.0,
-                        palette::ACCENT3,
+                        palette::active().accent3,
                         true,
                     );
                     fonts.draw(t("update_yes_hint"),
                         mx0 + 36.0,
                         pkg_y + 34.0,
                         11.0,
-                        palette::MUTED,
+                        palette::active().muted,
                         false,
                     );
                 }
@@ -6615,7 +6714,7 @@ impl LauncherApp {
                 mx0 + 24.0,
                 my0 + 422.0,
                 13.0,
-                palette::TXT,
+                palette::active().txt,
                 true,
             );
 
@@ -6634,27 +6733,27 @@ impl LauncherApp {
                     btn_h,
                     10.0,
                     if yes_hov {
-                        with_alpha(palette::DESTRUCTIVE, 0.30)
+                        palette::active().destructive_bg_hover
                     } else {
-                        with_alpha(palette::DESTRUCTIVE, 0.20)
+                        palette::active().destructive_bg
                     },
                 );
-                draw_rounded_rect_lines(yes_x, btn_y, yes_w, btn_h, 10.0, 1.2, palette::DESTRUCTIVE);
+                draw_rounded_rect_lines(yes_x, btn_y, yes_w, btn_h, 10.0, 1.2, palette::active().destructive);
                 let lbl = t("action_cancel_download");
                 let tw = fonts.measure(lbl, 13.0, true).width;
-                fonts.draw(lbl, yes_x + (yes_w - tw) * 0.5, btn_y + 24.0, 13.0, palette::DESTRUCTIVE, true);
+                fonts.draw(lbl, yes_x + (yes_w - tw) * 0.5, btn_y + 24.0, 13.0, palette::active().destructive, true);
                 if clicked && yes_hov {
                     cancel_download = true;
                 }
             } else {
                 let (c1, c2, c3) = if yes_hov {
                     (
-                        lerp_color(palette::ACCENT3, WHITE, 0.14),
-                        lerp_color(palette::ACCENT, WHITE, 0.10),
-                        palette::ACCENT,
+                        lerp_color(palette::active().accent3, WHITE, 0.14),
+                        lerp_color(palette::active().accent, WHITE, 0.10),
+                        palette::active().accent,
                     )
                 } else {
-                    (palette::ACCENT3, palette::ACCENT, palette::ACCENT2)
+                    (palette::active().accent3, palette::active().accent, palette::active().accent2)
                 };
                 draw_rounded_rect_gradient(yes_x, btn_y, yes_w, btn_h, 10.0, c1, c2, c3);
                 let lbl = if let Some(asset) = &rel.asset {
@@ -6663,7 +6762,7 @@ impl LauncherApp {
                     t("action_yes_github")
                 };
                 let tw = fonts.measure(lbl, 13.0, true).width;
-                fonts.draw(lbl, yes_x + (yes_w - tw) * 0.5, btn_y + 24.0, 13.0, palette::BTN_INK, true);
+                fonts.draw(lbl, yes_x + (yes_w - tw) * 0.5, btn_y + 24.0, 13.0, palette::active().btn_ink, true);
                 if clicked && yes_hov {
                     if rel.is_preview {
                         preview_confirmed = true;
@@ -6685,7 +6784,7 @@ impl LauncherApp {
                 no_w,
                 btn_h,
                 10.0,
-                if no_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
+                if no_hov { palette::active().surface_elevated } else { palette::active().surface2 },
             );
             draw_rounded_rect_lines(
                 no_x,
@@ -6694,11 +6793,11 @@ impl LauncherApp {
                 btn_h,
                 10.0,
                 1.0,
-                if no_hov { palette::ACCENT } else { palette::LINE2 },
+                if no_hov { palette::active().accent } else { palette::active().line2 },
             );
             let no_lbl = t("action_no_later");
             let no_tw = fonts.measure(no_lbl, 13.0, true).width;
-            fonts.draw(no_lbl, no_x + (no_w - no_tw) * 0.5, btn_y + 24.0, 13.0, palette::TXT, true);
+            fonts.draw(no_lbl, no_x + (no_w - no_tw) * 0.5, btn_y + 24.0, 13.0, palette::active().txt, true);
             if clicked && no_hov && !is_downloading {
                 close_later = true;
             }
@@ -6713,7 +6812,7 @@ impl LauncherApp {
                 gh_w,
                 btn_h,
                 10.0,
-                if gh_hov { palette::SURFACE_ELEVATED } else { palette::BG2 },
+                if gh_hov { palette::active().surface_elevated } else { palette::active().bg2 },
             );
             draw_rounded_rect_lines(
                 gh_x,
@@ -6722,10 +6821,10 @@ impl LauncherApp {
                 btn_h,
                 10.0,
                 1.0,
-                if gh_hov { palette::ACCENT } else { palette::LINE },
+                if gh_hov { palette::active().accent } else { palette::active().line },
             );
             let gh_tw = fonts.measure(t("action_github"), 12.0, false).width;
-            fonts.draw(t("action_github"), gh_x + (gh_w - gh_tw) * 0.5, btn_y + 23.5, 12.0, palette::MUTED, false);
+            fonts.draw(t("action_github"), gh_x + (gh_w - gh_tw) * 0.5, btn_y + 23.5, 12.0, palette::active().muted, false);
             if clicked && gh_hov {
                 open_github_url = Some(rel.html_url.clone());
             }
@@ -6740,7 +6839,7 @@ impl LauncherApp {
                     sk_w,
                     btn_h,
                     10.0,
-                    if sk_hov { palette::SURFACE_ELEVATED } else { palette::BG2 },
+                    if sk_hov { palette::active().surface_elevated } else { palette::active().bg2 },
                 );
                 draw_rounded_rect_lines(
                     sk_x,
@@ -6749,12 +6848,12 @@ impl LauncherApp {
                     btn_h,
                     10.0,
                     1.0,
-                    if sk_hov { palette::ACCENT } else { palette::LINE },
+                    if sk_hov { palette::active().accent } else { palette::active().line },
                 );
                 let sk_lbl = tf("action_skip_version", &[&(rel.version)]);
                 let sk_t = truncate_text(fonts, &sk_lbl, 11.5, false, sk_w - 12.0);
                 let sk_tw = fonts.measure(&sk_t, 11.5, false).width;
-                fonts.draw(&sk_t, sk_x + (sk_w - sk_tw) * 0.5, btn_y + 23.5, 11.5, palette::FAINT, false);
+                fonts.draw(&sk_t, sk_x + (sk_w - sk_tw) * 0.5, btn_y + 23.5, 11.5, palette::active().faint, false);
                 if clicked && sk_hov {
                     skip_version = Some(rel.version.clone());
                 }
@@ -6768,12 +6867,12 @@ impl LauncherApp {
                 }
             }
             self.active_update_download = None;
-            self.push_toast(t("toast_download_cancelled"), palette::MUTED);
+            self.push_toast(t("toast_download_cancelled"), palette::active().muted);
         }
         if preview_confirmed {
             self.update_modal = None;
             self.push_toast(t("toast_preview_release"),
-                palette::ACCENT3,
+                palette::active().accent3,
             );
         }
         if let Some(rel) = start_download_rel {
@@ -6783,7 +6882,7 @@ impl LauncherApp {
             if self.persist_changes {
                 open_url(&url);
             }
-            self.push_toast(t("toast_opened_release"), palette::ACCENT3);
+            self.push_toast(t("toast_opened_release"), palette::active().accent3);
         }
         if let Some(ver) = skip_version {
             self.config.skipped_launcher_version = Some(ver.clone());
@@ -6791,13 +6890,13 @@ impl LauncherApp {
             self.update_modal = None;
             self.push_toast(
                 tf("toast_skipped_version", &[&(ver)]),
-                palette::MUTED,
+                palette::active().muted,
             );
         }
         if close_later {
             self.update_modal = None;
             self.push_toast(t("toast_update_postponed"),
-                palette::MUTED,
+                palette::active().muted,
             );
         }
     }
@@ -6816,14 +6915,14 @@ impl LauncherApp {
         my: f32,
         clicked: bool,
     ) {
-        draw_rectangle(0.0, 0.0, sw, sh, palette::SCRIM);
+        draw_rectangle(0.0, 0.0, sw, sh, palette::active().scrim);
 
         let mw = 640.0;
         let mh = 564.0;
         let mx0 = (sw - mw) * 0.5;
         let my0 = (sh - mh) * 0.5;
 
-        draw_rounded_rect(mx0, my0, mw, mh, 18.0, palette::SURFACE);
+        draw_rounded_rect(mx0, my0, mw, mh, 18.0, palette::active().surface);
 
         // Rich StillBell environment banner header inside the StillBell Profile modal
         let is_stillbell_modal = self
@@ -6833,36 +6932,36 @@ impl LauncherApp {
             .unwrap_or(false);
         if is_stillbell_modal {
             draw_texture_cover(&assets.environment, mx0, my0, mw, 76.0, 0.50, 0.52, WHITE);
-            draw_rectangle(mx0, my0, mw, 76.0, with_alpha(palette::BG, 0.52));
+            draw_rectangle(mx0, my0, mw, 76.0, with_alpha(palette::active().bg, 0.52));
             draw_horizontal_gradient(
                 mx0,
                 my0,
-                mw * 0.65,
+                mw * 0.78,
                 76.0,
-                with_alpha(palette::SURFACE, 0.90),
-                with_alpha(palette::SURFACE, 0.15),
+                with_alpha(palette::active().surface, 0.96),
+                with_alpha(palette::active().surface, 0.62),
             );
             draw_vertical_gradient(
                 mx0,
                 my0 + 48.0,
                 mw,
                 28.0,
-                with_alpha(palette::SURFACE, 0.0),
-                palette::SURFACE,
+                with_alpha(palette::active().surface, 0.0),
+                palette::active().surface,
             );
-            mask_rounded_corners(mx0, my0, mw, mh, 18.0, palette::BG, false);
+            mask_rounded_corners(mx0, my0, mw, mh, 18.0, palette::active().bg, false);
         }
 
-        draw_rounded_rect_lines(mx0, my0, mw, mh, 18.0, 1.2, palette::LINE2);
+        draw_rounded_rect_lines(mx0, my0, mw, mh, 18.0, 1.2, palette::active().line2);
         draw_rounded_rect_gradient(
             mx0 + 24.0,
             my0 + 1.0,
             mw - 48.0,
             3.0,
             1.5,
-            palette::ACCENT3,
-            palette::ACCENT,
-            palette::ACCENT2,
+            palette::active().accent3,
+            palette::active().accent,
+            palette::active().accent2,
         );
 
         let mig_snap = self.migration_snapshot();
@@ -6885,7 +6984,7 @@ impl LauncherApp {
                 head_x,
                 my0 + 36.0,
                 19.0,
-                palette::TXT,
+                palette::active().txt,
                 true,
             );
             let sub = tf("profile_mc_line", &[&(pm.profile.mc_version), &(pm.profile.loader.display_name()), &(if pm.readiness.summary_line.is_empty() {
@@ -6894,11 +6993,11 @@ impl LauncherApp {
                     pm.readiness.summary_line.clone()
                 })]);
             let sub_t = truncate_text(fonts, &sub, 11.5, false, mw - (head_x - mx0) - 24.0);
-            fonts.draw(&sub_t, head_x, my0 + 56.0, 11.5, palette::ACCENT3, false);
+            fonts.draw(&sub_t, head_x, my0 + 56.0, 11.5, palette::active().accent3, false);
 
             // 1. RAM Allocation Presets
             let ry = my0 + 78.0;
-            fonts.draw(t("profile_ram"), mx0 + 24.0, ry + 14.0, 12.0, palette::MUTED, false);
+            fonts.draw(t("profile_ram"), mx0 + 24.0, ry + 14.0, 12.0, palette::active().muted, false);
             let ram_opts = [4096u32, 6144, 8192, 12288, 16384];
             let mut rx = mx0 + 24.0;
             for mb in ram_opts {
@@ -6907,14 +7006,14 @@ impl LauncherApp {
                 let active = pm.profile.max_ram_mb == mb;
                 let hov = point_in(mx, my, rx, ry + 22.0, bw, 30.0);
                 if active {
-                    draw_rounded_rect_gradient(rx, ry + 22.0, bw, 30.0, 8.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
+                    draw_rounded_rect_gradient(rx, ry + 22.0, bw, 30.0, 8.0, palette::active().accent3, palette::active().accent, palette::active().accent2);
                     let tw = fonts.measure(&lbl, 12.0, true).width;
-                    fonts.draw(&lbl, rx + (bw - tw) * 0.5, ry + 41.0, 12.0, palette::BTN_INK, true);
+                    fonts.draw(&lbl, rx + (bw - tw) * 0.5, ry + 41.0, 12.0, palette::active().btn_ink, true);
                 } else {
-                    draw_rounded_rect(rx, ry + 22.0, bw, 30.0, 8.0, if hov { palette::SURFACE_ELEVATED } else { palette::BG2 });
-                    draw_rounded_rect_lines(rx, ry + 22.0, bw, 30.0, 8.0, 1.0, if hov { palette::ACCENT } else { palette::LINE2 });
+                    draw_rounded_rect(rx, ry + 22.0, bw, 30.0, 8.0, if hov { palette::active().surface_elevated } else { palette::active().bg2 });
+                    draw_rounded_rect_lines(rx, ry + 22.0, bw, 30.0, 8.0, 1.0, if hov { palette::active().accent } else { palette::active().line2 });
                     let tw = fonts.measure(&lbl, 12.0, false).width;
-                    fonts.draw(&lbl, rx + (bw - tw) * 0.5, ry + 41.0, 12.0, palette::TXT, false);
+                    fonts.draw(&lbl, rx + (bw - tw) * 0.5, ry + 41.0, 12.0, palette::active().txt, false);
                 }
                 if clicked && hov {
                     pm.profile.max_ram_mb = mb;
@@ -6924,7 +7023,7 @@ impl LauncherApp {
 
             // 2. GC Mode selector
             let gy = my0 + 144.0;
-            fonts.draw(t("profile_gc"), mx0 + 24.0, gy + 14.0, 12.0, palette::MUTED, false);
+            fonts.draw(t("profile_gc"), mx0 + 24.0, gy + 14.0, 12.0, palette::active().muted, false);
             let mut gx = mx0 + 24.0;
             for mode in [GcMode::G1Gc, GcMode::Zgc, GcMode::LowMemory] {
                 let lbl = mode.label();
@@ -6932,12 +7031,12 @@ impl LauncherApp {
                 let active = pm.profile.gc_mode == mode;
                 let hov = point_in(mx, my, gx, gy + 22.0, bw, 30.0);
                 if active {
-                    draw_rounded_rect_gradient(gx, gy + 22.0, bw, 30.0, 8.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
-                    fonts.draw(lbl, gx + 12.0, gy + 41.0, 12.0, palette::BTN_INK, true);
+                    draw_rounded_rect_gradient(gx, gy + 22.0, bw, 30.0, 8.0, palette::active().accent3, palette::active().accent, palette::active().accent2);
+                    fonts.draw(lbl, gx + 12.0, gy + 41.0, 12.0, palette::active().btn_ink, true);
                 } else {
-                    draw_rounded_rect(gx, gy + 22.0, bw, 30.0, 8.0, if hov { palette::SURFACE_ELEVATED } else { palette::BG2 });
-                    draw_rounded_rect_lines(gx, gy + 22.0, bw, 30.0, 8.0, 1.0, if hov { palette::ACCENT } else { palette::LINE2 });
-                    fonts.draw(lbl, gx + 12.0, gy + 41.0, 12.0, palette::TXT, false);
+                    draw_rounded_rect(gx, gy + 22.0, bw, 30.0, 8.0, if hov { palette::active().surface_elevated } else { palette::active().bg2 });
+                    draw_rounded_rect_lines(gx, gy + 22.0, bw, 30.0, 8.0, 1.0, if hov { palette::active().accent } else { palette::active().line2 });
+                    fonts.draw(lbl, gx + 12.0, gy + 41.0, 12.0, palette::active().txt, false);
                 }
                 if clicked && hov {
                     pm.profile.gc_mode = mode;
@@ -6947,11 +7046,11 @@ impl LauncherApp {
 
             // 3. JVM Arguments input
             let jy = my0 + 210.0;
-            fonts.draw(t("profile_jvm"), mx0 + 24.0, jy + 14.0, 12.0, palette::MUTED, false);
+            fonts.draw(t("profile_jvm"), mx0 + 24.0, jy + 14.0, 12.0, palette::active().muted, false);
             let jbox_y = jy + 22.0;
             let jbox_w = mw - 48.0;
             let jhov = point_in(mx, my, mx0 + 24.0, jbox_y, jbox_w, 34.0);
-            draw_rounded_rect(mx0 + 24.0, jbox_y, jbox_w, 34.0, 9.0, palette::BG2);
+            draw_rounded_rect(mx0 + 24.0, jbox_y, jbox_w, 34.0, 9.0, palette::active().bg2);
             draw_rounded_rect_lines(
                 mx0 + 24.0,
                 jbox_y,
@@ -6959,7 +7058,7 @@ impl LauncherApp {
                 34.0,
                 9.0,
                 if pm.jvm_focused { 1.5 } else { 1.0 },
-                if pm.jvm_focused { palette::ACCENT } else if jhov { palette::LINE_STRONG } else { palette::LINE2 },
+                if pm.jvm_focused { palette::active().accent } else if jhov { palette::active().line_strong } else { palette::active().line2 },
             );
             let caret = if pm.jvm_focused && ((self.time * 2.2) as i32 % 2 == 0) { "|" } else { "" };
             let jtext = if pm.profile.custom_jvm_args.is_empty() && !pm.jvm_focused {
@@ -6972,7 +7071,7 @@ impl LauncherApp {
                 mx0 + 36.0,
                 jbox_y + 22.0,
                 12.0,
-                if pm.profile.custom_jvm_args.is_empty() && !pm.jvm_focused { palette::FAINT } else { palette::TXT },
+                if pm.profile.custom_jvm_args.is_empty() && !pm.jvm_focused { palette::active().faint } else { palette::active().txt },
             );
             if clicked {
                 pm.jvm_focused = jhov;
@@ -6981,7 +7080,7 @@ impl LauncherApp {
             // 4. Quick-Play World (for Game) or Quick-Join Server (for Server)
             let wy = my0 + 276.0;
             if pm.entry_kind == EntryKind::Game {
-                fonts.draw(t("profile_quickplay"), mx0 + 24.0, wy + 14.0, 12.0, palette::MUTED, false);
+                fonts.draw(t("profile_quickplay"), mx0 + 24.0, wy + 14.0, 12.0, palette::active().muted, false);
                 let cur_world = pm
                     .profile
                     .quick_play_world
@@ -6990,19 +7089,19 @@ impl LauncherApp {
                     .unwrap_or(t("profile_world_default"));
                 let wbtn_w = mw - 180.0;
                 let whov = point_in(mx, my, mx0 + 24.0, wy + 22.0, wbtn_w, 32.0);
-                draw_rounded_rect(mx0 + 24.0, wy + 22.0, wbtn_w, 32.0, 8.0, palette::BG2);
-                draw_rounded_rect_lines(mx0 + 24.0, wy + 22.0, wbtn_w, 32.0, 8.0, 1.0, if whov { palette::ACCENT } else { palette::LINE2 });
+                draw_rounded_rect(mx0 + 24.0, wy + 22.0, wbtn_w, 32.0, 8.0, palette::active().bg2);
+                draw_rounded_rect_lines(mx0 + 24.0, wy + 22.0, wbtn_w, 32.0, 8.0, 1.0, if whov { palette::active().accent } else { palette::active().line2 });
                 let wt = truncate_text(fonts, cur_world, 12.5, false, wbtn_w - 24.0);
-                fonts.draw(&wt, mx0 + 36.0, wy + 42.0, 12.5, palette::TXT, false);
+                fonts.draw(&wt, mx0 + 36.0, wy + 42.0, 12.5, palette::active().txt, false);
 
                 let cyc_x = mx0 + 24.0 + wbtn_w + 10.0;
                 let cyc_w = 122.0;
                 let cyc_hov = point_in(mx, my, cyc_x, wy + 22.0, cyc_w, 32.0);
-                draw_rounded_rect(cyc_x, wy + 22.0, cyc_w, 32.0, 8.0, if cyc_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 });
-                draw_rounded_rect_lines(cyc_x, wy + 22.0, cyc_w, 32.0, 8.0, 1.0, if cyc_hov { palette::ACCENT } else { palette::LINE2 });
+                draw_rounded_rect(cyc_x, wy + 22.0, cyc_w, 32.0, 8.0, if cyc_hov { palette::active().surface_elevated } else { palette::active().surface2 });
+                draw_rounded_rect_lines(cyc_x, wy + 22.0, cyc_w, 32.0, 8.0, 1.0, if cyc_hov { palette::active().accent } else { palette::active().line2 });
                 let clbl = t("action_next_world");
                 let tw = fonts.measure(clbl, 12.0, true).width;
-                fonts.draw(clbl, cyc_x + (cyc_w - tw) * 0.5, wy + 42.0, 12.0, palette::ACCENT3, true);
+                fonts.draw(clbl, cyc_x + (cyc_w - tw) * 0.5, wy + 42.0, 12.0, palette::active().accent3, true);
                 if clicked && (whov || cyc_hov) {
                     if !pm.readiness.worlds.is_empty() {
                         match &pm.profile.quick_play_world {
@@ -7022,16 +7121,16 @@ impl LauncherApp {
                     }
                 }
             } else {
-                fonts.draw(t("profile_quickjoin"), mx0 + 24.0, wy + 14.0, 12.0, palette::MUTED, false);
+                fonts.draw(t("profile_quickjoin"), mx0 + 24.0, wy + 14.0, 12.0, palette::active().muted, false);
                 let addr = pm.profile.quick_play_server.as_deref().unwrap_or(t("profile_disabled"));
-                draw_rounded_rect(mx0 + 24.0, wy + 22.0, mw - 48.0, 32.0, 8.0, palette::BG2);
-                fonts.draw_mono(addr, mx0 + 36.0, wy + 42.0, 12.0, palette::ONLINE);
+                draw_rounded_rect(mx0 + 24.0, wy + 22.0, mw - 48.0, 32.0, 8.0, palette::active().bg2);
+                fonts.draw_mono(addr, mx0 + 36.0, wy + 42.0, 12.0, palette::active().online);
             }
 
             // 5. Prism Auto-Sync & Independence Box
             let py = my0 + 344.0;
             let ph = 144.0;
-            draw_rounded_rect(mx0 + 24.0, py, mw - 48.0, ph, 12.0, palette::BG2);
+            draw_rounded_rect(mx0 + 24.0, py, mw - 48.0, ph, 12.0, palette::active().bg2);
             draw_rounded_rect_lines(
                 mx0 + 24.0,
                 py,
@@ -7039,7 +7138,7 @@ impl LauncherApp {
                 ph,
                 12.0,
                 1.0,
-                if pm.profile.standalone_migrated { palette::ONLINE } else { palette::LINE2 },
+                if pm.profile.standalone_migrated { palette::active().online } else { palette::active().line2 },
             );
 
             let mode_title = if pm.profile.standalone_migrated {
@@ -7052,12 +7151,12 @@ impl LauncherApp {
                 mx0 + 38.0,
                 py + 24.0,
                 13.0,
-                if pm.profile.standalone_migrated { palette::ONLINE } else { palette::ACCENT3 },
+                if pm.profile.standalone_migrated { palette::active().online } else { palette::active().accent3 },
                 true,
             );
 
             let dir_display = truncate_text(fonts, &pm.profile.game_dir, 10.5, false, mw - 84.0);
-            fonts.draw_mono(&dir_display, mx0 + 38.0, py + 43.0, 10.5, palette::MUTED);
+            fonts.draw_mono(&dir_display, mx0 + 38.0, py + 43.0, 10.5, palette::active().muted);
 
             // Auto-sync Prism toggle row
             let tr_y = py + 56.0;
@@ -7065,7 +7164,7 @@ impl LauncherApp {
                 mx0 + 38.0,
                 tr_y + 16.0,
                 12.0,
-                palette::TXT,
+                palette::active().txt,
                 false,
             );
             if draw_toggle(mx0 + mw - 86.0, tr_y + 2.0, pm.profile.auto_sync_prism, mx, my, clicked) {
@@ -7074,19 +7173,19 @@ impl LauncherApp {
 
             if let Some(m) = mig_snap.filter(|m| m.running) {
                 let bar_w = mw - 80.0;
-                draw_rounded_rect(mx0 + 38.0, py + 94.0, bar_w, 12.0, 6.0, palette::SURFACE);
+                draw_rounded_rect(mx0 + 38.0, py + 94.0, bar_w, 12.0, 6.0, palette::active().surface);
                 draw_rounded_rect_gradient(
                     mx0 + 38.0,
                     py + 94.0,
                     (bar_w * m.ratio()).max(14.0),
                     12.0,
                     6.0,
-                    palette::ACCENT3,
-                    palette::ACCENT,
-                    palette::ACCENT2,
+                    palette::active().accent3,
+                    palette::active().accent,
+                    palette::active().accent2,
                 );
                 let ptxt = truncate_text(fonts, &m.phase, 11.0, false, bar_w);
-                fonts.draw(&ptxt, mx0 + 38.0, py + 124.0, 11.0, palette::TXT, false);
+                fonts.draw(&ptxt, mx0 + 38.0, py + 124.0, 11.0, palette::active().txt, false);
             } else {
                 let act_w = 216.0;
                 let act_y = py + 96.0;
@@ -7097,9 +7196,9 @@ impl LauncherApp {
                     act_w,
                     32.0,
                     8.0,
-                    palette::ACCENT3,
-                    palette::ACCENT,
-                    palette::ACCENT2,
+                    palette::active().accent3,
+                    palette::active().accent,
+                    palette::active().accent2,
                 );
                 let mlbl = if pm.profile.standalone_migrated {
                     t("profile_recopy")
@@ -7107,7 +7206,7 @@ impl LauncherApp {
                     t("profile_make_standalone_copy")
                 };
                 let tw = fonts.measure(mlbl, 12.0, true).width;
-                fonts.draw(mlbl, mx0 + 38.0 + (act_w - tw) * 0.5, act_y + 20.0, 12.0, palette::BTN_INK, true);
+                fonts.draw(mlbl, mx0 + 38.0 + (act_w - tw) * 0.5, act_y + 20.0, 12.0, palette::active().btn_ink, true);
                 if clicked && act_hov {
                     start_mig_idx = Some(pm.entry_index);
                 }
@@ -7116,15 +7215,15 @@ impl LauncherApp {
                 let sy_x = mx0 + 38.0 + act_w + 10.0;
                 let sy_w = 128.0;
                 let sy_hov = point_in(mx, my, sy_x, act_y, sy_w, 32.0);
-                draw_rounded_rect(sy_x, act_y, sy_w, 32.0, 8.0, if sy_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 });
-                draw_rounded_rect_lines(sy_x, act_y, sy_w, 32.0, 8.0, 1.0, if sy_hov { palette::ACCENT } else { palette::LINE2 });
+                draw_rounded_rect(sy_x, act_y, sy_w, 32.0, 8.0, if sy_hov { palette::active().surface_elevated } else { palette::active().surface2 });
+                draw_rounded_rect_lines(sy_x, act_y, sy_w, 32.0, 8.0, 1.0, if sy_hov { palette::active().accent } else { palette::active().line2 });
                 let sylbl = if self.pending_prism_sync.is_some() {
                     t("prism_syncing")
                 } else {
                     t("prism_sync_now")
                 };
                 let tw = fonts.measure(sylbl, 11.5, true).width;
-                fonts.draw(sylbl, sy_x + (sy_w - tw) * 0.5, act_y + 20.0, 11.5, palette::ACCENT3, true);
+                fonts.draw(sylbl, sy_x + (sy_w - tw) * 0.5, act_y + 20.0, 11.5, palette::active().accent3, true);
                 if clicked && sy_hov {
                     trigger_sync_idx = Some(pm.entry_index);
                 }
@@ -7133,11 +7232,11 @@ impl LauncherApp {
                     let sw_x = sy_x + sy_w + 10.0;
                     let sw_w = 152.0;
                     let sw_hov = point_in(mx, my, sw_x, act_y, sw_w, 32.0);
-                    draw_rounded_rect(sw_x, act_y, sw_w, 32.0, 8.0, palette::SURFACE2);
-                    draw_rounded_rect_lines(sw_x, act_y, sw_w, 32.0, 8.0, 1.0, if sw_hov { palette::ACCENT } else { palette::LINE2 });
+                    draw_rounded_rect(sw_x, act_y, sw_w, 32.0, 8.0, palette::active().surface2);
+                    draw_rounded_rect_lines(sw_x, act_y, sw_w, 32.0, 8.0, 1.0, if sw_hov { palette::active().accent } else { palette::active().line2 });
                     let slbl = t("action_use_live_prism");
                     let tw = fonts.measure(slbl, 11.0, false).width;
-                    fonts.draw(slbl, sw_x + (sw_w - tw) * 0.5, act_y + 20.0, 11.0, palette::MUTED, false);
+                    fonts.draw(slbl, sw_x + (sw_w - tw) * 0.5, act_y + 20.0, 11.0, palette::active().muted, false);
                     if clicked && sw_hov {
                         switch_to_prism = true;
                     }
@@ -7148,32 +7247,32 @@ impl LauncherApp {
             let by = my0 + mh - 54.0;
             let open_w = 148.0;
             let open_hov = point_in(mx, my, mx0 + 24.0, by, open_w, 34.0);
-            draw_rounded_rect(mx0 + 24.0, by, open_w, 34.0, 9.0, palette::SURFACE2);
-            draw_rounded_rect_lines(mx0 + 24.0, by, open_w, 34.0, 9.0, 1.0, if open_hov { palette::ACCENT } else { palette::LINE2 });
+            draw_rounded_rect(mx0 + 24.0, by, open_w, 34.0, 9.0, palette::active().surface2);
+            draw_rounded_rect_lines(mx0 + 24.0, by, open_w, 34.0, 9.0, 1.0, if open_hov { palette::active().accent } else { palette::active().line2 });
             let olbl = t("action_open_game_folder");
             let tw = fonts.measure(olbl, 12.5, false).width;
-            fonts.draw(olbl, mx0 + 24.0 + (open_w - tw) * 0.5, by + 21.5, 12.5, palette::TXT, false);
+            fonts.draw(olbl, mx0 + 24.0 + (open_w - tw) * 0.5, by + 21.5, 12.5, palette::active().txt, false);
             if clicked && open_hov {
                 open_folder_path = Some(pm.profile.game_dir.clone());
             }
 
             let save_x = mx0 + mw - 134.0;
             let save_hov = point_in(mx, my, save_x, by, 110.0, 34.0);
-            draw_rounded_rect_gradient(save_x, by, 110.0, 34.0, 9.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
+            draw_rounded_rect_gradient(save_x, by, 110.0, 34.0, 9.0, palette::active().accent3, palette::active().accent, palette::active().accent2);
             let slbl = t("action_save");
             let tw = fonts.measure(slbl, 13.0, true).width;
-            fonts.draw(slbl, save_x + (110.0 - tw) * 0.5, by + 22.0, 13.0, palette::BTN_INK, true);
+            fonts.draw(slbl, save_x + (110.0 - tw) * 0.5, by + 22.0, 13.0, palette::active().btn_ink, true);
             if clicked && save_hov {
                 save_it = true;
             }
 
             let cancel_x = save_x - 102.0;
             let cancel_hov = point_in(mx, my, cancel_x, by, 92.0, 34.0);
-            draw_rounded_rect(cancel_x, by, 92.0, 34.0, 9.0, palette::SURFACE2);
-            draw_rounded_rect_lines(cancel_x, by, 92.0, 34.0, 9.0, 1.0, palette::LINE2);
+            draw_rounded_rect(cancel_x, by, 92.0, 34.0, 9.0, palette::active().surface2);
+            draw_rounded_rect_lines(cancel_x, by, 92.0, 34.0, 9.0, 1.0, palette::active().line2);
             let clbl = t("action_close");
             let tw = fonts.measure(clbl, 12.5, false).width;
-            fonts.draw(clbl, cancel_x + (92.0 - tw) * 0.5, by + 21.5, 12.5, palette::MUTED, false);
+            fonts.draw(clbl, cancel_x + (92.0 - tw) * 0.5, by + 21.5, 12.5, palette::active().muted, false);
             if clicked && cancel_hov {
                 close_it = true;
             }
@@ -7221,7 +7320,7 @@ impl LauncherApp {
                 }
                 self.refresh_readiness_for(&pm.entry_id);
                 self.save();
-                self.push_toast(tf("toast_saved_runtime", &[&(pm.entry_name)]), palette::ONLINE);
+                self.push_toast(tf("toast_saved_runtime", &[&(pm.entry_name)]), palette::active().online);
             }
         } else if close_it {
             self.profile_modal = None;
@@ -7241,40 +7340,40 @@ impl LauncherApp {
         my: f32,
         clicked: bool,
     ) {
-        draw_rectangle(0.0, 0.0, sw, sh, palette::SCRIM);
+        draw_rectangle(0.0, 0.0, sw, sh, palette::active().scrim);
 
         let mw = 560.0;
         let mh = 472.0;
         let mx0 = (sw - mw) * 0.5;
         let my0 = (sh - mh) * 0.5;
 
-        draw_rounded_rect(mx0, my0, mw, mh, 18.0, palette::SURFACE);
-        draw_rounded_rect_lines(mx0, my0, mw, mh, 18.0, 1.2, palette::LINE2);
+        draw_rounded_rect(mx0, my0, mw, mh, 18.0, palette::active().surface);
+        draw_rounded_rect_lines(mx0, my0, mw, mh, 18.0, 1.2, palette::active().line2);
         draw_rounded_rect_gradient(
             mx0 + 24.0,
             my0 + 1.0,
             mw - 48.0,
             3.0,
             1.5,
-            palette::ACCENT3,
-            palette::ACCENT,
-            palette::ACCENT2,
+            palette::active().accent3,
+            palette::active().accent,
+            palette::active().accent2,
         );
 
-        fonts.draw(t("account_title"), mx0 + 24.0, my0 + 36.0, 18.5, palette::TXT, true);
+        fonts.draw(t("account_title"), mx0 + 24.0, my0 + 36.0, 18.5, palette::active().txt, true);
 
         // Current account summary box
-        draw_rounded_rect(mx0 + 24.0, my0 + 52.0, mw - 48.0, 62.0, 12.0, palette::BG2);
-        draw_rounded_rect_lines(mx0 + 24.0, my0 + 52.0, mw - 48.0, 62.0, 12.0, 1.0, palette::LINE2);
+        draw_rounded_rect(mx0 + 24.0, my0 + 52.0, mw - 48.0, 62.0, 12.0, palette::active().bg2);
+        draw_rounded_rect_lines(mx0 + 24.0, my0 + 52.0, mw - 48.0, 62.0, 12.0, 1.0, palette::active().line2);
         let dot_c = if self.account.mode == AuthMode::Microsoft && self.account.is_token_fresh() {
-            palette::ONLINE
+            palette::active().online
         } else {
-            palette::ACCENT3
+            palette::active().accent3
         };
         draw_circle(mx0 + 42.0, my0 + 75.0, 5.0, dot_c);
-        fonts.draw(&self.account.username, mx0 + 56.0, my0 + 80.0, 16.0, palette::TXT, true);
+        fonts.draw(&self.account.username, mx0 + 56.0, my0 + 80.0, 16.0, palette::active().txt, true);
         let acc_meta = format!("{}  •  {}", self.account.status_badge(), self.account.source);
-        fonts.draw(&acc_meta, mx0 + 56.0, my0 + 100.0, 11.5, palette::MUTED, false);
+        fonts.draw(&acc_meta, mx0 + 56.0, my0 + 100.0, 11.5, palette::active().muted, false);
 
         let dev_snap = self
             .device_login
@@ -7292,50 +7391,50 @@ impl LauncherApp {
         if let Some(am) = &mut self.account_modal {
             // Microsoft Sign-in Section
             let sy = my0 + 132.0;
-            fonts.draw(t("account_ms_title"), mx0 + 24.0, sy + 12.0, 12.5, palette::ACCENT, true);
+            fonts.draw(t("account_ms_title"), mx0 + 24.0, sy + 12.0, 12.5, palette::active().accent, true);
 
             if let Some(dev) = dev_snap {
-                draw_rounded_rect(mx0 + 24.0, sy + 22.0, mw - 48.0, 108.0, 12.0, palette::BG2);
-                draw_rounded_rect_lines(mx0 + 24.0, sy + 22.0, mw - 48.0, 108.0, 12.0, 1.2, palette::ACCENT);
+                draw_rounded_rect(mx0 + 24.0, sy + 22.0, mw - 48.0, 108.0, 12.0, palette::active().bg2);
+                draw_rounded_rect_lines(mx0 + 24.0, sy + 22.0, mw - 48.0, 108.0, 12.0, 1.2, palette::active().accent);
                 if let Some(code) = &dev.user_code {
-                    fonts.draw_mono(code, mx0 + 40.0, sy + 58.0, 24.0, palette::ACCENT3);
+                    fonts.draw_mono(code, mx0 + 40.0, sy + 58.0, 24.0, palette::active().accent3);
                     let uri = dev
                         .verification_uri
                         .clone()
                         .unwrap_or_else(|| "https://www.microsoft.com/link".to_string());
                     let b_x = mx0 + mw - 220.0;
                     let b_hov = point_in(mx, my, b_x, sy + 36.0, 180.0, 34.0);
-                    draw_rounded_rect_gradient(b_x, sy + 36.0, 180.0, 34.0, 8.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
-                    fonts.draw(t("action_copy_code"), b_x + 16.0, sy + 57.0, 12.0, palette::BTN_INK, true);
+                    draw_rounded_rect_gradient(b_x, sy + 36.0, 180.0, 34.0, 8.0, palette::active().accent3, palette::active().accent, palette::active().accent2);
+                    fonts.draw(t("action_copy_code"), b_x + 16.0, sy + 57.0, 12.0, palette::active().btn_ink, true);
                     if clicked && b_hov {
                         copy_and_open = Some((code.clone(), uri));
                     }
                 }
                 let mtxt = truncate_text(fonts, &dev.message, 12.0, false, mw - 80.0);
-                fonts.draw(&mtxt, mx0 + 40.0, sy + 88.0, 12.0, palette::TXT, false);
+                fonts.draw(&mtxt, mx0 + 40.0, sy + 88.0, 12.0, palette::active().txt, false);
 
                 let cx = mx0 + 40.0;
                 let cy_b = sy + 98.0;
                 let chov = point_in(mx, my, cx, cy_b, 110.0, 22.0);
-                fonts.draw(t("action_cancel_signin"), cx, cy_b + 15.0, 11.5, if chov { palette::DESTRUCTIVE } else { palette::MUTED }, true);
+                fonts.draw(t("action_cancel_signin"), cx, cy_b + 15.0, 11.5, if chov { palette::active().destructive } else { palette::active().muted }, true);
                 if clicked && chov {
                     cancel_device_flow = true;
                 }
             } else {
-                fonts.draw(t("account_client_id"), mx0 + 24.0, sy + 34.0, 11.5, palette::MUTED, false);
+                fonts.draw(t("account_client_id"), mx0 + 24.0, sy + 34.0, 11.5, palette::active().muted, false);
                 let box_y = sy + 42.0;
                 let box_w = mw - 48.0;
                 let active = am.active_field == 0;
                 let hov = point_in(mx, my, mx0 + 24.0, box_y, box_w, 32.0);
-                draw_rounded_rect(mx0 + 24.0, box_y, box_w, 32.0, 8.0, palette::BG2);
-                draw_rounded_rect_lines(mx0 + 24.0, box_y, box_w, 32.0, 8.0, if active { 1.5 } else { 1.0 }, if active { palette::ACCENT } else { palette::LINE2 });
+                draw_rounded_rect(mx0 + 24.0, box_y, box_w, 32.0, 8.0, palette::active().bg2);
+                draw_rounded_rect_lines(mx0 + 24.0, box_y, box_w, 32.0, 8.0, if active { 1.5 } else { 1.0 }, if active { palette::active().accent } else { palette::active().line2 });
                 let caret = if active && ((self.time * 2.2) as i32 % 2 == 0) { "|" } else { "" };
                 let shown = if am.client_id.is_empty() && !active {
                     t("account_client_id_optional").to_string()
                 } else {
                     truncate_text(fonts, &format!("{}{}", am.client_id, caret), 12.0, false, box_w - 20.0)
                 };
-                fonts.draw_mono(&shown, mx0 + 34.0, box_y + 20.5, 11.5, if am.client_id.is_empty() && !active { palette::FAINT } else { palette::TXT });
+                fonts.draw_mono(&shown, mx0 + 34.0, box_y + 20.5, 11.5, if am.client_id.is_empty() && !active { palette::active().faint } else { palette::active().txt });
                 if clicked && hov {
                     am.active_field = 0;
                 }
@@ -7344,8 +7443,8 @@ impl LauncherApp {
                 let by = sy + 86.0;
                 let b1_w = 176.0;
                 let b1_hov = point_in(mx, my, mx0 + 24.0, by, b1_w, 34.0);
-                draw_rounded_rect_gradient(mx0 + 24.0, by, b1_w, 34.0, 9.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
-                fonts.draw(t("action_signin_ms"), mx0 + 40.0, by + 21.5, 12.5, palette::BTN_INK, true);
+                draw_rounded_rect_gradient(mx0 + 24.0, by, b1_w, 34.0, 9.0, palette::active().accent3, palette::active().accent, palette::active().accent2);
+                fonts.draw(t("action_signin_ms"), mx0 + 40.0, by + 21.5, 12.5, palette::active().btn_ink, true);
                 if clicked && b1_hov {
                     start_device_flow = Some(am.client_id.clone());
                 }
@@ -7353,9 +7452,9 @@ impl LauncherApp {
                 let b2_x = mx0 + 24.0 + b1_w + 10.0;
                 let b2_w = 148.0;
                 let b2_hov = point_in(mx, my, b2_x, by, b2_w, 34.0);
-                draw_rounded_rect(b2_x, by, b2_w, 34.0, 9.0, if b2_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 });
-                draw_rounded_rect_lines(b2_x, by, b2_w, 34.0, 9.0, 1.0, if b2_hov { palette::ACCENT } else { palette::LINE2 });
-                fonts.draw(t("action_refresh_session"), b2_x + 22.0, by + 21.5, 12.0, palette::TXT, true);
+                draw_rounded_rect(b2_x, by, b2_w, 34.0, 9.0, if b2_hov { palette::active().surface_elevated } else { palette::active().surface2 });
+                draw_rounded_rect_lines(b2_x, by, b2_w, 34.0, 9.0, 1.0, if b2_hov { palette::active().accent } else { palette::active().line2 });
+                fonts.draw(t("action_refresh_session"), b2_x + 22.0, by + 21.5, 12.0, palette::active().txt, true);
                 if clicked && b2_hov {
                     do_refresh = true;
                 }
@@ -7363,9 +7462,9 @@ impl LauncherApp {
                 let b3_x = b2_x + b2_w + 10.0;
                 let b3_w = 168.0;
                 let b3_hov = point_in(mx, my, b3_x, by, b3_w, 34.0);
-                draw_rounded_rect(b3_x, by, b3_w, 34.0, 9.0, if b3_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 });
-                draw_rounded_rect_lines(b3_x, by, b3_w, 34.0, 9.0, 1.0, if b3_hov { palette::ACCENT } else { palette::LINE2 });
-                fonts.draw(t("action_import_prism"), b3_x + 24.0, by + 21.5, 12.0, palette::ACCENT3, true);
+                draw_rounded_rect(b3_x, by, b3_w, 34.0, 9.0, if b3_hov { palette::active().surface_elevated } else { palette::active().surface2 });
+                draw_rounded_rect_lines(b3_x, by, b3_w, 34.0, 9.0, 1.0, if b3_hov { palette::active().accent } else { palette::active().line2 });
+                fonts.draw(t("action_import_prism"), b3_x + 24.0, by + 21.5, 12.0, palette::active().accent3, true);
                 if clicked && b3_hov {
                     do_prism_import = true;
                 }
@@ -7373,18 +7472,18 @@ impl LauncherApp {
 
             // Offline Dev Section
             let oy = my0 + 286.0;
-            draw_line(mx0 + 24.0, oy - 10.0, mx0 + mw - 24.0, oy - 10.0, 1.0, palette::LINE);
-            fonts.draw(t("account_offline_title"), mx0 + 24.0, oy + 12.0, 12.5, palette::ACCENT, true);
-            fonts.draw(t("account_username"), mx0 + 24.0, oy + 34.0, 11.5, palette::MUTED, false);
+            draw_line(mx0 + 24.0, oy - 10.0, mx0 + mw - 24.0, oy - 10.0, 1.0, palette::active().line);
+            fonts.draw(t("account_offline_title"), mx0 + 24.0, oy + 12.0, 12.5, palette::active().accent, true);
+            fonts.draw(t("account_username"), mx0 + 24.0, oy + 34.0, 11.5, palette::active().muted, false);
 
             let ob_y = oy + 42.0;
             let ob_w = mw - 220.0;
             let o_active = am.active_field == 1;
             let o_hov = point_in(mx, my, mx0 + 24.0, ob_y, ob_w, 34.0);
-            draw_rounded_rect(mx0 + 24.0, ob_y, ob_w, 34.0, 8.0, palette::BG2);
-            draw_rounded_rect_lines(mx0 + 24.0, ob_y, ob_w, 34.0, 8.0, if o_active { 1.5 } else { 1.0 }, if o_active { palette::ACCENT } else { palette::LINE2 });
+            draw_rounded_rect(mx0 + 24.0, ob_y, ob_w, 34.0, 8.0, palette::active().bg2);
+            draw_rounded_rect_lines(mx0 + 24.0, ob_y, ob_w, 34.0, 8.0, if o_active { 1.5 } else { 1.0 }, if o_active { palette::active().accent } else { palette::active().line2 });
             let caret = if o_active && ((self.time * 2.2) as i32 % 2 == 0) { "|" } else { "" };
-            fonts.draw(&format!("{}{}", am.offline_name, caret), mx0 + 36.0, ob_y + 22.0, 13.0, palette::TXT, false);
+            fonts.draw(&format!("{}{}", am.offline_name, caret), mx0 + 36.0, ob_y + 22.0, 13.0, palette::active().txt, false);
             if clicked && o_hov {
                 am.active_field = 1;
             }
@@ -7392,9 +7491,9 @@ impl LauncherApp {
             let obtn_x = mx0 + 24.0 + ob_w + 12.0;
             let obtn_w = 160.0;
             let obtn_hov = point_in(mx, my, obtn_x, ob_y, obtn_w, 34.0);
-            draw_rounded_rect(obtn_x, ob_y, obtn_w, 34.0, 9.0, if obtn_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 });
-            draw_rounded_rect_lines(obtn_x, ob_y, obtn_w, 34.0, 9.0, 1.0, if obtn_hov { palette::ACCENT } else { palette::LINE2 });
-            fonts.draw(t("action_use_offline"), obtn_x + 28.0, ob_y + 21.5, 12.5, palette::TXT, true);
+            draw_rounded_rect(obtn_x, ob_y, obtn_w, 34.0, 9.0, if obtn_hov { palette::active().surface_elevated } else { palette::active().surface2 });
+            draw_rounded_rect_lines(obtn_x, ob_y, obtn_w, 34.0, 9.0, 1.0, if obtn_hov { palette::active().accent } else { palette::active().line2 });
+            fonts.draw(t("action_use_offline"), obtn_x + 28.0, ob_y + 21.5, 12.5, palette::active().txt, true);
             if clicked && obtn_hov {
                 switch_offline = Some(am.offline_name.clone());
             }
@@ -7403,10 +7502,10 @@ impl LauncherApp {
             let c_x = mx0 + mw - 118.0;
             let c_y = my0 + mh - 52.0;
             let c_hov = point_in(mx, my, c_x, c_y, 94.0, 34.0);
-            draw_rounded_rect(c_x, c_y, 94.0, 34.0, 9.0, palette::SURFACE2);
-            draw_rounded_rect_lines(c_x, c_y, 94.0, 34.0, 9.0, 1.0, if c_hov { palette::ACCENT } else { palette::LINE2 });
+            draw_rounded_rect(c_x, c_y, 94.0, 34.0, 9.0, palette::active().surface2);
+            draw_rounded_rect_lines(c_x, c_y, 94.0, 34.0, 9.0, 1.0, if c_hov { palette::active().accent } else { palette::active().line2 });
             let tw = fonts.measure(t("action_done"), 13.0, true).width;
-            fonts.draw(t("action_done"), c_x + (94.0 - tw) * 0.5, c_y + 22.0, 13.0, palette::TXT, true);
+            fonts.draw(t("action_done"), c_x + (94.0 - tw) * 0.5, c_y + 22.0, 13.0, palette::active().txt, true);
             if clicked && c_hov {
                 close_it = true;
             }
@@ -7415,7 +7514,7 @@ impl LauncherApp {
         if let Some((code, uri)) = copy_and_open {
             copy_to_clipboard(&code);
             open_url(&uri);
-            self.push_toast(tf("toast_copied_code", &[&(code)]), palette::ONLINE);
+            self.push_toast(tf("toast_copied_code", &[&(code)]), palette::active().online);
         }
         if cancel_device_flow {
             if let Some(d) = &self.device_login {
@@ -7441,10 +7540,10 @@ impl LauncherApp {
                 }
                 self.push_toast(
                     tf("toast_imported_ms_account", &[&(acc.username)]),
-                    palette::ONLINE,
+                    palette::active().online,
                 );
             } else {
-                self.push_toast(t("error_no_prism_account"), palette::DESTRUCTIVE);
+                self.push_toast(t("error_no_prism_account"), palette::active().destructive);
             }
         }
         if let Some(name) = switch_offline {
@@ -7453,7 +7552,7 @@ impl LauncherApp {
                 save_account(&acc);
             }
             self.account = acc.clone();
-            self.push_toast(tf("toast_switched_offline", &[&(acc.username)]), palette::ACCENT3);
+            self.push_toast(tf("toast_switched_offline", &[&(acc.username)]), palette::active().accent3);
         }
         if close_it {
             self.account_modal = None;
@@ -7473,18 +7572,18 @@ impl LauncherApp {
         my: f32,
         clicked: bool,
     ) {
-        draw_rectangle(0.0, 0.0, sw, sh, palette::SCRIM);
+        draw_rectangle(0.0, 0.0, sw, sh, palette::active().scrim);
 
         let mw = (sw - 140.0).clamp(620.0, 920.0);
         let mh = (sh - 120.0).clamp(420.0, 580.0);
         let mx0 = (sw - mw) * 0.5;
         let my0 = (sh - mh) * 0.5;
 
-        draw_rounded_rect(mx0, my0, mw, mh, 16.0, palette::SURFACE);
-        draw_rounded_rect_lines(mx0, my0, mw, mh, 16.0, 1.2, palette::LINE2);
+        draw_rounded_rect(mx0, my0, mw, mh, 16.0, palette::active().surface);
+        draw_rounded_rect_lines(mx0, my0, mw, mh, 16.0, 1.2, palette::active().line2);
 
         let sess = self.runner.snapshot();
-        fonts.draw(t("console_title"), mx0 + 24.0, my0 + 34.0, 18.0, palette::TXT, true);
+        fonts.draw(t("console_title"), mx0 + 24.0, my0 + 34.0, 18.0, palette::active().txt, true);
 
         let status_str = match &sess {
             Some(s) if s.running => tf("console_line", &[&(s.title), &(s.pid), &(s.uptime_secs / 60), &(s.uptime_secs % 60)]),
@@ -7497,9 +7596,9 @@ impl LauncherApp {
             my0 + 54.0,
             12.0,
             if sess.as_ref().map(|s| s.running).unwrap_or(false) {
-                palette::ONLINE
+                palette::active().online
             } else {
-                palette::MUTED
+                palette::active().muted
             },
             false,
         );
@@ -7509,25 +7608,25 @@ impl LauncherApp {
         // Crash Doctor banner if non-zero exit
         if let Some(crash) = sess.as_ref().and_then(|s| s.crash.as_ref()) {
             let bh = 68.0;
-            draw_rounded_rect(mx0 + 24.0, log_y, mw - 48.0, bh, 10.0, with_alpha(palette::DESTRUCTIVE, 0.16));
-            draw_rounded_rect_lines(mx0 + 24.0, log_y, mw - 48.0, bh, 10.0, 1.2, palette::DESTRUCTIVE);
+            draw_rounded_rect(mx0 + 24.0, log_y, mw - 48.0, bh, 10.0, palette::active().destructive_bg);
+            draw_rounded_rect_lines(mx0 + 24.0, log_y, mw - 48.0, bh, 10.0, 1.2, palette::active().destructive);
             fonts.draw(
                 &tf("console_crash", &[&(crash.code), &(crash.title)]),
                 mx0 + 36.0,
                 log_y + 22.0,
                 13.0,
-                palette::DESTRUCTIVE,
+                palette::active().destructive,
                 true,
             );
-            fonts.draw(&crash.summary, mx0 + 36.0, log_y + 40.0, 11.5, palette::TXT, false);
-            fonts.draw(&tf("console_tip", &[&(crash.advice)]), mx0 + 36.0, log_y + 56.0, 11.5, palette::ACCENT3, false);
+            fonts.draw(&crash.summary, mx0 + 36.0, log_y + 40.0, 11.5, palette::active().txt, false);
+            fonts.draw(&tf("console_tip", &[&(crash.advice)]), mx0 + 36.0, log_y + 56.0, 11.5, palette::active().accent3, false);
             log_y += bh + 12.0;
         }
 
         // Monospace log viewport
         let log_h = (my0 + mh - 64.0 - log_y).max(120.0);
-        draw_rounded_rect(mx0 + 24.0, log_y, mw - 48.0, log_h, 10.0, palette::BG);
-        draw_rounded_rect_lines(mx0 + 24.0, log_y, mw - 48.0, log_h, 10.0, 1.0, palette::LINE);
+        draw_rounded_rect(mx0 + 24.0, log_y, mw - 48.0, log_h, 10.0, palette::active().bg);
+        draw_rounded_rect_lines(mx0 + 24.0, log_y, mw - 48.0, log_h, 10.0, 1.0, palette::active().line);
 
         let line_h = 16.5;
         let max_lines = ((log_h - 18.0) / line_h) as usize;
@@ -7535,13 +7634,13 @@ impl LauncherApp {
             let start = s.logs.len().saturating_sub(max_lines);
             for (i, line) in s.logs[start..].iter().enumerate() {
                 let col = if line.contains("[ERR]") || line.contains("ERROR") || line.contains("Exception") {
-                    palette::DESTRUCTIVE
+                    palette::active().destructive
                 } else if line.contains("WARN") {
-                    palette::ACCENT3
+                    palette::active().accent3
                 } else if line.starts_with("[TovieIT | SR]") {
-                    palette::ACCENT
+                    palette::active().accent
                 } else {
-                    palette::MUTED
+                    palette::active().muted
                 };
                 let shown = truncate_text(fonts, line, 11.0, false, mw - 76.0);
                 fonts.draw_mono(&shown, mx0 + 36.0, log_y + 20.0 + i as f32 * line_h, 11.0, col);
@@ -7551,7 +7650,7 @@ impl LauncherApp {
                 mx0 + 36.0,
                 log_y + 24.0,
                 11.5,
-                palette::FAINT,
+                palette::active().faint,
             );
         }
 
@@ -7559,32 +7658,32 @@ impl LauncherApp {
         let by = my0 + mh - 50.0;
         if sess.as_ref().map(|s| s.running).unwrap_or(false) {
             let stop_hov = point_in(mx, my, mx0 + 24.0, by, 118.0, 34.0);
-            draw_rounded_rect(mx0 + 24.0, by, 118.0, 34.0, 9.0, with_alpha(palette::DESTRUCTIVE, 0.20));
-            draw_rounded_rect_lines(mx0 + 24.0, by, 118.0, 34.0, 9.0, 1.0, palette::DESTRUCTIVE);
-            fonts.draw(t("action_stop_game"), mx0 + 47.0, by + 21.5, 12.5, palette::DESTRUCTIVE, true);
+            draw_rounded_rect(mx0 + 24.0, by, 118.0, 34.0, 9.0, palette::active().destructive_bg);
+            draw_rounded_rect_lines(mx0 + 24.0, by, 118.0, 34.0, 9.0, 1.0, palette::active().destructive);
+            fonts.draw(t("action_stop_game"), mx0 + 47.0, by + 21.5, 12.5, palette::active().destructive, true);
             if clicked && stop_hov {
                 self.runner.stop_game();
-                self.push_toast(t("toast_process_stopped"), palette::ACCENT);
+                self.push_toast(t("toast_process_stopped"), palette::active().accent);
             }
         }
 
         let cp_x = mx0 + mw - 230.0;
         let cp_hov = point_in(mx, my, cp_x, by, 102.0, 34.0);
-        draw_rounded_rect(cp_x, by, 102.0, 34.0, 9.0, palette::SURFACE2);
-        draw_rounded_rect_lines(cp_x, by, 102.0, 34.0, 9.0, 1.0, if cp_hov { palette::ACCENT } else { palette::LINE2 });
-        fonts.draw(t("action_copy_logs"), cp_x + 18.0, by + 21.5, 12.5, palette::TXT, false);
+        draw_rounded_rect(cp_x, by, 102.0, 34.0, 9.0, palette::active().surface2);
+        draw_rounded_rect_lines(cp_x, by, 102.0, 34.0, 9.0, 1.0, if cp_hov { palette::active().accent } else { palette::active().line2 });
+        fonts.draw(t("action_copy_logs"), cp_x + 18.0, by + 21.5, 12.5, palette::active().txt, false);
         if clicked && cp_hov {
             if let Some(s) = &sess {
                 copy_to_clipboard(&s.logs.join("\n"));
-                self.push_toast(t("toast_logs_copied"), palette::ONLINE);
+                self.push_toast(t("toast_logs_copied"), palette::active().online);
             }
         }
 
         let cl_x = mx0 + mw - 118.0;
         let cl_hov = point_in(mx, my, cl_x, by, 94.0, 34.0);
-        draw_rounded_rect_gradient(cl_x, by, 94.0, 34.0, 9.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
+        draw_rounded_rect_gradient(cl_x, by, 94.0, 34.0, 9.0, palette::active().accent3, palette::active().accent, palette::active().accent2);
         let tw = fonts.measure(t("action_close"), 13.0, true).width;
-        fonts.draw(t("action_close"), cl_x + (94.0 - tw) * 0.5, by + 22.0, 13.0, palette::BTN_INK, true);
+        fonts.draw(t("action_close"), cl_x + (94.0 - tw) * 0.5, by + 22.0, 13.0, palette::active().btn_ink, true);
         if clicked && cl_hov {
             self.show_console = false;
         }
@@ -7603,15 +7702,15 @@ impl LauncherApp {
         my: f32,
         clicked: bool,
     ) {
-        draw_rectangle(0.0, 0.0, sw, sh, palette::SCRIM);
+        draw_rectangle(0.0, 0.0, sw, sh, palette::active().scrim);
 
         let mw = 510.0;
         let mh = 432.0;
         let mx0 = (sw - mw) * 0.5;
         let my0 = (sh - mh) * 0.5;
 
-        draw_rounded_rect(mx0, my0, mw, mh, 18.0, palette::SURFACE);
-        draw_rounded_rect_lines(mx0, my0, mw, mh, 18.0, 1.2, palette::LINE2);
+        draw_rounded_rect(mx0, my0, mw, mh, 18.0, palette::active().surface);
+        draw_rounded_rect_lines(mx0, my0, mw, mh, 18.0, 1.2, palette::active().line2);
 
         draw_rounded_rect_gradient(
             mx0 + 24.0,
@@ -7619,9 +7718,9 @@ impl LauncherApp {
             mw - 48.0,
             3.0,
             1.5,
-            palette::ACCENT3,
-            palette::ACCENT,
-            palette::ACCENT2,
+            palette::active().accent3,
+            palette::active().accent,
+            palette::active().accent2,
         );
 
         let is_edit = self.modal.as_ref().and_then(|m| m.editing_index).is_some();
@@ -7630,7 +7729,7 @@ impl LauncherApp {
         } else {
             t("modal_add_entry")
         };
-        fonts.draw(heading, mx0 + 24.0, my0 + 38.0, 19.0, palette::TXT, true);
+        fonts.draw(heading, mx0 + 24.0, my0 + 38.0, 19.0, palette::active().txt, true);
 
         let mut close_modal = false;
         let mut save_modal = false;
@@ -7638,7 +7737,7 @@ impl LauncherApp {
 
         if let Some(m) = &mut self.modal {
             let ky = my0 + 54.0;
-            fonts.draw(t("console_type"), mx0 + 24.0, ky + 16.0, 12.0, palette::MUTED, false);
+            fonts.draw(t("console_type"), mx0 + 24.0, ky + 16.0, 12.0, palette::active().muted, false);
             let mut kx = mx0 + 82.0;
             for k in [EntryKind::Game, EntryKind::App, EntryKind::Server] {
                 let lbl = k.label();
@@ -7646,12 +7745,12 @@ impl LauncherApp {
                 let active = m.kind == k;
                 let hov = point_in(mx, my, kx, ky, kw, 26.0);
                 if active {
-                    draw_rounded_rect_gradient(kx, ky, kw, 26.0, 8.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
-                    fonts.draw(lbl, kx + 11.0, ky + 17.0, 11.0, palette::BTN_INK, true);
+                    draw_rounded_rect_gradient(kx, ky, kw, 26.0, 8.0, palette::active().accent3, palette::active().accent, palette::active().accent2);
+                    fonts.draw(lbl, kx + 11.0, ky + 17.0, 11.0, palette::active().btn_ink, true);
                 } else {
-                    draw_rounded_rect(kx, ky, kw, 26.0, 8.0, if hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 });
-                    draw_rounded_rect_lines(kx, ky, kw, 26.0, 8.0, 1.0, palette::LINE2);
-                    fonts.draw(lbl, kx + 11.0, ky + 17.0, 11.0, palette::MUTED, true);
+                    draw_rounded_rect(kx, ky, kw, 26.0, 8.0, if hov { palette::active().surface_elevated } else { palette::active().surface2 });
+                    draw_rounded_rect_lines(kx, ky, kw, 26.0, 8.0, 1.0, palette::active().line2);
+                    fonts.draw(lbl, kx + 11.0, ky + 17.0, 11.0, palette::active().muted, true);
                 }
                 if clicked && hov {
                     m.kind = k;
@@ -7680,13 +7779,13 @@ impl LauncherApp {
 
             let mut fy = my0 + 96.0;
             for (fi, (label, val, placeholder)) in fields.iter().enumerate() {
-                fonts.draw(label, mx0 + 24.0, fy + 14.0, 12.0, palette::MUTED, false);
+                fonts.draw(label, mx0 + 24.0, fy + 14.0, 12.0, palette::active().muted, false);
                 let box_y = fy + 20.0;
                 let box_w = mw - 48.0;
                 let box_h = 36.0;
                 let active = m.active_field == fi;
                 let hov = point_in(mx, my, mx0 + 24.0, box_y, box_w, box_h);
-                draw_rounded_rect(mx0 + 24.0, box_y, box_w, box_h, 9.0, palette::BG2);
+                draw_rounded_rect(mx0 + 24.0, box_y, box_w, box_h, 9.0, palette::active().bg2);
                 draw_rounded_rect_lines(
                     mx0 + 24.0,
                     box_y,
@@ -7695,19 +7794,19 @@ impl LauncherApp {
                     9.0,
                     if active { 1.5 } else { 1.0 },
                     if active {
-                        palette::ACCENT
+                        palette::active().accent
                     } else if hov {
-                        palette::LINE_STRONG
+                        palette::active().line_strong
                     } else {
-                        palette::LINE2
+                        palette::active().line2
                     },
                 );
                 if val.is_empty() && !active {
-                    fonts.draw(placeholder, mx0 + 36.0, box_y + 23.0, 12.5, palette::FAINT, false);
+                    fonts.draw(placeholder, mx0 + 36.0, box_y + 23.0, 12.5, palette::active().faint, false);
                 } else {
                     let caret = if active && ((self.time * 2.2) as i32 % 2 == 0) { "|" } else { "" };
                     let shown = truncate_text(fonts, &format!("{}{}", val, caret), 13.0, false, box_w - 24.0);
-                    fonts.draw(&shown, mx0 + 36.0, box_y + 23.0, 13.0, palette::TXT, false);
+                    fonts.draw(&shown, mx0 + 36.0, box_y + 23.0, 13.0, palette::active().txt, false);
                 }
                 if clicked && hov {
                     m.active_field = fi;
@@ -7718,21 +7817,21 @@ impl LauncherApp {
             let by = my0 + mh - 56.0;
             let save_x = mx0 + mw - 134.0;
             let save_hov = point_in(mx, my, save_x, by, 110.0, 36.0);
-            draw_rounded_rect_gradient(save_x, by, 110.0, 36.0, 9.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
+            draw_rounded_rect_gradient(save_x, by, 110.0, 36.0, 9.0, palette::active().accent3, palette::active().accent, palette::active().accent2);
             let slbl = t("action_save");
             let tw = fonts.measure(slbl, 13.5, true).width;
-            fonts.draw(slbl, save_x + (110.0 - tw) * 0.5, by + 23.0, 13.5, palette::BTN_INK, true);
+            fonts.draw(slbl, save_x + (110.0 - tw) * 0.5, by + 23.0, 13.5, palette::active().btn_ink, true);
             if clicked && save_hov {
                 save_modal = true;
             }
 
             let cancel_x = save_x - 104.0;
             let cancel_hov = point_in(mx, my, cancel_x, by, 94.0, 36.0);
-            draw_rounded_rect(cancel_x, by, 94.0, 36.0, 9.0, palette::SURFACE2);
-            draw_rounded_rect_lines(cancel_x, by, 94.0, 36.0, 9.0, 1.0, palette::LINE2);
+            draw_rounded_rect(cancel_x, by, 94.0, 36.0, 9.0, palette::active().surface2);
+            draw_rounded_rect_lines(cancel_x, by, 94.0, 36.0, 9.0, 1.0, palette::active().line2);
             let clbl = t("action_cancel");
             let tw = fonts.measure(clbl, 13.0, false).width;
-            fonts.draw(clbl, cancel_x + (94.0 - tw) * 0.5, by + 23.0, 13.0, palette::MUTED, false);
+            fonts.draw(clbl, cancel_x + (94.0 - tw) * 0.5, by + 23.0, 13.0, palette::active().muted, false);
             if clicked && cancel_hov {
                 close_modal = true;
             }
@@ -7740,7 +7839,7 @@ impl LauncherApp {
             if let Some(eidx) = m.editing_index {
                 let del_x = mx0 + 24.0;
                 let del_hov = point_in(mx, my, del_x, by, 96.0, 36.0);
-                draw_rounded_rect(del_x, by, 96.0, 36.0, 9.0, palette::SURFACE2);
+                draw_rounded_rect(del_x, by, 96.0, 36.0, 9.0, palette::active().surface2);
                 draw_rounded_rect_lines(
                     del_x,
                     by,
@@ -7748,11 +7847,11 @@ impl LauncherApp {
                     36.0,
                     9.0,
                     1.0,
-                    if del_hov { palette::DESTRUCTIVE } else { palette::LINE2 },
+                    if del_hov { palette::active().destructive } else { palette::active().line2 },
                 );
                 let dlbl = t("action_remove");
                 let tw = fonts.measure(dlbl, 12.5, true).width;
-                fonts.draw(dlbl, del_x + (96.0 - tw) * 0.5, by + 23.0, 12.5, palette::DESTRUCTIVE, true);
+                fonts.draw(dlbl, del_x + (96.0 - tw) * 0.5, by + 23.0, 12.5, palette::active().destructive, true);
                 if clicked && del_hov {
                     delete_idx = Some(eidx);
                 }
@@ -7769,9 +7868,9 @@ impl LauncherApp {
                 self.selected_id = self.entries[0].id.clone();
                 self.modal = None;
                 self.save();
-                self.push_toast(tf("toast_removed", &[&(removed.name)]), palette::ACCENT);
+                self.push_toast(tf("toast_removed", &[&(removed.name)]), palette::active().accent);
             } else {
-                self.push_toast(t("error_keep_one"), palette::DESTRUCTIVE);
+                self.push_toast(t("error_keep_one"), palette::active().destructive);
             }
         }
     }
@@ -7789,31 +7888,31 @@ impl LauncherApp {
         my: f32,
         clicked: bool,
     ) {
-        draw_rectangle(0.0, 0.0, sw, sh, palette::SCRIM);
+        draw_rectangle(0.0, 0.0, sw, sh, palette::active().scrim);
 
         let mw = 540.0;
         let mh = 354.0;
         let mx0 = (sw - mw) * 0.5;
         let my0 = (sh - mh) * 0.5;
 
-        draw_rounded_rect(mx0, my0, mw, mh, 18.0, palette::SURFACE);
-        draw_rounded_rect_lines(mx0, my0, mw, mh, 18.0, 1.3, palette::LINE2);
+        draw_rounded_rect(mx0, my0, mw, mh, 18.0, palette::active().surface);
+        draw_rounded_rect_lines(mx0, my0, mw, mh, 18.0, 1.3, palette::active().line2);
         draw_rounded_rect_gradient(
             mx0 + 24.0,
             my0 + 1.0,
             mw - 48.0,
             3.0,
             1.5,
-            palette::ACCENT3,
-            palette::ACCENT,
-            palette::ACCENT2,
+            palette::active().accent3,
+            palette::active().accent,
+            palette::active().accent2,
         );
 
         fonts.draw(t("devcode_title"),
             mx0 + 24.0,
             my0 + 38.0,
             20.0,
-            palette::TXT,
+            palette::active().txt,
             true,
         );
 
@@ -7834,7 +7933,7 @@ impl LauncherApp {
             bw,
             22.0,
             11.0,
-            if unlocked { palette::ONLINE_BG } else { palette::UPDATE_BG },
+            if unlocked { palette::active().online_bg } else { palette::active().update_bg },
         );
         draw_rounded_rect_lines(
             bx,
@@ -7843,14 +7942,14 @@ impl LauncherApp {
             22.0,
             11.0,
             1.0,
-            if unlocked { palette::ONLINE } else { palette::ACCENT3 },
+            if unlocked { palette::active().online } else { palette::active().accent3 },
         );
         fonts.draw(
             &badge_txt,
             bx + 11.0,
             my0 + 34.5,
             10.5,
-            if unlocked { palette::ONLINE } else { palette::ACCENT3 },
+            if unlocked { palette::active().online } else { palette::active().accent3 },
             true,
         );
 
@@ -7858,30 +7957,30 @@ impl LauncherApp {
             mx0 + 24.0,
             my0 + 66.0,
             12.5,
-            palette::MUTED,
+            palette::active().muted,
             false,
         );
         fonts.draw(t("devcode_body_2"),
             mx0 + 24.0,
             my0 + 84.0,
             12.5,
-            palette::MUTED,
+            palette::active().muted,
             false,
         );
         fonts.draw(t("devcode_body_3"),
             mx0 + 24.0,
             my0 + 102.0,
             12.5,
-            palette::MUTED,
+            palette::active().muted,
             false,
         );
 
         // Info strip showing MC account that will be auto-whitelisted
         let info_y = my0 + 118.0;
-        draw_rounded_rect(mx0 + 24.0, info_y, mw - 48.0, 34.0, 9.0, palette::BG2);
-        draw_rounded_rect_lines(mx0 + 24.0, info_y, mw - 48.0, 34.0, 9.0, 1.0, palette::LINE);
+        draw_rounded_rect(mx0 + 24.0, info_y, mw - 48.0, 34.0, 9.0, palette::active().bg2);
+        draw_rounded_rect_lines(mx0 + 24.0, info_y, mw - 48.0, 34.0, 9.0, 1.0, palette::active().line);
         let acct_line = tf("account_whitelist_line", &[&(self.account.username), &(STILLBELL_TEST_SERVER_ADDR)]);
-        fonts.draw(&acct_line, mx0 + 36.0, info_y + 21.5, 11.5, palette::ACCENT3, false);
+        fonts.draw(&acct_line, mx0 + 36.0, info_y + 21.5, 11.5, palette::active().accent3, false);
 
         let mut do_verify = false;
         let mut do_close = false;
@@ -7889,16 +7988,16 @@ impl LauncherApp {
 
         if let Some(m) = &mut self.dev_code_modal {
             let fy = my0 + 170.0;
-            fonts.draw(t("devcode_label"), mx0 + 24.0, fy, 12.0, palette::MUTED, false);
+            fonts.draw(t("devcode_label"), mx0 + 24.0, fy, 12.0, palette::active().muted, false);
 
             let box_y = fy + 10.0;
             let paste_w = 78.0;
             let box_w = mw - 48.0 - paste_w - 8.0;
-            draw_rounded_rect(mx0 + 24.0, box_y, box_w, 38.0, 9.0, palette::BG2);
-            draw_rounded_rect_lines(mx0 + 24.0, box_y, box_w, 38.0, 9.0, 1.5, palette::ACCENT);
+            draw_rounded_rect(mx0 + 24.0, box_y, box_w, 38.0, 9.0, palette::active().bg2);
+            draw_rounded_rect_lines(mx0 + 24.0, box_y, box_w, 38.0, 9.0, 1.5, palette::active().accent);
 
             if m.code_input.is_empty() {
-                fonts.draw(t("devcode_placeholder"), mx0 + 36.0, box_y + 24.0, 13.5, palette::FAINT, false);
+                fonts.draw(t("devcode_placeholder"), mx0 + 36.0, box_y + 24.0, 13.5, palette::active().faint, false);
             } else {
                 let caret = if !m.verifying && ((self.time * 2.2) as i32 % 2 == 0) { "|" } else { "" };
                 fonts.draw_mono(
@@ -7906,7 +8005,7 @@ impl LauncherApp {
                     mx0 + 36.0,
                     box_y + 24.0,
                     13.5,
-                    palette::TXT,
+                    palette::active().txt,
                 );
             }
 
@@ -7918,7 +8017,7 @@ impl LauncherApp {
                 paste_w,
                 38.0,
                 9.0,
-                if p_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
+                if p_hov { palette::active().surface_elevated } else { palette::active().surface2 },
             );
             draw_rounded_rect_lines(
                 px,
@@ -7927,11 +8026,11 @@ impl LauncherApp {
                 38.0,
                 9.0,
                 1.0,
-                if p_hov { palette::ACCENT } else { palette::LINE2 },
+                if p_hov { palette::active().accent } else { palette::active().line2 },
             );
             let plbl = t("action_paste");
             let tw = fonts.measure(plbl, 12.5, true).width;
-            fonts.draw(plbl, px + (paste_w - tw) * 0.5, box_y + 24.0, 12.5, palette::TXT, true);
+            fonts.draw(plbl, px + (paste_w - tw) * 0.5, box_y + 24.0, 12.5, palette::active().txt, true);
             if clicked && p_hov && !m.verifying {
                 if let Some(clip) = read_clipboard_text() {
                     let clean: String = clip
@@ -7946,9 +8045,9 @@ impl LauncherApp {
             if let Some(msg) = &m.status_message {
                 let lines = wrap_lines(fonts, msg, 11.5, mw - 48.0, 2);
                 let col = if m.status_is_error {
-                    palette::DESTRUCTIVE
+                    palette::active().destructive
                 } else {
-                    palette::ACCENT3
+                    palette::active().accent3
                 };
                 for (i, line) in lines.iter().enumerate() {
                     fonts.draw(line, mx0 + 24.0, box_y + 58.0 + i as f32 * 16.0, 11.5, col, false);
@@ -7959,7 +8058,7 @@ impl LauncherApp {
             let by = my0 + mh - 56.0;
             if unlocked {
                 let clr_hov = point_in(mx, my, mx0 + 24.0, by, 112.0, 36.0);
-                draw_rounded_rect(mx0 + 24.0, by, 112.0, 36.0, 9.0, palette::SURFACE2);
+                draw_rounded_rect(mx0 + 24.0, by, 112.0, 36.0, 9.0, palette::active().surface2);
                 draw_rounded_rect_lines(
                     mx0 + 24.0,
                     by,
@@ -7967,11 +8066,11 @@ impl LauncherApp {
                     36.0,
                     9.0,
                     1.0,
-                    if clr_hov { palette::DESTRUCTIVE } else { palette::LINE2 },
+                    if clr_hov { palette::active().destructive } else { palette::active().line2 },
                 );
                 let lbl = t("action_remove_code");
                 let tw = fonts.measure(lbl, 12.0, true).width;
-                fonts.draw(lbl, mx0 + 24.0 + (112.0 - tw) * 0.5, by + 23.0, 12.0, palette::DESTRUCTIVE, true);
+                fonts.draw(lbl, mx0 + 24.0 + (112.0 - tw) * 0.5, by + 23.0, 12.0, palette::active().destructive, true);
                 if clicked && clr_hov && !m.verifying {
                     do_clear = true;
                 }
@@ -7986,23 +8085,23 @@ impl LauncherApp {
                 ok_w,
                 36.0,
                 9.0,
-                palette::ACCENT3,
-                palette::ACCENT,
-                palette::ACCENT2,
+                palette::active().accent3,
+                palette::active().accent,
+                palette::active().accent2,
             );
             let ok_lbl = if m.verifying { t("devcode_verifying_btn") } else { t("devcode_verify") };
             let tw = fonts.measure(ok_lbl, 13.0, true).width;
-            fonts.draw(ok_lbl, ok_x + (ok_w - tw) * 0.5, by + 23.0, 13.0, palette::BTN_INK, true);
+            fonts.draw(ok_lbl, ok_x + (ok_w - tw) * 0.5, by + 23.0, 13.0, palette::active().btn_ink, true);
             if clicked && ok_hov && !m.verifying {
                 do_verify = true;
             }
 
             let cancel_x = ok_x - 102.0;
             let cancel_hov = point_in(mx, my, cancel_x, by, 92.0, 36.0);
-            draw_rounded_rect(cancel_x, by, 92.0, 36.0, 9.0, palette::SURFACE2);
-            draw_rounded_rect_lines(cancel_x, by, 92.0, 36.0, 9.0, 1.0, palette::LINE2);
+            draw_rounded_rect(cancel_x, by, 92.0, 36.0, 9.0, palette::active().surface2);
+            draw_rounded_rect_lines(cancel_x, by, 92.0, 36.0, 9.0, 1.0, palette::active().line2);
             let tw = fonts.measure(t("action_cancel"), 13.0, false).width;
-            fonts.draw(t("action_cancel"), cancel_x + (92.0 - tw) * 0.5, by + 23.0, 13.0, palette::MUTED, false);
+            fonts.draw(t("action_cancel"), cancel_x + (92.0 - tw) * 0.5, by + 23.0, 13.0, palette::active().muted, false);
             if clicked && cancel_hov {
                 do_close = true;
             }
@@ -8017,7 +8116,7 @@ impl LauncherApp {
             self.remote_manifests.remove("stillbell");
             self.dev_code_modal = None;
             self.save();
-            self.push_toast(t("toast_dev_code_removed"), palette::ACCENT);
+            self.push_toast(t("toast_dev_code_removed"), palette::active().accent);
         } else if do_verify {
             self.submit_dev_code_modal();
         }
@@ -8036,32 +8135,32 @@ impl LauncherApp {
         my: f32,
         clicked: bool,
     ) {
-        draw_rectangle(0.0, 0.0, sw, sh, palette::SCRIM);
+        draw_rectangle(0.0, 0.0, sw, sh, palette::active().scrim);
 
         let mw = 600.0;
         let mh = 516.0;
         let mx0 = (sw - mw) * 0.5;
         let my0 = (sh - mh) * 0.5;
 
-        draw_rounded_rect(mx0, my0, mw, mh, 18.0, palette::SURFACE);
-        draw_rounded_rect_lines(mx0, my0, mw, mh, 18.0, 1.3, palette::LINE2);
+        draw_rounded_rect(mx0, my0, mw, mh, 18.0, palette::active().surface);
+        draw_rounded_rect_lines(mx0, my0, mw, mh, 18.0, 1.3, palette::active().line2);
         draw_rounded_rect_gradient(
             mx0 + 24.0,
             my0 + 1.0,
             mw - 48.0,
             3.0,
             1.5,
-            palette::ACCENT3,
-            palette::ACCENT,
-            palette::ACCENT2,
+            palette::active().accent3,
+            palette::active().accent,
+            palette::active().accent2,
         );
 
-        fonts.draw(t("action_send_feedback"), mx0 + 24.0, my0 + 38.0, 20.0, palette::TXT, true);
+        fonts.draw(t("action_send_feedback"), mx0 + 24.0, my0 + 38.0, 20.0, palette::active().txt, true);
         fonts.draw(t("feedback_sub"),
             mx0 + 24.0,
             my0 + 58.0,
             12.0,
-            palette::MUTED,
+            palette::active().muted,
             false,
         );
 
@@ -8073,7 +8172,7 @@ impl LauncherApp {
         if let Some(m) = &mut self.feedback_modal {
             // Category pills
             let cy = my0 + 74.0;
-            fonts.draw(t("feedback_category"), mx0 + 24.0, cy + 16.0, 12.0, palette::MUTED, false);
+            fonts.draw(t("feedback_category"), mx0 + 24.0, cy + 16.0, 12.0, palette::active().muted, false);
             let mut cx = mx0 + 96.0;
             for cat in FeedbackCategory::ALL {
                 let lbl = cat.label();
@@ -8081,12 +8180,12 @@ impl LauncherApp {
                 let active = m.category == cat;
                 let hov = point_in(mx, my, cx, cy, cw, 26.0);
                 if active {
-                    draw_rounded_rect_gradient(cx, cy, cw, 26.0, 8.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
-                    fonts.draw(lbl, cx + 10.0, cy + 17.0, 11.5, palette::BTN_INK, true);
+                    draw_rounded_rect_gradient(cx, cy, cw, 26.0, 8.0, palette::active().accent3, palette::active().accent, palette::active().accent2);
+                    fonts.draw(lbl, cx + 10.0, cy + 17.0, 11.5, palette::active().btn_ink, true);
                 } else {
-                    draw_rounded_rect(cx, cy, cw, 26.0, 8.0, if hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 });
-                    draw_rounded_rect_lines(cx, cy, cw, 26.0, 8.0, 1.0, palette::LINE2);
-                    fonts.draw(lbl, cx + 10.0, cy + 17.0, 11.5, palette::TXT, false);
+                    draw_rounded_rect(cx, cy, cw, 26.0, 8.0, if hov { palette::active().surface_elevated } else { palette::active().surface2 });
+                    draw_rounded_rect_lines(cx, cy, cw, 26.0, 8.0, 1.0, palette::active().line2);
+                    fonts.draw(lbl, cx + 10.0, cy + 17.0, 11.5, palette::active().txt, false);
                 }
                 if clicked && hov && !m.submitting {
                     m.category = cat;
@@ -8096,12 +8195,12 @@ impl LauncherApp {
 
             // Title field (active_field == 0)
             let t_y = my0 + 114.0;
-            fonts.draw(t("feedback_short_title"), mx0 + 24.0, t_y + 12.0, 12.0, palette::MUTED, false);
+            fonts.draw(t("feedback_short_title"), mx0 + 24.0, t_y + 12.0, 12.0, palette::active().muted, false);
             let t_box = t_y + 18.0;
             let bw = mw - 48.0;
             let t_active = m.active_field == 0;
             let t_hov = point_in(mx, my, mx0 + 24.0, t_box, bw, 36.0);
-            draw_rounded_rect(mx0 + 24.0, t_box, bw, 36.0, 9.0, palette::BG2);
+            draw_rounded_rect(mx0 + 24.0, t_box, bw, 36.0, 9.0, palette::active().bg2);
             draw_rounded_rect_lines(
                 mx0 + 24.0,
                 t_box,
@@ -8109,14 +8208,14 @@ impl LauncherApp {
                 36.0,
                 9.0,
                 if t_active { 1.5 } else { 1.0 },
-                if t_active { palette::ACCENT } else if t_hov { palette::LINE_STRONG } else { palette::LINE2 },
+                if t_active { palette::active().accent } else if t_hov { palette::active().line_strong } else { palette::active().line2 },
             );
             if m.title.is_empty() && !t_active {
-                fonts.draw(t("feedback_title_example"), mx0 + 36.0, t_box + 23.0, 12.5, palette::FAINT, false);
+                fonts.draw(t("feedback_title_example"), mx0 + 36.0, t_box + 23.0, 12.5, palette::active().faint, false);
             } else {
                 let caret = if t_active && ((self.time * 2.2) as i32 % 2 == 0) { "|" } else { "" };
                 let shown = truncate_text(fonts, &format!("{}{}", m.title, caret), 13.0, false, bw - 24.0);
-                fonts.draw(&shown, mx0 + 36.0, t_box + 23.0, 13.0, palette::TXT, false);
+                fonts.draw(&shown, mx0 + 36.0, t_box + 23.0, 13.0, palette::active().txt, false);
             }
             if clicked && t_hov {
                 m.active_field = 0;
@@ -8124,12 +8223,12 @@ impl LauncherApp {
 
             // Description multi-line field (active_field == 1)
             let d_y = my0 + 180.0;
-            fonts.draw(t("feedback_details"), mx0 + 24.0, d_y + 12.0, 12.0, palette::MUTED, false);
+            fonts.draw(t("feedback_details"), mx0 + 24.0, d_y + 12.0, 12.0, palette::active().muted, false);
             let d_box = d_y + 18.0;
             let d_h = 128.0;
             let d_active = m.active_field == 1;
             let d_hov = point_in(mx, my, mx0 + 24.0, d_box, bw, d_h);
-            draw_rounded_rect(mx0 + 24.0, d_box, bw, d_h, 9.0, palette::BG2);
+            draw_rounded_rect(mx0 + 24.0, d_box, bw, d_h, 9.0, palette::active().bg2);
             draw_rounded_rect_lines(
                 mx0 + 24.0,
                 d_box,
@@ -8137,10 +8236,10 @@ impl LauncherApp {
                 d_h,
                 9.0,
                 if d_active { 1.5 } else { 1.0 },
-                if d_active { palette::ACCENT } else if d_hov { palette::LINE_STRONG } else { palette::LINE2 },
+                if d_active { palette::active().accent } else if d_hov { palette::active().line_strong } else { palette::active().line2 },
             );
             if m.description.is_empty() && !d_active {
-                fonts.draw(t("feedback_details_example"), mx0 + 36.0, d_box + 24.0, 12.5, palette::FAINT, false);
+                fonts.draw(t("feedback_details_example"), mx0 + 36.0, d_box + 24.0, 12.5, palette::active().faint, false);
             } else {
                 let caret = if d_active && ((self.time * 2.2) as i32 % 2 == 0) { "|" } else { "" };
                 let display = format!("{}{}", m.description, caret);
@@ -8154,7 +8253,7 @@ impl LauncherApp {
                 }
                 let start = wrapped.len().saturating_sub(6);
                 for (li, line) in wrapped[start..].iter().enumerate() {
-                    fonts.draw(line, mx0 + 36.0, d_box + 24.0 + li as f32 * 18.5, 12.5, palette::TXT, false);
+                    fonts.draw(line, mx0 + 36.0, d_box + 24.0 + li as f32 * 18.5, 12.5, palette::active().txt, false);
                 }
             }
             if clicked && d_hov {
@@ -8163,12 +8262,12 @@ impl LauncherApp {
 
             // Tester name field (active_field == 2)
             let n_y = my0 + 338.0;
-            fonts.draw(t("feedback_name"), mx0 + 24.0, n_y + 12.0, 12.0, palette::MUTED, false);
+            fonts.draw(t("feedback_name"), mx0 + 24.0, n_y + 12.0, 12.0, palette::active().muted, false);
             let n_box = n_y + 18.0;
             let n_w = 240.0;
             let n_active = m.active_field == 2;
             let n_hov = point_in(mx, my, mx0 + 24.0, n_box, n_w, 34.0);
-            draw_rounded_rect(mx0 + 24.0, n_box, n_w, 34.0, 9.0, palette::BG2);
+            draw_rounded_rect(mx0 + 24.0, n_box, n_w, 34.0, 9.0, palette::active().bg2);
             draw_rounded_rect_lines(
                 mx0 + 24.0,
                 n_box,
@@ -8176,18 +8275,18 @@ impl LauncherApp {
                 34.0,
                 9.0,
                 if n_active { 1.5 } else { 1.0 },
-                if n_active { palette::ACCENT } else if n_hov { palette::LINE_STRONG } else { palette::LINE2 },
+                if n_active { palette::active().accent } else if n_hov { palette::active().line_strong } else { palette::active().line2 },
             );
             let caret = if n_active && ((self.time * 2.2) as i32 % 2 == 0) { "|" } else { "" };
             let shown_name = truncate_text(fonts, &format!("{}{}", m.tester_name, caret), 12.5, false, n_w - 20.0);
-            fonts.draw(&shown_name, mx0 + 34.0, n_box + 22.0, 12.5, palette::TXT, false);
+            fonts.draw(&shown_name, mx0 + 34.0, n_box + 22.0, 12.5, palette::active().txt, false);
             if clicked && n_hov {
                 m.active_field = 2;
             }
 
             // Attach sanitized logs toggle on the right of Tester Name
             let tog_x = mx0 + 284.0;
-            fonts.draw(t("feedback_attach"), tog_x + 54.0, n_box + 21.5, 11.5, palette::TXT, false);
+            fonts.draw(t("feedback_attach"), tog_x + 54.0, n_box + 21.5, 11.5, palette::active().txt, false);
             if draw_toggle(tog_x, n_box + 5.0, m.attach_logs, mx, my, clicked) && !m.submitting {
                 m.attach_logs = !m.attach_logs;
             }
@@ -8199,14 +8298,14 @@ impl LauncherApp {
                     mx0 + 24.0,
                     st_y + 12.0,
                     12.0,
-                    palette::ACCENT3,
+                    palette::active().accent3,
                     false,
                 );
             } else if let Some(msg) = &m.status_message {
                 let col = if m.status_is_error {
-                    palette::DESTRUCTIVE
+                    palette::active().destructive
                 } else {
-                    palette::ACCENT3
+                    palette::active().accent3
                 };
                 let shown = truncate_text(fonts, msg, 12.0, false, bw);
                 fonts.draw(&shown, mx0 + 24.0, st_y + 12.0, 12.0, col, false);
@@ -8215,7 +8314,7 @@ impl LauncherApp {
                     mx0 + 24.0,
                     st_y + 12.0,
                     11.0,
-                    palette::FAINT,
+                    palette::active().faint,
                     false,
                 );
             }
@@ -8225,7 +8324,7 @@ impl LauncherApp {
             let sub_w = 172.0;
             let sub_x = mx0 + mw - 24.0 - sub_w;
             let sub_hov = point_in(mx, my, sub_x, by, sub_w, 36.0);
-            draw_rounded_rect_gradient(sub_x, by, sub_w, 36.0, 9.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
+            draw_rounded_rect_gradient(sub_x, by, sub_w, 36.0, 9.0, palette::active().accent3, palette::active().accent, palette::active().accent2);
             let slbl = if !has_code {
                 t("feedback_enter_devcode")
             } else if m.submitting {
@@ -8234,7 +8333,7 @@ impl LauncherApp {
                 t("feedback_submit")
             };
             let tw = fonts.measure(slbl, 13.0, true).width;
-            fonts.draw(slbl, sub_x + (sub_w - tw) * 0.5, by + 23.0, 13.0, palette::BTN_INK, true);
+            fonts.draw(slbl, sub_x + (sub_w - tw) * 0.5, by + 23.0, 13.0, palette::active().btn_ink, true);
             if clicked && sub_hov && !m.submitting {
                 if has_code {
                     do_submit = true;
@@ -8245,10 +8344,10 @@ impl LauncherApp {
 
             let cancel_x = sub_x - 102.0;
             let cancel_hov = point_in(mx, my, cancel_x, by, 92.0, 36.0);
-            draw_rounded_rect(cancel_x, by, 92.0, 36.0, 9.0, palette::SURFACE2);
-            draw_rounded_rect_lines(cancel_x, by, 92.0, 36.0, 9.0, 1.0, palette::LINE2);
+            draw_rounded_rect(cancel_x, by, 92.0, 36.0, 9.0, palette::active().surface2);
+            draw_rounded_rect_lines(cancel_x, by, 92.0, 36.0, 9.0, 1.0, palette::active().line2);
             let tw = fonts.measure(t("action_cancel"), 13.0, false).width;
-            fonts.draw(t("action_cancel"), cancel_x + (92.0 - tw) * 0.5, by + 23.0, 13.0, palette::MUTED, false);
+            fonts.draw(t("action_cancel"), cancel_x + (92.0 - tw) * 0.5, by + 23.0, 13.0, palette::active().muted, false);
             if clicked && cancel_hov {
                 do_close = true;
             }
@@ -8277,24 +8376,24 @@ impl LauncherApp {
         my: f32,
         clicked: bool,
     ) {
-        draw_rectangle(0.0, 0.0, sw, sh, palette::SCRIM);
+        draw_rectangle(0.0, 0.0, sw, sh, palette::active().scrim);
 
         let mw = 760.0_f32;
         let mh = 640.0_f32.min(sh - 16.0);
         let mx0 = ((sw - mw) * 0.5).round();
         let my0 = ((sh - mh) * 0.5).round();
 
-        draw_rounded_rect(mx0, my0, mw, mh, 18.0, palette::SURFACE);
-        draw_rounded_rect_lines(mx0, my0, mw, mh, 18.0, 1.3, palette::LINE2);
+        draw_rounded_rect(mx0, my0, mw, mh, 18.0, palette::active().surface);
+        draw_rounded_rect_lines(mx0, my0, mw, mh, 18.0, 1.3, palette::active().line2);
         draw_rounded_rect_gradient(
             mx0 + 24.0,
             my0 + 1.0,
             mw - 48.0,
             3.0,
             1.5,
-            palette::ACCENT3,
-            palette::ACCENT,
-            palette::ACCENT2,
+            palette::active().accent3,
+            palette::active().accent,
+            palette::active().accent2,
         );
 
         let mut action_create = false;
@@ -8322,7 +8421,7 @@ impl LauncherApp {
                     mx0 + 24.0,
                     my0 + 38.0,
                     20.0,
-                    palette::TXT,
+                    palette::active().txt,
                     true,
                 );
                 fonts.draw(
@@ -8330,18 +8429,18 @@ impl LauncherApp {
                     mx0 + 24.0,
                     my0 + 60.0,
                     12.0,
-                    palette::MUTED,
+                    palette::active().muted,
                     false,
                 );
                 let paste_lbl = t("report_fallback_paste");
-                fonts.draw(paste_lbl, mx0 + 24.0, my0 + 80.0, 12.0, palette::MUTED, false);
+                fonts.draw(paste_lbl, mx0 + 24.0, my0 + 80.0, 12.0, palette::active().muted, false);
                 let paste_w = fonts.measure(paste_lbl, 12.0, false).width;
                 fonts.draw(
                     report::ISSUES_PAGE_URL,
                     mx0 + 24.0 + paste_w + 6.0,
                     my0 + 80.0,
                     12.0,
-                    palette::ACCENT3,
+                    palette::active().accent3,
                     true,
                 );
 
@@ -8349,8 +8448,8 @@ impl LauncherApp {
                 let box_y = my0 + 94.0;
                 let box_w = mw - 48.0;
                 let box_h = (mh - 94.0 - 106.0).max(120.0);
-                draw_rounded_rect(box_x, box_y, box_w, box_h, 12.0, palette::BG2);
-                draw_rounded_rect_lines(box_x, box_y, box_w, box_h, 12.0, 1.0, palette::LINE2);
+                draw_rounded_rect(box_x, box_y, box_w, box_h, 12.0, palette::active().bg2);
+                draw_rounded_rect_lines(box_x, box_y, box_w, box_h, 12.0, 1.0, palette::active().line2);
                 let view_h = box_h - 20.0;
                 let total_h = m.rows_fallback.len() as f32 * 15.0;
                 let max_scroll = (total_h - view_h).max(0.0);
@@ -8360,17 +8459,17 @@ impl LauncherApp {
                 let count = (view_h / 15.0).ceil() as usize + 1;
                 for (i, row) in m.rows_fallback.iter().enumerate().skip(first).take(count) {
                     let ry = box_y + 16.0 + i as f32 * 15.0 - m.scroll_y;
-                    fonts.draw_mono(row, box_x + 14.0, ry, 10.5, palette::TXT);
+                    fonts.draw_mono(row, box_x + 14.0, ry, 10.5, palette::active().txt);
                 }
                 clip_pop();
                 if max_scroll > 1.0 {
                     let track_x = box_x + box_w - 8.0;
                     let track_y = box_y + 10.0;
                     let track_h = box_h - 20.0;
-                    draw_rounded_rect(track_x, track_y, 3.0, track_h, 1.5, palette::SURFACE2);
+                    draw_rounded_rect(track_x, track_y, 3.0, track_h, 1.5, palette::active().surface2);
                     let thumb_h = (track_h * (view_h / total_h.max(1.0))).clamp(24.0, track_h);
                     let thumb_y = track_y + (track_h - thumb_h) * (m.scroll_y / max_scroll);
-                    draw_rounded_rect(track_x, thumb_y, 3.0, thumb_h, 1.5, palette::ACCENT);
+                    draw_rounded_rect(track_x, thumb_y, 3.0, thumb_h, 1.5, palette::active().accent);
                 }
 
                 if let Some((msg, is_err)) = &m.status {
@@ -8379,7 +8478,7 @@ impl LauncherApp {
                         mx0 + 24.0,
                         my0 + mh - 74.0,
                         11.5,
-                        if *is_err { palette::DESTRUCTIVE } else { palette::ACCENT3 },
+                        if *is_err { palette::active().destructive } else { palette::active().accent3 },
                         false,
                     );
                 } else {
@@ -8388,7 +8487,7 @@ impl LauncherApp {
                         mx0 + 24.0,
                         my0 + mh - 74.0,
                         11.5,
-                        palette::MUTED,
+                        palette::active().muted,
                         false,
                     );
                 }
@@ -8403,9 +8502,9 @@ impl LauncherApp {
                     copy_w,
                     36.0,
                     9.0,
-                    palette::ACCENT3,
-                    palette::ACCENT,
-                    palette::ACCENT2,
+                    palette::active().accent3,
+                    palette::active().accent,
+                    palette::active().accent2,
                 );
                 let copy_lbl = t("report_copy_btn");
                 let copy_tw = fonts.measure(copy_lbl, 13.0, true).width;
@@ -8414,7 +8513,7 @@ impl LauncherApp {
                     copy_x + (copy_w - copy_tw) * 0.5,
                     by + 23.0,
                     13.0,
-                    palette::BTN_INK,
+                    palette::active().btn_ink,
                     true,
                 );
                 if clicked && copy_hov {
@@ -8431,7 +8530,7 @@ impl LauncherApp {
                     back_w,
                     36.0,
                     9.0,
-                    if back_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
+                    if back_hov { palette::active().surface_elevated } else { palette::active().surface2 },
                 );
                 draw_rounded_rect_lines(
                     back_x,
@@ -8440,7 +8539,7 @@ impl LauncherApp {
                     36.0,
                     9.0,
                     1.0,
-                    if back_hov { palette::ACCENT } else { palette::LINE2 },
+                    if back_hov { palette::active().accent } else { palette::active().line2 },
                 );
                 let back_lbl = t("report_back_btn");
                 let back_tw = fonts.measure(back_lbl, 12.5, true).width;
@@ -8449,7 +8548,7 @@ impl LauncherApp {
                     back_x + (back_w - back_tw) * 0.5,
                     by + 23.0,
                     12.5,
-                    palette::TXT,
+                    palette::active().txt,
                     true,
                 );
                 if clicked && back_hov {
@@ -8460,8 +8559,8 @@ impl LauncherApp {
                 let cl_w = 92.0;
                 let cl_x = mx0 + 24.0;
                 let cl_hov = point_in(mx, my, cl_x, by, cl_w, 36.0);
-                draw_rounded_rect(cl_x, by, cl_w, 36.0, 9.0, palette::SURFACE2);
-                draw_rounded_rect_lines(cl_x, by, cl_w, 36.0, 9.0, 1.0, palette::LINE2);
+                draw_rounded_rect(cl_x, by, cl_w, 36.0, 9.0, palette::active().surface2);
+                draw_rounded_rect_lines(cl_x, by, cl_w, 36.0, 9.0, 1.0, palette::active().line2);
                 let cl_lbl = t("action_close");
                 let cl_tw = fonts.measure(cl_lbl, 13.0, false).width;
                 fonts.draw(
@@ -8469,7 +8568,7 @@ impl LauncherApp {
                     cl_x + (cl_w - cl_tw) * 0.5,
                     by + 23.0,
                     13.0,
-                    palette::MUTED,
+                    palette::active().muted,
                     false,
                 );
                 if clicked && cl_hov {
@@ -8477,13 +8576,13 @@ impl LauncherApp {
                 }
             } else {
                 // Form: what went wrong, the log checkbox and the full preview.
-                fonts.draw(t("report_title"), mx0 + 24.0, my0 + 38.0, 20.0, palette::TXT, true);
+                fonts.draw(t("report_title"), mx0 + 24.0, my0 + 38.0, 20.0, palette::active().txt, true);
                 fonts.draw(
                     t("report_sub"),
                     mx0 + 24.0,
                     my0 + 58.0,
                     12.0,
-                    palette::MUTED,
+                    palette::active().muted,
                     false,
                 );
 
@@ -8493,13 +8592,13 @@ impl LauncherApp {
                     mx0 + 24.0,
                     my0 + 84.0,
                     12.0,
-                    palette::MUTED,
+                    palette::active().muted,
                     false,
                 );
                 let pbox_y = my0 + 92.0;
                 let pbox_h = 62.0;
                 let pbox_hov = point_in(mx, my, mx0 + 24.0, pbox_y, bw, pbox_h);
-                draw_rounded_rect(mx0 + 24.0, pbox_y, bw, pbox_h, 9.0, palette::BG2);
+                draw_rounded_rect(mx0 + 24.0, pbox_y, bw, pbox_h, 9.0, palette::active().bg2);
                 draw_rounded_rect_lines(
                     mx0 + 24.0,
                     pbox_y,
@@ -8507,7 +8606,7 @@ impl LauncherApp {
                     pbox_h,
                     9.0,
                     1.5,
-                    if pbox_hov { palette::ACCENT } else { palette::ACCENT2 },
+                    if pbox_hov { palette::active().accent } else { palette::active().accent2 },
                 );
                 let caret = if (self.time * 2.2) as i32 % 2 == 0 { "|" } else { "" };
                 if m.problem.is_empty() {
@@ -8516,7 +8615,7 @@ impl LauncherApp {
                         mx0 + 36.0,
                         pbox_y + 24.0,
                         12.5,
-                        palette::FAINT,
+                        palette::active().faint,
                         false,
                     );
                 } else {
@@ -8533,7 +8632,7 @@ impl LauncherApp {
                             mx0 + 36.0,
                             pbox_y + 24.0 + i as f32 * 19.0,
                             12.5,
-                            palette::TXT,
+                            palette::active().txt,
                             false,
                         );
                     }
@@ -8550,7 +8649,7 @@ impl LauncherApp {
                     cb,
                     cb,
                     5.0,
-                    if m.include_logs { palette::ACCENT } else { palette::BG2 },
+                    if m.include_logs { palette::active().accent } else { palette::active().bg2 },
                 );
                 draw_rounded_rect_lines(
                     cb_x,
@@ -8560,23 +8659,23 @@ impl LauncherApp {
                     5.0,
                     1.0,
                     if cb_hov {
-                        palette::ACCENT3
+                        palette::active().accent3
                     } else if m.include_logs {
-                        palette::ACCENT
+                        palette::active().accent
                     } else {
-                        palette::LINE_STRONG
+                        palette::active().line_strong
                     },
                 );
                 if m.include_logs {
-                    draw_line(cb_x + 4.0, cb_y + 9.5, cb_x + 7.5, cb_y + 13.0, 2.0, palette::BTN_INK);
-                    draw_line(cb_x + 7.5, cb_y + 13.0, cb_x + 14.0, cb_y + 5.0, 2.0, palette::BTN_INK);
+                    draw_line(cb_x + 4.0, cb_y + 9.5, cb_x + 7.5, cb_y + 13.0, 2.0, palette::active().btn_ink);
+                    draw_line(cb_x + 7.5, cb_y + 13.0, cb_x + 14.0, cb_y + 5.0, 2.0, palette::active().btn_ink);
                 }
                 fonts.draw(
                     t("report_include_logs"),
                     cb_x + 28.0,
                     cb_y + 14.0,
                     12.0,
-                    palette::TXT,
+                    palette::active().txt,
                     false,
                 );
                 if clicked && cb_hov {
@@ -8585,7 +8684,7 @@ impl LauncherApp {
 
                 // What is not included, in one line.
                 let ni = truncate_text(fonts, t("report_not_included"), 11.0, false, bw);
-                fonts.draw(&ni, mx0 + 24.0, my0 + 204.0, 11.0, palette::MUTED, false);
+                fonts.draw(&ni, mx0 + 24.0, my0 + 204.0, 11.0, palette::active().muted, false);
 
                 // Preview header: link length and whether the log was cut.
                 fonts.draw(
@@ -8593,7 +8692,7 @@ impl LauncherApp {
                     mx0 + 24.0,
                     my0 + 228.0,
                     12.5,
-                    palette::ACCENT,
+                    palette::active().accent,
                     true,
                 );
                 let sent_w = fonts.measure(t("report_sent_title"), 12.5, true).width;
@@ -8604,7 +8703,7 @@ impl LauncherApp {
                         mx0 + 24.0 + sent_w + 12.0,
                         my0 + 228.0,
                         11.0,
-                        palette::ACCENT3,
+                        palette::active().accent3,
                         false,
                     );
                 }
@@ -8616,9 +8715,9 @@ impl LauncherApp {
                     my0 + 228.0,
                     10.5,
                     if m.preview.url.is_empty() {
-                        palette::DESTRUCTIVE
+                        palette::active().destructive
                     } else {
-                        palette::FAINT
+                        palette::active().faint
                     },
                 );
 
@@ -8626,8 +8725,8 @@ impl LauncherApp {
                 let box_y = my0 + 238.0;
                 let box_w = mw - 48.0;
                 let box_h = (mh - 238.0 - 112.0).max(120.0).min(REPORT_VIEW_H);
-                draw_rounded_rect(box_x, box_y, box_w, box_h, 12.0, palette::BG2);
-                draw_rounded_rect_lines(box_x, box_y, box_w, box_h, 12.0, 1.0, palette::LINE2);
+                draw_rounded_rect(box_x, box_y, box_w, box_h, 12.0, palette::active().bg2);
+                draw_rounded_rect_lines(box_x, box_y, box_w, box_h, 12.0, 1.0, palette::active().line2);
                 let view_h = box_h - 20.0;
                 let total_h = m.rows_form.len() as f32 * 15.0;
                 let max_scroll = (total_h - view_h).max(0.0);
@@ -8637,17 +8736,17 @@ impl LauncherApp {
                 let count = (view_h / 15.0).ceil() as usize + 1;
                 for (i, row) in m.rows_form.iter().enumerate().skip(first).take(count) {
                     let ry = box_y + 16.0 + i as f32 * 15.0 - m.scroll_y;
-                    fonts.draw_mono(row, box_x + 14.0, ry, 10.5, palette::TXT);
+                    fonts.draw_mono(row, box_x + 14.0, ry, 10.5, palette::active().txt);
                 }
                 clip_pop();
                 if max_scroll > 1.0 {
                     let track_x = box_x + box_w - 8.0;
                     let track_y = box_y + 10.0;
                     let track_h = box_h - 20.0;
-                    draw_rounded_rect(track_x, track_y, 3.0, track_h, 1.5, palette::SURFACE2);
+                    draw_rounded_rect(track_x, track_y, 3.0, track_h, 1.5, palette::active().surface2);
                     let thumb_h = (track_h * (view_h / total_h.max(1.0))).clamp(24.0, track_h);
                     let thumb_y = track_y + (track_h - thumb_h) * (m.scroll_y / max_scroll);
-                    draw_rounded_rect(track_x, thumb_y, 3.0, thumb_h, 1.5, palette::ACCENT);
+                    draw_rounded_rect(track_x, thumb_y, 3.0, thumb_h, 1.5, palette::active().accent);
                 }
 
                 // Status line: an error, or that nothing is posted by itself.
@@ -8658,7 +8757,7 @@ impl LauncherApp {
                         mx0 + 24.0,
                         my0 + mh - 74.0,
                         11.5,
-                        if *is_err { palette::DESTRUCTIVE } else { palette::ACCENT3 },
+                        if *is_err { palette::active().destructive } else { palette::active().accent3 },
                         false,
                     );
                 } else {
@@ -8667,7 +8766,7 @@ impl LauncherApp {
                         mx0 + 24.0,
                         my0 + mh - 74.0,
                         11.5,
-                        palette::MUTED,
+                        palette::active().muted,
                         false,
                     );
                 }
@@ -8682,9 +8781,9 @@ impl LauncherApp {
                     create_w,
                     36.0,
                     9.0,
-                    palette::ACCENT3,
-                    palette::ACCENT,
-                    palette::ACCENT2,
+                    palette::active().accent3,
+                    palette::active().accent,
+                    palette::active().accent2,
                 );
                 let create_lbl = t("report_create_btn");
                 let create_tw = fonts.measure(create_lbl, 13.0, true).width;
@@ -8693,7 +8792,7 @@ impl LauncherApp {
                     create_x + (create_w - create_tw) * 0.5,
                     by + 23.0,
                     13.0,
-                    palette::BTN_INK,
+                    palette::active().btn_ink,
                     true,
                 );
                 if clicked && create_hov {
@@ -8703,8 +8802,8 @@ impl LauncherApp {
                 let cancel_w = 96.0;
                 let cancel_x = create_x - cancel_w - 10.0;
                 let cancel_hov = point_in(mx, my, cancel_x, by, cancel_w, 36.0);
-                draw_rounded_rect(cancel_x, by, cancel_w, 36.0, 9.0, palette::SURFACE2);
-                draw_rounded_rect_lines(cancel_x, by, cancel_w, 36.0, 9.0, 1.0, palette::LINE2);
+                draw_rounded_rect(cancel_x, by, cancel_w, 36.0, 9.0, palette::active().surface2);
+                draw_rounded_rect_lines(cancel_x, by, cancel_w, 36.0, 9.0, 1.0, palette::active().line2);
                 let cancel_lbl = t("action_cancel");
                 let cancel_tw = fonts.measure(cancel_lbl, 13.0, false).width;
                 fonts.draw(
@@ -8712,7 +8811,7 @@ impl LauncherApp {
                     cancel_x + (cancel_w - cancel_tw) * 0.5,
                     by + 23.0,
                     13.0,
-                    palette::MUTED,
+                    palette::active().muted,
                     false,
                 );
                 if clicked && cancel_hov {
@@ -8733,7 +8832,7 @@ impl LauncherApp {
                     m.copied = true;
                     m.status = Some((t("report_copied_toast").to_string(), false));
                 }
-                self.push_toast(t("report_copied_toast"), palette::ONLINE);
+                self.push_toast(t("report_copied_toast"), palette::active().online);
             }
         } else if action_back {
             if let Some(m) = &mut self.report_modal {
@@ -8778,28 +8877,28 @@ impl LauncherApp {
             return;
         };
 
-        draw_rectangle(0.0, 0.0, sw, sh, palette::SCRIM);
+        draw_rectangle(0.0, 0.0, sw, sh, palette::active().scrim);
 
         let mw = 640.0;
         let mh = 510.0;
         let mx0 = (sw - mw) * 0.5;
         let my0 = (sh - mh) * 0.5;
 
-        draw_rounded_rect(mx0, my0, mw, mh, 18.0, palette::SURFACE);
-        draw_rounded_rect_lines(mx0, my0, mw, mh, 18.0, 1.3, palette::LINE2);
+        draw_rounded_rect(mx0, my0, mw, mh, 18.0, palette::active().surface);
+        draw_rounded_rect_lines(mx0, my0, mw, mh, 18.0, 1.3, palette::active().line2);
         draw_rounded_rect_gradient(
             mx0 + 24.0,
             my0 + 1.0,
             mw - 48.0,
             3.0,
             1.5,
-            palette::ACCENT3,
-            palette::ACCENT,
-            palette::ACCENT2,
+            palette::active().accent3,
+            palette::active().accent,
+            palette::active().accent2,
         );
 
         let heading = tf("patchnotes_title", &[&(entry.name)]);
-        fonts.draw(&heading, mx0 + 24.0, my0 + 38.0, 20.0, palette::TXT, true);
+        fonts.draw(&heading, mx0 + 24.0, my0 + 38.0, 20.0, palette::active().txt, true);
 
         let has_update = entry.has_update();
         let pill_txt = if !entry.installed {
@@ -8817,7 +8916,7 @@ impl LauncherApp {
             pw,
             22.0,
             11.0,
-            if has_update || !entry.installed { palette::UPDATE_BG } else { palette::ONLINE_BG },
+            if has_update || !entry.installed { palette::active().update_bg } else { palette::active().online_bg },
         );
         draw_rounded_rect_lines(
             px,
@@ -8826,14 +8925,14 @@ impl LauncherApp {
             22.0,
             11.0,
             1.0,
-            if has_update || !entry.installed { palette::ACCENT3 } else { palette::ONLINE },
+            if has_update || !entry.installed { palette::active().accent3 } else { palette::active().online },
         );
         fonts.draw(
             &pill_txt,
             px + 11.0,
             my0 + 34.5,
             10.5,
-            if has_update || !entry.installed { palette::ACCENT3 } else { palette::ONLINE },
+            if has_update || !entry.installed { palette::active().accent3 } else { palette::active().online },
             true,
         );
 
@@ -8850,15 +8949,15 @@ impl LauncherApp {
             tf("patchnotes_auto", &[&(entry.subtitle)])
         };
         let meta_t = truncate_text(fonts, &meta_line, 12.0, false, mw - 48.0);
-        fonts.draw(&meta_t, mx0 + 24.0, my0 + 62.0, 12.0, palette::MUTED, false);
+        fonts.draw(&meta_t, mx0 + 24.0, my0 + 62.0, 12.0, palette::active().muted, false);
 
         // Scrollable Markdown Patch Notes viewport
         let box_x = mx0 + 24.0;
         let box_y = my0 + 78.0;
         let box_w = mw - 48.0;
         let box_h = 356.0;
-        draw_rounded_rect(box_x, box_y, box_w, box_h, 12.0, palette::BG2);
-        draw_rounded_rect_lines(box_x, box_y, box_w, box_h, 12.0, 1.0, palette::LINE);
+        draw_rounded_rect(box_x, box_y, box_w, box_h, 12.0, palette::active().bg2);
+        draw_rounded_rect_lines(box_x, box_y, box_w, box_h, 12.0, 1.0, palette::active().line);
 
         struct NoteRow {
             is_heading: bool,
@@ -8920,15 +9019,15 @@ impl LauncherApp {
             let baseline = cur_y + 14.0;
             if baseline >= min_vis_y + 10.0 && baseline <= max_vis_y {
                 if r.is_heading {
-                    fonts.draw(&r.text, box_x + 16.0, baseline, 13.5, palette::ACCENT3, true);
+                    fonts.draw(&r.text, box_x + 16.0, baseline, 13.5, palette::active().accent3, true);
                 } else if !r.text.is_empty() {
                     if r.is_bullet_start {
-                        draw_circle(box_x + 20.0, baseline - 4.0, 2.6, palette::ACCENT);
+                        draw_circle(box_x + 20.0, baseline - 4.0, 2.6, palette::active().accent);
                     }
                     let col = if r.indent > 0.0 {
-                        palette::TXT
+                        palette::active().txt
                     } else {
-                        palette::MUTED
+                        palette::active().muted
                     };
                     fonts.draw(&r.text, box_x + 16.0 + r.indent, baseline, 12.5, col, false);
                 }
@@ -8940,10 +9039,10 @@ impl LauncherApp {
             let track_x = box_x + box_w - 8.0;
             let track_y = box_y + 10.0;
             let track_h = box_h - 20.0;
-            draw_rounded_rect(track_x, track_y, 3.0, track_h, 1.5, palette::SURFACE2);
+            draw_rounded_rect(track_x, track_y, 3.0, track_h, 1.5, palette::active().surface2);
             let thumb_h = (track_h * (view_h / total_content_h.max(1.0))).clamp(24.0, track_h);
             let thumb_y = track_y + (track_h - thumb_h) * (scroll_y / max_scroll);
-            draw_rounded_rect(track_x, thumb_y, 3.0, thumb_h, 1.5, palette::ACCENT);
+            draw_rounded_rect(track_x, thumb_y, 3.0, thumb_h, 1.5, palette::active().accent);
         }
 
         // Bottom action buttons
@@ -8961,7 +9060,7 @@ impl LauncherApp {
             chk_w,
             36.0,
             9.0,
-            if chk_hov { palette::SURFACE_ELEVATED } else { palette::SURFACE2 },
+            if chk_hov { palette::active().surface_elevated } else { palette::active().surface2 },
         );
         draw_rounded_rect_lines(
             mx0 + 24.0,
@@ -8970,11 +9069,11 @@ impl LauncherApp {
             36.0,
             9.0,
             1.0,
-            if chk_hov { palette::ACCENT } else { palette::LINE2 },
+            if chk_hov { palette::active().accent } else { palette::active().line2 },
         );
         let chklbl = t("action_check_update");
         let tw = fonts.measure(chklbl, 12.5, true).width;
-        fonts.draw(chklbl, mx0 + 24.0 + (chk_w - tw) * 0.5, by + 23.0, 12.5, palette::TXT, true);
+        fonts.draw(chklbl, mx0 + 24.0 + (chk_w - tw) * 0.5, by + 23.0, 12.5, palette::active().txt, true);
         if clicked && chk_hov {
             do_check = true;
         }
@@ -8983,10 +9082,10 @@ impl LauncherApp {
         let cl_w = 94.0;
         let cl_x = mx0 + mw - 24.0 - cl_w;
         let cl_hov = point_in(mx, my, cl_x, by, cl_w, 36.0);
-        draw_rounded_rect(cl_x, by, cl_w, 36.0, 9.0, palette::SURFACE2);
-        draw_rounded_rect_lines(cl_x, by, cl_w, 36.0, 9.0, 1.0, if cl_hov { palette::ACCENT } else { palette::LINE2 });
+        draw_rounded_rect(cl_x, by, cl_w, 36.0, 9.0, palette::active().surface2);
+        draw_rounded_rect_lines(cl_x, by, cl_w, 36.0, 9.0, 1.0, if cl_hov { palette::active().accent } else { palette::active().line2 });
         let tw = fonts.measure(t("action_close"), 13.0, false).width;
-        fonts.draw(t("action_close"), cl_x + (cl_w - tw) * 0.5, by + 23.0, 13.0, palette::MUTED, false);
+        fonts.draw(t("action_close"), cl_x + (cl_w - tw) * 0.5, by + 23.0, 13.0, palette::active().muted, false);
         if clicked && cl_hov {
             do_close = true;
         }
@@ -9002,13 +9101,13 @@ impl LauncherApp {
                 up_w,
                 36.0,
                 9.0,
-                if up_hov { lerp_color(palette::ACCENT3, WHITE, 0.12) } else { palette::ACCENT3 },
-                palette::ACCENT,
-                palette::ACCENT2,
+                if up_hov { lerp_color(palette::active().accent3, WHITE, 0.12) } else { palette::active().accent3 },
+                palette::active().accent,
+                palette::active().accent2,
             );
             let uplbl = if !entry.installed { t("action_install_now") } else { "Update Now" };
             let tw = fonts.measure(uplbl, 13.0, true).width;
-            fonts.draw(uplbl, up_x + (up_w - tw) * 0.5, by + 23.0, 13.0, palette::BTN_INK, true);
+            fonts.draw(uplbl, up_x + (up_w - tw) * 0.5, by + 23.0, 13.0, palette::active().btn_ink, true);
             if clicked && up_hov {
                 do_update = true;
             }
@@ -9072,12 +9171,12 @@ fn draw_toggle(x: f32, y: f32, on: bool, mx: f32, my: f32, clicked: bool) -> boo
     let h = 24.0;
     let hov = point_in(mx, my, x, y, w, h);
     if on {
-        draw_rounded_rect_gradient(x, y, w, h, 12.0, palette::ACCENT3, palette::ACCENT, palette::ACCENT2);
-        draw_circle(x + w - 12.0, y + 12.0, 8.5, palette::BTN_INK);
+        draw_rounded_rect_gradient(x, y, w, h, 12.0, palette::active().accent3, palette::active().accent, palette::active().accent2);
+        draw_circle(x + w - 12.0, y + 12.0, 8.5, palette::active().btn_ink);
     } else {
-        draw_rounded_rect(x, y, w, h, 12.0, palette::BG2);
-        draw_rounded_rect_lines(x, y, w, h, 12.0, 1.0, if hov { palette::ACCENT } else { palette::LINE2 });
-        draw_circle(x + 12.0, y + 12.0, 8.0, palette::MUTED);
+        draw_rounded_rect(x, y, w, h, 12.0, palette::active().bg2);
+        draw_rounded_rect_lines(x, y, w, h, 12.0, 1.0, if hov { palette::active().accent } else { palette::active().line2 });
+        draw_circle(x + 12.0, y + 12.0, 8.0, palette::active().muted);
     }
     clicked && hov
 }

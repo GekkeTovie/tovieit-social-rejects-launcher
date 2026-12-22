@@ -294,8 +294,8 @@ impl TitleBar {
         let down = pressed();
 
         // Bar background, a touch darker than the app surface.
-        draw_rectangle(0.0, 0.0, sw, HEIGHT, palette::BG2);
-        draw_rectangle(0.0, HEIGHT - 1.0, sw, 1.0, palette::LINE);
+        draw_rectangle(0.0, 0.0, sw, HEIGHT, palette::active().bg2);
+        draw_rectangle(0.0, HEIGHT - 1.0, sw, 1.0, palette::active().line);
 
         // App icon and name, left.
         let pad = 18.0;
@@ -318,7 +318,7 @@ impl TitleBar {
                 icon_s,
                 icon_s,
                 9.0,
-                palette::ACCENT,
+                palette::active().accent,
             );
         }
 
@@ -332,23 +332,23 @@ impl TitleBar {
                 name_x,
                 HEIGHT * 0.5 + 5.0,
                 13.5,
-                palette::MUTED,
+                palette::active().muted,
                 true,
             );
         }
 
         let maximized = is_maximized();
         let hover_bg = |b: Button| match b {
-            Button::Close => with_alpha(palette::DESTRUCTIVE, 0.92),
-            _ => with_alpha(palette::ACCENT, 0.26),
+            Button::Close => with_alpha(palette::active().destructive, 0.92),
+            _ => with_alpha(palette::active().accent, 0.26),
         };
         let glyph = |b: Button| {
             if b == Button::Close && hot == Some(b) {
                 WHITE
             } else if hot == Some(b) {
-                palette::ACCENT
+                palette::active().accent
             } else {
-                palette::TXT
+                palette::active().txt
             }
         };
         for (button, x, y, w, h) in button_rects(sw) {

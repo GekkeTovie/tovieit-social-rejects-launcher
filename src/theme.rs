@@ -1,8 +1,90 @@
 use macroquad::prelude::*;
 
-/// Exact color tokens extracted from tovie.it.com `html[data-theme=night]` CSS.
+/// Saved theme setting that means "use the dark palette". Dark stays the default.
+pub const DEFAULT_THEME: &str = "dark";
+/// Saved theme setting that means "follow the operating system".
+pub const SYSTEM_THEME: &str = "system";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ThemeMode {
+    Dark,
+    Light,
+}
+
+/// Turns a saved setting (`dark`, `light` or `system`) into the palette to draw.
+pub fn resolve_theme(setting: &str) -> ThemeMode {
+    match setting.trim().to_ascii_lowercase().as_str() {
+        "light" => ThemeMode::Light,
+        SYSTEM_THEME => {
+            if system_prefers_light() {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            }
+        }
+        _ => ThemeMode::Dark,
+    }
+}
+
+#[cfg(windows)]
+fn system_prefers_light() -> bool {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+    };
+    let sub: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let value: Vec<u16> = "AppsUseLightTheme"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let mut key: HKEY = std::ptr::null_mut();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_READ, &mut key) != 0 {
+            return false;
+        }
+        let mut data: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let mut kind: u32 = 0;
+        let rc = RegQueryValueExW(
+            key,
+            value.as_ptr(),
+            std::ptr::null(),
+            &mut kind,
+            &mut data as *mut u32 as *mut u8,
+            &mut size,
+        );
+        RegCloseKey(key);
+        rc == 0 && data == 1
+    }
+}
+
+#[cfg(not(windows))]
+fn system_prefers_light() -> bool {
+    for var in ["GTK_THEME", "COLOR_SCHEME"] {
+        if let Ok(value) = std::env::var(var) {
+            let lower = value.to_ascii_lowercase();
+            if lower.contains("light") {
+                return true;
+            }
+            if lower.contains("dark") {
+                return false;
+            }
+        }
+    }
+    false
+}
+
+/// Colour tokens per role. `DARK` follows the original tovie.it.com night
+/// palette; `LIGHT` follows the day palette of the same site, adjusted so every
+/// text, accent and control border reaches WCAG AA on the launcher surfaces.
 pub mod palette {
+    use std::sync::atomic::{AtomicU8, Ordering};
+
     use macroquad::prelude::Color;
+
+    use super::ThemeMode;
 
     pub const fn hex(rgb: u32, a: f32) -> Color {
         Color::new(
@@ -13,38 +95,147 @@ pub mod palette {
         )
     }
 
-    // Core surfaces (--bg, --bg2, --surface, --surface2)
-    pub const BG: Color = hex(0x0e0b08, 1.0);
-    pub const BG2: Color = hex(0x13100c, 1.0);
-    pub const SURFACE: Color = hex(0x1a140e, 1.0);
-    pub const SURFACE2: Color = hex(0x221a12, 1.0);
-    pub const SURFACE_ELEVATED: Color = hex(0x281f16, 1.0);
+    /// Every colour role the launcher draws with. Both themes fill the same fields.
+    #[derive(Clone, Copy)]
+    pub struct Palette {
+        // Surfaces
+        pub bg: Color,
+        pub bg2: Color,
+        pub surface: Color,
+        pub surface2: Color,
+        pub surface_elevated: Color,
+        // Borders and hairlines
+        pub line: Color,
+        pub line2: Color,
+        pub line_strong: Color,
+        pub grid: Color,
+        // Typography
+        pub txt: Color,
+        pub muted: Color,
+        pub faint: Color,
+        pub btn_ink: Color,
+        // Brand accents
+        pub accent: Color,
+        pub accent2: Color,
+        pub accent3: Color,
+        pub glow: Color,
+        pub glow2: Color,
+        // States
+        pub online: Color,
+        pub online_bg: Color,
+        pub update_bg: Color,
+        pub destructive: Color,
+        pub destructive_bg: Color,
+        pub destructive_bg_hover: Color,
+        pub scrim: Color,
+        // Procedural artwork stops
+        pub art_top: Color,
+        pub art_bottom: Color,
+        pub art_tile_a: Color,
+        pub art_tile_b: Color,
+    }
 
-    // Borders & hairlines (--line, --line2, --gridc)
-    pub const LINE: Color = hex(0xf5e8da, 0.09);
-    pub const LINE2: Color = hex(0xf5e8da, 0.17);
-    pub const LINE_STRONG: Color = hex(0xf5e8da, 0.28);
-    pub const GRID: Color = hex(0xf5e8da, 0.045);
+    pub const DARK: Palette = Palette {
+        bg: hex(0x0e0b08, 1.0),
+        bg2: hex(0x13100c, 1.0),
+        surface: hex(0x1a140e, 1.0),
+        surface2: hex(0x221a12, 1.0),
+        surface_elevated: hex(0x281f16, 1.0),
+        line: hex(0xf5e8da, 0.09),
+        line2: hex(0xf5e8da, 0.42),
+        line_strong: hex(0xf5e8da, 0.55),
+        grid: hex(0xf5e8da, 0.045),
+        txt: hex(0xf2e9dd, 1.0),
+        muted: hex(0xb6a896, 1.0),
+        faint: hex(0x968878, 1.0),
+        btn_ink: hex(0x1c1206, 1.0),
+        accent: hex(0xe6a96b, 1.0),
+        accent2: hex(0xd9824f, 1.0),
+        accent3: hex(0xf3c98b, 1.0),
+        glow: hex(0xe6a96b, 0.20),
+        glow2: hex(0xd9824f, 0.15),
+        online: hex(0x6bd498, 1.0),
+        online_bg: hex(0x6bd498, 0.14),
+        update_bg: hex(0xf3c98b, 0.15),
+        destructive: hex(0xe5604d, 1.0),
+        destructive_bg: hex(0x2b1511, 1.0),
+        destructive_bg_hover: hex(0x2f1714, 1.0),
+        scrim: hex(0x0e0b08, 0.82),
+        art_top: hex(0x1b1511, 1.0),
+        art_bottom: hex(0x0f0c09, 1.0),
+        art_tile_a: hex(0x241b13, 1.0),
+        art_tile_b: hex(0x1d1610, 1.0),
+    };
 
-    // Typography (--txt, --muted, --faint, --btn-ink)
-    pub const TXT: Color = hex(0xf2e9dd, 1.0);
-    pub const MUTED: Color = hex(0xb6a896, 1.0);
-    pub const FAINT: Color = hex(0x968878, 1.0);
-    pub const BTN_INK: Color = hex(0x1c1206, 1.0);
+    pub const LIGHT: Palette = Palette {
+        bg: hex(0xf7f3ec, 1.0),
+        bg2: hex(0xfbf9f3, 1.0),
+        surface: hex(0xffffff, 1.0),
+        surface2: hex(0xf1ebe0, 1.0),
+        surface_elevated: hex(0xfffdf8, 1.0),
+        line: hex(0x2d2012, 0.12),
+        line2: hex(0x8c8173, 1.0),
+        line_strong: hex(0x6b6052, 1.0),
+        grid: hex(0x2d2012, 0.05),
+        txt: hex(0x231d15, 1.0),
+        muted: hex(0x6a6153, 1.0),
+        faint: hex(0x6f6455, 1.0),
+        btn_ink: hex(0xfffdf9, 1.0),
+        accent: hex(0x8f4213, 1.0),
+        accent2: hex(0x75340e, 1.0),
+        accent3: hex(0xa24d15, 1.0),
+        glow: hex(0xc1762f, 0.10),
+        glow2: hex(0xa85a26, 0.07),
+        online: hex(0x17603f, 1.0),
+        online_bg: hex(0x17603f, 0.12),
+        update_bg: hex(0xf7ead8, 1.0),
+        destructive: hex(0x9c1f14, 1.0),
+        destructive_bg: hex(0xf8e4e0, 1.0),
+        destructive_bg_hover: hex(0xf3d8d1, 1.0),
+        scrim: hex(0x241a10, 0.45),
+        art_top: hex(0xf3e9db, 1.0),
+        art_bottom: hex(0xe7dccb, 1.0),
+        art_tile_a: hex(0xeadbc4, 1.0),
+        art_tile_b: hex(0xe3d3bc, 1.0),
+    };
 
-    // Accents (--accent, --accent2, --accent3, --glow, --glow2)
-    pub const ACCENT: Color = hex(0xe6a96b, 1.0);
-    pub const ACCENT2: Color = hex(0xd9824f, 1.0);
-    pub const ACCENT3: Color = hex(0xf3c98b, 1.0);
-    pub const GLOW: Color = hex(0xe6a96b, 0.20);
-    pub const GLOW2: Color = hex(0xd9824f, 0.15);
+    static ACTIVE: AtomicU8 = AtomicU8::new(0);
 
-    // Semantic status colors tuned to warm dark theme
-    pub const ONLINE: Color = hex(0x6bd498, 1.0);
-    pub const ONLINE_BG: Color = hex(0x6bd498, 0.14);
-    pub const UPDATE_BG: Color = hex(0xf3c98b, 0.15);
-    pub const DESTRUCTIVE: Color = hex(0xe5604d, 1.0);
-    pub const SCRIM: Color = hex(0x0e0b08, 0.82);
+    pub fn active() -> &'static Palette {
+        if ACTIVE.load(Ordering::Relaxed) == 1 {
+            &LIGHT
+        } else {
+            &DARK
+        }
+    }
+
+    pub fn set_mode(mode: ThemeMode) {
+        ACTIVE.store(
+            match mode {
+                ThemeMode::Dark => 0,
+                ThemeMode::Light => 1,
+            },
+            Ordering::Relaxed,
+        );
+    }
+
+    pub fn mode() -> ThemeMode {
+        if ACTIVE.load(Ordering::Relaxed) == 1 {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        }
+    }
+
+    /// Base colour as `#rrggbb`, for the palette swatches in Settings.
+    pub fn hex_code(c: Color) -> String {
+        format!(
+            "#{:02x}{:02x}{:02x}",
+            (c.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (c.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (c.b.clamp(0.0, 1.0) * 255.0).round() as u8
+        )
+    }
 }
 
 pub struct Fonts {
@@ -564,24 +755,24 @@ pub fn draw_radial_glow(cx: f32, cy: f32, rx: f32, ry: f32, center_color: Color)
 
 /// Draw a subtle warm ambient background matching tovie.it.com's `body:after` & subtle grid.
 pub fn draw_tovie_background(w: f32, h: f32, time: f32) {
-    clear_background(palette::BG);
+    clear_background(palette::active().bg);
 
     // Subtle ambient glows drifting very slowly
     let drift = (time * 0.22).sin() * 14.0;
-    draw_radial_glow(w * 0.80 + drift, h * 0.02, w * 0.52, h * 0.45, palette::GLOW);
-    draw_radial_glow(w * 0.14 - drift * 0.5, h * 0.08, w * 0.42, h * 0.36, palette::GLOW2);
-    draw_radial_glow(w * 0.55, h * 0.96, w * 0.45, h * 0.25, with_alpha(palette::ACCENT2, 0.05));
+    draw_radial_glow(w * 0.80 + drift, h * 0.02, w * 0.52, h * 0.45, palette::active().glow);
+    draw_radial_glow(w * 0.14 - drift * 0.5, h * 0.08, w * 0.42, h * 0.36, palette::active().glow2);
+    draw_radial_glow(w * 0.55, h * 0.96, w * 0.45, h * 0.25, with_alpha(palette::active().accent2, 0.05));
 
     // Subtle faint architectural grid lines (--gridc)
     let step = 48.0;
     let mut gx = 244.0;
     while gx < w {
-        draw_line(gx, 0.0, gx, h, 1.0, palette::GRID);
+        draw_line(gx, 0.0, gx, h, 1.0, palette::active().grid);
         gx += step;
     }
     let mut gy = 64.0;
     while gy < h {
-        draw_line(244.0, gy, w, gy, 1.0, palette::GRID);
+        draw_line(244.0, gy, w, gy, 1.0, palette::active().grid);
         gy += step;
     }
 }
@@ -621,5 +812,216 @@ pub fn truncate_text(fonts: &Fonts, text: &str, size: f32, bold: bool, max_width
         "...".to_string()
     } else {
         format!("{}...", out.trim_end())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use palette::{Palette, DARK, LIGHT};
+
+    fn channel_lum(v: f32) -> f64 {
+        let v = v.clamp(0.0, 1.0) as f64;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn lum(c: Color) -> f64 {
+        0.2126 * channel_lum(c.r) + 0.7152 * channel_lum(c.g) + 0.0722 * channel_lum(c.b)
+    }
+
+    fn over(top: Color, base: Color) -> Color {
+        let a = top.a.clamp(0.0, 1.0);
+        Color::new(
+            top.r * a + base.r * (1.0 - a),
+            top.g * a + base.g * (1.0 - a),
+            top.b * a + base.b * (1.0 - a),
+            1.0,
+        )
+    }
+
+    fn contrast(top: Color, base: Color) -> f64 {
+        let fg = over(top, base);
+        let (a, b) = (lum(fg), lum(base));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    fn themes() -> [(&'static str, Palette); 2] {
+        [("dark", DARK), ("light", LIGHT)]
+    }
+
+    fn surfaces(p: &Palette) -> [(&'static str, Color); 5] {
+        [
+            ("bg", p.bg),
+            ("bg2", p.bg2),
+            ("surface", p.surface),
+            ("surface2", p.surface2),
+            ("elevated", p.surface_elevated),
+        ]
+    }
+
+    #[test]
+    fn theme_setting_resolves_and_switches_active_palette() {
+        assert_eq!(DEFAULT_THEME, "dark");
+        assert_eq!(resolve_theme(DEFAULT_THEME), ThemeMode::Dark);
+        assert_eq!(resolve_theme("light"), ThemeMode::Light);
+        assert_eq!(resolve_theme(" Light "), ThemeMode::Light);
+        assert_eq!(resolve_theme("unknown"), ThemeMode::Dark);
+        assert_eq!(resolve_theme(SYSTEM_THEME), resolve_theme(SYSTEM_THEME));
+        let before = palette::mode();
+        palette::set_mode(ThemeMode::Light);
+        assert_eq!(palette::mode(), ThemeMode::Light);
+        assert_eq!(palette::active().bg, LIGHT.bg);
+        palette::set_mode(ThemeMode::Dark);
+        assert_eq!(palette::mode(), ThemeMode::Dark);
+        assert_eq!(palette::active().bg, DARK.bg);
+        palette::set_mode(before);
+    }
+
+    #[test]
+    fn text_and_accent_ink_reach_wcag_aa_on_every_surface() {
+        for (name, p) in themes() {
+            let inks = [
+                ("txt", p.txt),
+                ("muted", p.muted),
+                ("faint", p.faint),
+                ("accent", p.accent),
+                ("accent2", p.accent2),
+                ("accent3", p.accent3),
+                ("online", p.online),
+                ("destructive", p.destructive),
+            ];
+            for (ink_name, ink) in inks {
+                for (surface_name, surface) in surfaces(&p) {
+                    let ratio = contrast(ink, surface);
+                    assert!(
+                        ratio >= 4.5,
+                        "{name}: {ink_name} on {surface_name} is {ratio:.2}:1, below 4.5:1"
+                    );
+                }
+            }
+            for (stop_name, stop) in [
+                ("accent3", p.accent3),
+                ("accent", p.accent),
+                ("accent2", p.accent2),
+            ] {
+                let ratio = contrast(p.btn_ink, stop);
+                assert!(
+                    ratio >= 4.5,
+                    "{name}: btn_ink on {stop_name} is {ratio:.2}:1, below 4.5:1"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn state_pills_reach_wcag_aa_on_every_surface() {
+        for (name, p) in themes() {
+            for (surface_name, surface) in surfaces(&p) {
+                let online_bg = over(p.online_bg, surface);
+                let ratio = contrast(p.online, online_bg);
+                assert!(
+                    ratio >= 4.5,
+                    "{name}: online on online_bg over {surface_name} is {ratio:.2}:1"
+                );
+                let update_bg = over(p.update_bg, surface);
+                let ratio = contrast(p.accent3, update_bg);
+                assert!(
+                    ratio >= 4.5,
+                    "{name}: accent3 on update_bg over {surface_name} is {ratio:.2}:1"
+                );
+            }
+            for (bg_name, bg) in [
+                ("destructive_bg", p.destructive_bg),
+                ("destructive_bg_hover", p.destructive_bg_hover),
+            ] {
+                let ratio = contrast(p.destructive, bg);
+                assert!(
+                    ratio >= 4.5,
+                    "{name}: destructive on {bg_name} is {ratio:.2}:1"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn control_borders_reach_three_to_one() {
+        for (name, p) in themes() {
+            for (surface_name, surface) in surfaces(&p) {
+                for (border_name, border) in
+                    [("line2", p.line2), ("line_strong", p.line_strong)]
+                {
+                    let ratio = contrast(border, surface);
+                    assert!(
+                        ratio >= 3.0,
+                        "{name}: {border_name} on {surface_name} is {ratio:.2}:1, below 3:1"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn titlebar_hover_icons_keep_contrast() {
+        for (name, p) in themes() {
+            let regular_hover = over(with_alpha(p.accent, 0.26), p.bg2);
+            let ratio = contrast(p.accent, regular_hover);
+            assert!(ratio >= 3.0, "{name}: hover icon is {ratio:.2}:1");
+            let close_hover = over(with_alpha(p.destructive, 0.92), p.bg2);
+            let ratio = contrast(Color::new(1.0, 1.0, 1.0, 1.0), close_hover);
+            assert!(ratio >= 3.0, "{name}: close icon is {ratio:.2}:1");
+        }
+    }
+
+    #[test]
+    fn print_contrast_report() {
+        for (name, p) in themes() {
+            println!("== {name} ==");
+            for (ink_name, ink) in [
+                ("txt", p.txt),
+                ("muted", p.muted),
+                ("faint", p.faint),
+                ("accent", p.accent),
+                ("accent2", p.accent2),
+                ("accent3", p.accent3),
+                ("online", p.online),
+                ("destructive", p.destructive),
+                ("btn_ink", p.btn_ink),
+            ] {
+                print!("{ink_name}:");
+                for (surface_name, surface) in surfaces(&p) {
+                    print!(" {surface_name}={:.2}", contrast(ink, surface));
+                }
+                for (stop_name, stop) in [
+                    ("accent3", p.accent3),
+                    ("accent", p.accent),
+                    ("accent2", p.accent2),
+                ] {
+                    print!(" on_{stop_name}={:.2}", contrast(ink, stop));
+                }
+                println!();
+            }
+            for (border_name, border) in
+                [("line", p.line), ("line2", p.line2), ("line_strong", p.line_strong)]
+            {
+                print!("{border_name}:");
+                for (surface_name, surface) in surfaces(&p) {
+                    print!(" {surface_name}={:.2}", contrast(border, surface));
+                }
+                println!();
+            }
+            for (surface_name, surface) in surfaces(&p) {
+                let online_bg = over(p.online_bg, surface);
+                let update_bg = over(p.update_bg, surface);
+                println!(
+                    "pills on {surface_name}: online={:.2} accent3={:.2}",
+                    contrast(p.online, online_bg),
+                    contrast(p.accent3, update_bg)
+                );
+            }
+        }
     }
 }

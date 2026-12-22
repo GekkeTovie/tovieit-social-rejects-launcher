@@ -4,7 +4,7 @@
   <img src="assets/launcher-icon-256.png" alt="TovieIT | Social Rejects Launcher Icon" width="96" />
 </p>
 
-A native **Rust + macroquad** desktop launcher styled in the warm dark obsidian & amber-gold theme of [tovie.it.com](https://tovie.it.com). Install, update, and launch **StillBell**, **SocialRejectsSMP**, and **Tonebox** from a single portable Windows executable — **no PrismLauncher required**.
+A native **Rust + macroquad** desktop launcher with a dark and a light theme taken from the night and day palettes of [tovie.it.com](https://tovie.it.com). Install, update, and launch **StillBell**, **SocialRejectsSMP**, and **Tonebox** from a single portable Windows executable — **no PrismLauncher required**.
 
 ---
 
@@ -87,6 +87,20 @@ How it works:
 
 ---
 
+## Themes (Dark, Light & System)
+
+The launcher comes in **Dark** (the default), **Light**, or **Follow system** to use the Windows light/dark preference. Pick one in **Settings → Appearance**. The choice is saved in the normal config file (`%LOCALAPPDATA%\TovieITSocialRejectsLauncher\library.json`, field `"theme"`: `"dark"`, `"light"` or `"system"`) and survives a restart. A config written before this setting existed opens dark; no other file is written.
+
+How it works:
+
+- **`src/theme.rs`** holds every colour as a role token in one `Palette` struct: surfaces, borders, typography, accents, states and artwork stops. `DARK` and `LIGHT` sit next to each other and every screen, modal, title bar, DWM frame and procedural artwork reads `palette::active().<role>`, so one switch changes the whole UI.
+- The **light palette** starts from the day tokens of tovie.it.com, with accent and state colours darkened so body text reaches 4.5:1 and control borders reach 3:1 (WCAG 2.1 AA) on every surface. Tests in `src/theme.rs` measure every pair; `cargo test theme::tests::print_contrast_report -- --nocapture` prints the table and `docs/theme-audit.md` records it.
+- **`resolve_theme`** maps `dark`, `light` or `system` to the active palette; `system` reads `AppsUseLightTheme` on Windows (and `GTK_THEME` / `COLOR_SCHEME` on Linux) at startup and when selected.
+- **Preview flag:** `--theme dark|light|system` forces a theme for screenshots without saving it, e.g. `--preview-settings --theme light --screenshot shots/theme/light-settings-en.png`. Screenshot evidence for both themes is in `shots/theme/` and the full audit in `docs/theme-audit.md`.
+- **Publication package:** `docs/opensource-publication.md` holds the description, screenshots and site proposal for the Open-source work section of tovie.it.com.
+
+---
+
 ## Quick Start (For Players & Friends)
 
 1. Download **`tovieit-social-rejects-launcher.exe`** from the [Releases page](https://github.com/GekkeTovie/tovieit-social-rejects-launcher/releases/latest) (you can optionally verify its checksum with `tovieit-social-rejects-launcher.exe.sha256`).
@@ -110,6 +124,7 @@ How it works:
 - **Optional PrismLauncher Read-Only Auto-Sync**: Developers who also keep a local PrismLauncher profile can optionally import or live-sync Prism profiles without the launcher ever writing to Prism's folder.
 - **Community Tab for Partner Projects**: A dedicated **Community** tab lists projects from people TovieIT works with — starting with **Sidetone by Dolfijn004** — with the correct official install file per OS, fetched from the author's GitHub release, plus the SocialRejects Discord and GitHub.
 - **Own Window Buttons**: on Windows the launcher draws its own bar in the app style (icon and name left, minimize / maximize / close right), with orange hover and a red close button. The native caption is hidden inside the normal overlapped window frame, so the window stays a normal desktop window (no popup, borderless or fullscreen mode) while drag to move, double click to maximize or restore, edge resize, Snap, the system menu and minimize / maximize / close stay with the OS.
+- **Dark, Light & System Themes**: every colour is a role token with a dark and a light value; pick Dark, Light or Follow system in Settings → Appearance and the saved preference survives a restart. The light palette follows tovie.it.com's day palette and is checked against WCAG AA contrast in tests and screenshots.
 - **Keyboard Navigation & Polish**: Arrow keys to browse, `Enter` to launch, `1–7` to switch tabs, `/` to search, `L` for console, `U` to refresh updates, `Ctrl+V` paste in inputs, and embedded multi-resolution Windows icon (`16/32/48/64/256px`).
 
 ---
@@ -271,7 +286,7 @@ cargo build --release
 - `src/mc_engine.rs` — Direct Minecraft 26.3 launcher (NeoForge & Fabric), GC JVM presets, live console streaming, Crash Doctor, and optional read-only Prism auto-sync.
 - `src/mc_auth.rs` — Microsoft OAuth2 Device-Code sign-in, token refresh, one-time Prism account import, and Offline Dev mode.
 - `src/mc_ping.rs` — Native TCP Minecraft Server List Ping (SLP) for `smp.socialrejects.xyz`.
-- `src/ui.rs`, `src/theme.rs`, `src/artwork.rs`, `src/model.rs` — `tovie.it.com` night-theme UI, GPU rounded primitives, embedded StillBell & Tonebox artwork, and persistent library state.
+- `src/ui.rs`, `src/theme.rs`, `src/artwork.rs`, `src/model.rs` — `tovie.it.com` dark/light theme UI, GPU rounded primitives, embedded StillBell & Tonebox artwork, and persistent library state.
 - `src/community.rs`, `assets/community.json` — Community tab data (partner projects), OS detection, GitHub release lookup and per-platform install file picker with a releases-page fallback.
 - `src/i18n.rs`, `assets/i18n/*.json` — Language runtime (`t`, `tf`, `set_language`, `resolve`, `system_language`) and one JSON text file per language; `build.rs` lists them in `LANGUAGE_FILES`.
 - `src/news.rs`, `assets/news.json` — Library news strip: banners with a title and text per language, accent colour, icon and link; loads a file from disk when present.

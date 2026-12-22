@@ -54,6 +54,7 @@ struct CliOptions {
     preview_settings: bool,
     preview_report: bool,
     lang: Option<String>,
+    theme: Option<String>,
     install_only: bool,
     uninstall: bool,
     no_self_install: bool,
@@ -75,6 +76,7 @@ fn parse_cli() -> CliOptions {
     let mut preview_settings = false;
     let mut preview_report = false;
     let mut lang: Option<String> = None;
+    let mut theme: Option<String> = None;
     let mut install_only = false;
     let mut uninstall = false;
     let mut no_self_install = false;
@@ -136,6 +138,12 @@ fn parse_cli() -> CliOptions {
                     i += 1;
                 }
             }
+            "--theme" => {
+                if let Some(val) = args.get(i + 1) {
+                    theme = Some(val.clone());
+                    i += 1;
+                }
+            }
             "--install" | "--install-only" => {
                 install_only = true;
             }
@@ -166,6 +174,7 @@ fn parse_cli() -> CliOptions {
         preview_settings,
         preview_report,
         lang,
+        theme,
         install_only,
         uninstall,
         no_self_install,
@@ -865,6 +874,9 @@ async fn app_main() {
         app.config.language = code.clone();
         app.refresh_language_texts();
     }
+    if let Some(mode) = &cli.theme {
+        crate::theme::palette::set_mode(crate::theme::resolve_theme(mode));
+    }
     // The launcher keeps its own session log for report forms. Normal runs and
     // the report preview write it; other automated runs leave the disk alone.
     if !automated || cli.preview_report {
@@ -874,7 +886,7 @@ async fn app_main() {
     if cli.just_installed {
         app.push_toast(
             crate::i18n::t("toast_installed_programs"),
-            crate::theme::palette::ONLINE,
+            crate::theme::palette::active().online,
         );
     }
     if cli.preview_update {

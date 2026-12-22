@@ -760,7 +760,7 @@ mod native {
     /// caption is hidden, so this mainly colours the DWM border and keeps the
     /// rounded frame; older Windows ignores the colour attributes.
     fn style_window_frame(handle: HWND) {
-        use crate::theme::palette;
+        use crate::theme::{palette, ThemeMode};
         use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
         const DWMWA_USE_IMMERSIVE_DARK_MODE_OLD: u32 = 19;
         const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
@@ -769,7 +769,7 @@ mod native {
         const DWMWA_CAPTION_COLOR: u32 = 35;
         const DWMWA_TEXT_COLOR: u32 = 36;
         const DWMWCP_ROUND: i32 = 2;
-        let dark: i32 = 1;
+        let dark: i32 = if palette::mode() == ThemeMode::Dark { 1 } else { 0 };
         let corner = DWMWCP_ROUND;
         unsafe {
             let result = DwmSetWindowAttribute(
@@ -796,9 +796,9 @@ mod native {
             // Windows 11 honours the colour attributes; Windows 10 keeps the
             // dark frame from the attribute above and ignores unknown ones.
             for (attr, value) in [
-                (DWMWA_BORDER_COLOR, colorref_over(palette::LINE, palette::BG2)),
-                (DWMWA_CAPTION_COLOR, colorref_over(palette::BG2, palette::BG2)),
-                (DWMWA_TEXT_COLOR, colorref_over(palette::TXT, palette::BG2)),
+                (DWMWA_BORDER_COLOR, colorref_over(palette::active().line, palette::active().bg2)),
+                (DWMWA_CAPTION_COLOR, colorref_over(palette::active().bg2, palette::active().bg2)),
+                (DWMWA_TEXT_COLOR, colorref_over(palette::active().txt, palette::active().bg2)),
             ] {
                 let _ = DwmSetWindowAttribute(
                     handle,
@@ -807,6 +807,14 @@ mod native {
                     std::mem::size_of::<u32>() as u32,
                 );
             }
+        }
+    }
+
+    /// Re-applies the DWM frame colours after a theme switch.
+    pub fn apply_theme_frame() {
+        let handle = hwnd();
+        if !handle.is_null() {
+            style_window_frame(handle);
         }
     }
 
@@ -1312,6 +1320,14 @@ mod linux_hints {
     }
 }
 
+/// Re-applies the native frame colours after the user switches theme.
+pub fn apply_theme_frame() {
+    #[cfg(windows)]
+    {
+        native::apply_theme_frame();
+    }
+}
+
 /// Hides the window while the first frame is drawn, so no white flash shows.
 #[cfg(windows)]
 pub fn hide_until_first_frame(hwnd: windows_sys::Win32::Foundation::HWND) {
@@ -1617,9 +1633,14 @@ mod tests {
     #[test]
     fn caption_colours_follow_the_theme_palette() {
         use crate::theme::palette;
-        assert_eq!(colorref_over(palette::BG2, palette::BG2), 0x000c_1013);
-        assert_eq!(colorref_over(palette::TXT, palette::BG2), 0x00dd_e9f2);
-        assert_eq!(colorref_over(palette::LINE, palette::BG2), 0x001f_2327);
+        let dark = palette::DARK;
+        assert_eq!(colorref_over(dark.bg2, dark.bg2), 0x000c_1013);
+        assert_eq!(colorref_over(dark.txt, dark.bg2), 0x00dd_e9f2);
+        assert_eq!(colorref_over(dark.line, dark.bg2), 0x001f_2327);
+        let light = palette::LIGHT;
+        assert_eq!(colorref_over(light.bg2, light.bg2), 0x00f3_f9fb);
+        assert_eq!(colorref_over(light.txt, light.bg2), 0x0015_1d23);
+        assert_eq!(colorref_over(light.line, light.bg2), 0x00d8_dfe2);
     }
 
     #[test]

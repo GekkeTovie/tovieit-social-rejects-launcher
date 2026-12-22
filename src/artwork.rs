@@ -88,7 +88,7 @@ pub fn draw_stillbell_emblem(assets: &StillBellAssets, x: f32, y: f32, size: f32
     let cx = x + size * 0.5;
     let cy = y + size * 0.5;
     let r = size * 0.5;
-    draw_circle(cx, cy, r + 1.0, with_alpha(palette::BG, 0.85 * alpha));
+    draw_circle(cx, cy, r + 1.0, with_alpha(palette::active().bg, 0.85 * alpha));
     draw_texture_ex(
         &assets.emblem,
         x,
@@ -99,7 +99,7 @@ pub fn draw_stillbell_emblem(assets: &StillBellAssets, x: f32, y: f32, size: f32
             ..Default::default()
         },
     );
-    draw_circle_lines(cx, cy, r + 0.5, 1.3, with_alpha(palette::ACCENT, 0.72 * alpha));
+    draw_circle_lines(cx, cy, r + 0.5, 1.3, with_alpha(palette::active().accent, 0.72 * alpha));
 }
 
 /// Render entry cover art (uses the real StillBell photos for StillBell, procedural art for other titles).
@@ -133,8 +133,8 @@ pub fn draw_entry_artwork(
         y + h * 0.48,
         w,
         h * 0.52,
-        with_alpha(palette::BG, 0.0),
-        with_alpha(palette::BG, if is_hero { 0.62 } else { 0.58 }),
+        with_alpha(palette::active().bg, 0.0),
+        with_alpha(palette::active().bg, if is_hero { 0.62 } else { 0.58 }),
     );
 }
 
@@ -149,7 +149,7 @@ fn draw_stillbell_photo(
 ) {
     if is_hero {
         // Fill base with warm obsidian surface, frame the StillBell key art cleanly on the right
-        draw_rectangle(x, y, w, h, palette::SURFACE);
+        draw_rectangle(x, y, w, h, palette::active().surface);
         let (tex, aspect_mult, fx, fy) = assets.hero_scene(scene);
         let art_w = (h * aspect_mult).min(w * 0.66).max(w * 0.48);
         let art_x = x + w - art_w;
@@ -162,8 +162,8 @@ fn draw_stillbell_photo(
             y,
             fade_w,
             h,
-            palette::SURFACE,
-            with_alpha(palette::SURFACE, 0.0),
+            palette::active().surface,
+            with_alpha(palette::active().surface, 0.0),
         );
         // Subtle warm amber atmosphere tint tying photo to tovie.it.com palette
         draw_radial_glow(
@@ -171,7 +171,7 @@ fn draw_stillbell_photo(
             y + h * 0.45,
             art_w * 0.42,
             h * 0.55,
-            with_alpha(palette::ACCENT, 0.09),
+            with_alpha(palette::active().accent, 0.09),
         );
     } else {
         // Library card banner uses the ultra-wide torchlit Bell Tower panorama
@@ -182,8 +182,8 @@ fn draw_stillbell_photo(
             y,
             w,
             h * 0.42,
-            with_alpha(palette::BG, 0.38),
-            with_alpha(palette::BG, 0.0),
+            with_alpha(palette::active().bg, 0.38),
+            with_alpha(palette::active().bg, 0.0),
         );
     }
 }
@@ -194,13 +194,13 @@ fn draw_social_rejects(x: f32, y: f32, w: f32, h: f32, time: f32, is_hero: bool)
         y,
         w,
         h,
-        palette::hex(0x1b1511, 1.0),
-        palette::hex(0x0f0c09, 1.0),
+        palette::active().art_top,
+        palette::active().art_bottom,
     );
 
     let gx = x + w * if is_hero { 0.74 } else { 0.55 };
     let gy = y + h * 0.36;
-    draw_radial_glow(gx, gy, w * 0.40, h * 0.55, with_alpha(palette::ACCENT2, 0.26));
+    draw_radial_glow(gx, gy, w * 0.40, h * 0.55, with_alpha(palette::active().accent2, 0.26));
 
     let cols = if is_hero { 16 } else { 11 };
     let bw = (w * if is_hero { 0.52 } else { 0.86 }) / cols as f32;
@@ -214,12 +214,12 @@ fn draw_social_rejects(x: f32, y: f32, w: f32, h: f32, time: f32, is_hero: bool)
         let bx = start_x + i as f32 * bw;
         let by = y + h - bh;
         let shade = if i % 2 == 0 {
-            palette::hex(0x241b13, 1.0)
+            palette::active().art_tile_a
         } else {
-            palette::hex(0x1d1610, 1.0)
+            palette::active().art_tile_b
         };
         draw_rectangle(bx + 1.0, by, bw - 2.0, bh, shade);
-        draw_rectangle(bx + 1.0, by, bw - 2.0, 3.0, with_alpha(palette::ACCENT, 0.35));
+        draw_rectangle(bx + 1.0, by, bw - 2.0, 3.0, with_alpha(palette::active().accent, 0.35));
 
         if i % 2 == 1 && bh > h * 0.34 {
             let win_s = (bw * 0.28).clamp(3.0, 7.0);
@@ -229,7 +229,7 @@ fn draw_social_rejects(x: f32, y: f32, w: f32, h: f32, time: f32, is_hero: bool)
                 by + 12.0,
                 win_s,
                 win_s,
-                with_alpha(palette::ACCENT3, glow),
+                with_alpha(palette::active().accent3, glow),
             );
             if bh > h * 0.50 {
                 draw_rectangle(
@@ -237,7 +237,7 @@ fn draw_social_rejects(x: f32, y: f32, w: f32, h: f32, time: f32, is_hero: bool)
                     by + 26.0,
                     win_s,
                     win_s,
-                    with_alpha(palette::ACCENT, glow * 0.8),
+                    with_alpha(palette::active().accent, glow * 0.8),
                 );
             }
         }
@@ -248,7 +248,7 @@ fn draw_social_rejects(x: f32, y: f32, w: f32, h: f32, time: f32, is_hero: bool)
         let ex = start_x + ((i * 53) % 100) as f32 / 100.0 * (w * 0.5);
         let ey = y + h * (0.92 - phase * 0.72);
         let alpha = (1.0 - phase) * 0.7;
-        draw_rectangle(ex, ey, 3.0, 3.0, with_alpha(palette::ACCENT3, alpha));
+        draw_rectangle(ex, ey, 3.0, 3.0, with_alpha(palette::active().accent3, alpha));
     }
 }
 
@@ -266,13 +266,13 @@ fn draw_tonebox_art(
         y,
         w,
         h,
-        palette::hex(0x16120e, 1.0),
-        palette::hex(0x0c0907, 1.0),
+        palette::active().art_top,
+        palette::active().art_bottom,
     );
     let cx = x + w * if is_hero { 0.76 } else { 0.56 };
     let cy = y + h * 0.48;
-    draw_radial_glow(cx, cy, w * 0.34, h * 0.56, with_alpha(palette::ACCENT, 0.24));
-    draw_radial_glow(cx, cy, w * 0.18, h * 0.32, with_alpha(palette::ACCENT3, 0.18));
+    draw_radial_glow(cx, cy, w * 0.34, h * 0.56, with_alpha(palette::active().accent, 0.24));
+    draw_radial_glow(cx, cy, w * 0.18, h * 0.32, with_alpha(palette::active().accent3, 0.18));
 
     // Animated equalizer bars behind the Tonebox icon
     let bar_count = if is_hero { 18 } else { 11 };
@@ -285,7 +285,7 @@ fn draw_tonebox_art(
         let bh = h * amp;
         let bx = bx0 + i as f32 * (span_w / bar_count as f32);
         let by = cy - bh * 0.5;
-        draw_rounded_rect(bx, by, bw, bh, 3.0, with_alpha(palette::ACCENT, 0.22));
+        draw_rounded_rect(bx, by, bw, bh, 3.0, with_alpha(palette::active().accent, 0.22));
     }
 
     // Concentric acoustic rings (sized strictly inside banner height)
@@ -301,14 +301,14 @@ fn draw_tonebox_art(
         cy,
         (icon_size * 0.60 + pulse).min(max_ring_r * 0.82),
         1.2,
-        with_alpha(palette::ACCENT3, 0.34),
+        with_alpha(palette::active().accent3, 0.34),
     );
     draw_circle_lines(
         cx,
         cy,
         (icon_size * 0.74 - pulse * 0.5).min(max_ring_r),
         1.0,
-        with_alpha(palette::ACCENT, 0.20),
+        with_alpha(palette::active().accent, 0.20),
     );
 
     // Real Tonebox emblem icon
@@ -320,7 +320,7 @@ fn draw_tonebox_art(
         icon_size + 8.0,
         icon_size + 8.0,
         18.0,
-        with_alpha(palette::BG, 0.78),
+        with_alpha(palette::active().bg, 0.78),
     );
     draw_texture_ex(
         &assets.tonebox_icon,
@@ -339,7 +339,7 @@ fn draw_tonebox_art(
         icon_size + 8.0,
         18.0,
         1.4,
-        with_alpha(palette::ACCENT3, 0.72),
+        with_alpha(palette::active().accent3, 0.72),
     );
 }
 
@@ -349,22 +349,22 @@ fn draw_tovie_toolbox(x: f32, y: f32, w: f32, h: f32, time: f32, is_hero: bool) 
         y,
         w,
         h,
-        palette::hex(0x1c150f, 1.0),
-        palette::hex(0x110d0a, 1.0),
+        palette::active().art_top,
+        palette::active().art_bottom,
     );
     let cx = x + w * if is_hero { 0.75 } else { 0.62 };
     let cy = y + h * 0.48;
-    draw_radial_glow(cx, cy, w * 0.32, h * 0.48, with_alpha(palette::ACCENT, 0.22));
+    draw_radial_glow(cx, cy, w * 0.32, h * 0.48, with_alpha(palette::active().accent, 0.22));
 
     let step = 18.0;
     let mut gx = x + 12.0;
     while gx < x + w - 8.0 {
-        draw_line(gx, y, gx, y + h, 1.0, with_alpha(palette::TXT, 0.04));
+        draw_line(gx, y, gx, y + h, 1.0, with_alpha(palette::active().txt, 0.04));
         gx += step;
     }
     let mut gy = y + 12.0;
     while gy < y + h - 8.0 {
-        draw_line(x, gy, x + w, gy, 1.0, with_alpha(palette::TXT, 0.04));
+        draw_line(x, gy, x + w, gy, 1.0, with_alpha(palette::active().txt, 0.04));
         gy += step;
     }
 
@@ -376,7 +376,7 @@ fn draw_tovie_toolbox(x: f32, y: f32, w: f32, h: f32, time: f32, is_hero: bool) 
         unit * 1.35,
         unit * 1.35,
         8.0,
-        palette::SURFACE2,
+        palette::active().surface2,
     );
     draw_rounded_rect_lines(
         cx - unit * 1.4,
@@ -385,7 +385,7 @@ fn draw_tovie_toolbox(x: f32, y: f32, w: f32, h: f32, time: f32, is_hero: bool) 
         unit * 1.35,
         8.0,
         1.5,
-        with_alpha(palette::ACCENT, 0.75),
+        with_alpha(palette::active().accent, 0.75),
     );
 
     draw_rounded_rect(
@@ -394,7 +394,7 @@ fn draw_tovie_toolbox(x: f32, y: f32, w: f32, h: f32, time: f32, is_hero: bool) 
         unit * 1.2,
         unit * 1.2,
         8.0,
-        with_alpha(palette::ACCENT2, 0.24),
+        with_alpha(palette::active().accent2, 0.24),
     );
     draw_rounded_rect_lines(
         cx + unit * 0.15,
@@ -403,7 +403,7 @@ fn draw_tovie_toolbox(x: f32, y: f32, w: f32, h: f32, time: f32, is_hero: bool) 
         unit * 1.2,
         8.0,
         1.5,
-        with_alpha(palette::ACCENT3, 0.85),
+        with_alpha(palette::active().accent3, 0.85),
     );
 
     draw_line(
@@ -412,10 +412,10 @@ fn draw_tovie_toolbox(x: f32, y: f32, w: f32, h: f32, time: f32, is_hero: bool) 
         cx + unit * 0.15,
         cy,
         2.0,
-        palette::ACCENT3,
+        palette::active().accent3,
     );
-    draw_circle(cx - unit * 0.72, cy - unit * 0.12 + pulse * 0.5, 4.5, palette::ACCENT3);
-    draw_circle(cx + unit * 0.75, cy + unit * 0.15 - pulse * 0.5, 4.5, palette::ACCENT);
+    draw_circle(cx - unit * 0.72, cy - unit * 0.12 + pulse * 0.5, 4.5, palette::active().accent3);
+    draw_circle(cx + unit * 0.75, cy + unit * 0.15 - pulse * 0.5, 4.5, palette::active().accent);
 }
 
 fn draw_tovie_sync(x: f32, y: f32, w: f32, h: f32, time: f32, is_hero: bool) {
@@ -424,19 +424,19 @@ fn draw_tovie_sync(x: f32, y: f32, w: f32, h: f32, time: f32, is_hero: bool) {
         y,
         w,
         h,
-        palette::hex(0x1a140f, 1.0),
-        palette::hex(0x0f0b08, 1.0),
+        palette::active().art_top,
+        palette::active().art_bottom,
     );
     let cx = x + w * if is_hero { 0.74 } else { 0.56 };
     let cy = y + h * 0.48;
-    draw_radial_glow(cx, cy, w * 0.34, h * 0.52, with_alpha(palette::ACCENT3, 0.20));
+    draw_radial_glow(cx, cy, w * 0.34, h * 0.52, with_alpha(palette::active().accent3, 0.20));
 
     let r1 = h * 0.20;
     let r2 = h * 0.34;
     let r3 = h * 0.47;
-    draw_circle_lines(cx, cy, r1, 1.6, with_alpha(palette::ACCENT3, 0.65));
-    draw_circle_lines(cx, cy, r2, 1.2, with_alpha(palette::ACCENT, 0.40));
-    draw_circle_lines(cx, cy, r3, 1.0, with_alpha(palette::ACCENT2, 0.24));
+    draw_circle_lines(cx, cy, r1, 1.6, with_alpha(palette::active().accent3, 0.65));
+    draw_circle_lines(cx, cy, r2, 1.2, with_alpha(palette::active().accent, 0.40));
+    draw_circle_lines(cx, cy, r3, 1.0, with_alpha(palette::active().accent2, 0.24));
 
     for i in 0..3 {
         let r = [r1, r2, r3][i];
@@ -444,9 +444,9 @@ fn draw_tovie_sync(x: f32, y: f32, w: f32, h: f32, time: f32, is_hero: bool) {
         let ang = time * speed + i as f32 * 2.1;
         let nx = cx + ang.cos() * r;
         let ny = cy + ang.sin() * r;
-        draw_circle(nx, ny, 4.2 - i as f32 * 0.6, palette::ACCENT3);
+        draw_circle(nx, ny, 4.2 - i as f32 * 0.6, palette::active().accent3);
     }
-    draw_circle(cx, cy, 6.0, palette::ACCENT);
+    draw_circle(cx, cy, 6.0, palette::active().accent);
 }
 
 fn draw_social_companion(x: f32, y: f32, w: f32, h: f32, time: f32, is_hero: bool) {
@@ -455,20 +455,20 @@ fn draw_social_companion(x: f32, y: f32, w: f32, h: f32, time: f32, is_hero: boo
         y,
         w,
         h,
-        palette::hex(0x1e1610, 1.0),
-        palette::hex(0x100c08, 1.0),
+        palette::active().art_top,
+        palette::active().art_bottom,
     );
     let cx = x + w * if is_hero { 0.74 } else { 0.52 };
     let cy = y + h * 0.52;
-    draw_radial_glow(cx, cy, w * 0.36, h * 0.5, with_alpha(palette::ACCENT2, 0.22));
+    draw_radial_glow(cx, cy, w * 0.36, h * 0.5, with_alpha(palette::active().accent2, 0.22));
 
     for layer in 0..3 {
         let amp = (8.0 + layer as f32 * 5.0).min(h * 0.14);
         let base_y = y + h * (0.48 + layer as f32 * 0.14);
         let col = match layer {
-            0 => with_alpha(palette::ACCENT3, 0.58),
-            1 => with_alpha(palette::ACCENT, 0.40),
-            _ => with_alpha(palette::ACCENT2, 0.28),
+            0 => with_alpha(palette::active().accent3, 0.58),
+            1 => with_alpha(palette::active().accent, 0.40),
+            _ => with_alpha(palette::active().accent2, 0.28),
         };
         let steps = 28;
         for s in 0..steps {
@@ -488,9 +488,9 @@ fn draw_social_companion(x: f32, y: f32, w: f32, h: f32, time: f32, is_hero: boo
         cy - h * 0.12,
         12.0 + pulse * 6.0,
         1.5,
-        with_alpha(palette::ACCENT3, 0.35 * (1.0 - pulse * 0.4)),
+        with_alpha(palette::active().accent3, 0.35 * (1.0 - pulse * 0.4)),
     );
-    draw_circle(cx, cy - h * 0.12, 5.5, palette::ACCENT3);
+    draw_circle(cx, cy - h * 0.12, 5.5, palette::active().accent3);
 }
 
 fn draw_custom_art(x: f32, y: f32, w: f32, h: f32, time: f32, seed: u32, is_hero: bool) {
@@ -499,12 +499,12 @@ fn draw_custom_art(x: f32, y: f32, w: f32, h: f32, time: f32, seed: u32, is_hero
         y,
         w,
         h,
-        palette::hex(0x1b1510, 1.0),
-        palette::hex(0x0f0b08, 1.0),
+        palette::active().art_top,
+        palette::active().art_bottom,
     );
     let cx = x + w * if is_hero { 0.74 } else { 0.55 };
     let cy = y + h * 0.48;
-    draw_radial_glow(cx, cy, w * 0.34, h * 0.52, with_alpha(palette::ACCENT, 0.22));
+    draw_radial_glow(cx, cy, w * 0.34, h * 0.52, with_alpha(palette::active().accent, 0.22));
 
     let sides = 5 + (seed % 3) as usize;
     let r = h * 0.30;
@@ -518,9 +518,9 @@ fn draw_custom_art(x: f32, y: f32, w: f32, h: f32, time: f32, seed: u32, is_hero
             cx + a1.cos() * r,
             cy + a1.sin() * r,
             2.0,
-            with_alpha(palette::ACCENT3, 0.65),
+            with_alpha(palette::active().accent3, 0.65),
         );
     }
-    draw_circle(cx, cy, 5.0, palette::ACCENT);
+    draw_circle(cx, cy, 5.0, palette::active().accent);
 }
 
