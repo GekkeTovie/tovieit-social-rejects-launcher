@@ -669,6 +669,12 @@ fn focus_existing_window() {
 fn focus_existing_window() {}
 
 fn runs_headless_cli() -> bool {
+    // The upgrade fixture runs beside any launcher that is already open and must
+    // not be stopped by its single-instance mutex.
+    #[cfg(all(windows, feature = "stillbell-upgrade-fixture"))]
+    if std::env::var_os("TOVIEIT_STILLBELL_FIXTURE_RESULT").is_some() {
+        return true;
+    }
     std::env::args().skip(1).any(|arg| {
         matches!(
             arg.as_str(),

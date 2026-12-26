@@ -14,8 +14,23 @@ pub const DOWNLOAD_TIMEOUTS_MS: (i32, i32, i32, i32) = (10000, 12000, 20000, 600
 pub fn parse_url(url: &str) -> Result<(String, u16, String, bool), String> {
     let (secure, rest) = if let Some(r) = url.strip_prefix("https://") {
         (true, r)
-    } else if url.starts_with("http://") {
-        return Err(format!("Insecure http:// URL refused; use https://: {}", url));
+    } else if let Some(r) = url.strip_prefix("http://") {
+        // Only the test-only StillBell upgrade fixture may use a loopback HTTP server.
+        #[cfg(all(windows, feature = "stillbell-upgrade-fixture"))]
+        {
+            let authority = r.split(['/', '?', '#']).next().unwrap_or("");
+            let host = authority.split(':').next().unwrap_or("");
+            if host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost") {
+                (false, r)
+            } else {
+                return Err(format!("Insecure http:// URL refused; use https://: {}", url));
+            }
+        }
+        #[cfg(not(all(windows, feature = "stillbell-upgrade-fixture")))]
+        {
+            let _ = r;
+            return Err(format!("Insecure http:// URL refused; use https://: {}", url));
+        }
     } else {
         return Err(format!("Unsupported URL scheme: {}", url));
     };
