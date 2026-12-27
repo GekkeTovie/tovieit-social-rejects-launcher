@@ -4,7 +4,7 @@
   <img src="assets/launcher-icon-256.png" alt="TovieIT | Social Rejects Launcher Icon" width="96" />
 </p>
 
-A native **Rust + macroquad** desktop launcher with a dark and a light theme taken from the night and day palettes of [tovie.it.com](https://tovie.it.com). Install, update, and launch **StillBell**, **SocialRejectsSMP**, and **Tonebox** from a single portable Windows executable — **no PrismLauncher required**.
+A native **Rust + macroquad** desktop launcher with a dark and a light theme taken from the night and day palettes of [tovie.it.com](https://tovie.it.com). Install, update, and launch **StillBell**, **SocialRejectsSMP**, and **Tonebox** from a single portable Windows executable — **no PrismLauncher required**. A tray icon keeps it within reach while the window is closed.
 
 ---
 
@@ -125,6 +125,8 @@ How it works:
 - **Community Tab for Partner Projects**: A dedicated **Community** tab lists projects from people TovieIT works with — starting with **Sidetone by Dolfijn004** — with the correct official install file per OS, fetched from the author's GitHub release, plus the SocialRejects Discord and GitHub.
 - **Own Window Buttons**: on Windows the launcher draws its own bar in the app style (icon and name left, minimize / maximize / close right), with orange hover and a red close button. The native caption is hidden inside the normal overlapped window frame, so the window stays a normal desktop window (no popup, borderless or fullscreen mode) while drag to move, double click to maximize or restore, edge resize, Snap, the system menu and minimize / maximize / close stay with the OS.
 - **Dark, Light & System Themes**: every colour is a role token with a dark and a light value; pick Dark, Light or Follow system in Settings → Appearance and the saved preference survives a restart. The light palette follows tovie.it.com's day palette and is checked against WCAG AA contrast in tests and screenshots.
+- **Tray Icon & Clean Shutdown**: a notification-area icon appears while the launcher runs. Left click brings the window back; right click offers **Open launcher** and **Quit** in the launcher language. Closing the window or quitting saves the window placement, stops background threads, removes the tray icon and releases the single-instance lock instead of a hard exit.
+- **Translated Update Dialog & Readable Report Preview**: the update dialog and its package hints follow the launcher language, the preview update shows a newer version instead of a downgrade, and the problem report form shows a readable preview with Markdown cleaned up on screen while the issue sent to GitHub keeps its Markdown and non-ASCII text.
 - **Keyboard Navigation & Polish**: Arrow keys to browse, `Enter` to launch, `1–7` to switch tabs, `/` to search, `L` for console, `U` to refresh updates, `Ctrl+V` paste in inputs, and embedded multi-resolution Windows icon (`16/32/48/64/256px`).
 
 ---
@@ -233,10 +235,10 @@ powershell -ExecutionPolicy Bypass -File .\tools\Publish-Pack.ps1 `
 Add `-DryRun` first to preview matched files and total size without uploading.
 
 ### 2. Publish a New Launcher Release (GitHub Actions)
-1. Bump `version` in `Cargo.toml` (e.g. `0.4.1` → `0.5.0`).
+1. Bump `version` in `Cargo.toml` (e.g. `0.6.21` → `0.6.22`).
 2. Commit, tag, and push:
    ```powershell
-   git tag v0.5.0
+   git tag v0.6.22
    git push origin main --tags
    ```
 3. `.github/workflows/release.yml` automatically runs `cargo test`, builds the release binary on `windows-latest`, generates the `.sha256` file, and publishes the GitHub Release. Existing launchers automatically notify users on next startup.
@@ -287,6 +289,7 @@ cargo build --release
 - `src/mc_auth.rs` — Microsoft OAuth2 Device-Code sign-in, token refresh, one-time Prism account import, and Offline Dev mode.
 - `src/mc_ping.rs` — Native TCP Minecraft Server List Ping (SLP) for `smp.socialrejects.xyz`.
 - `src/ui.rs`, `src/theme.rs`, `src/artwork.rs`, `src/model.rs` — `tovie.it.com` dark/light theme UI, GPU rounded primitives, embedded StillBell & Tonebox artwork, and persistent library state.
+- `src/tray.rs`, `src/window.rs`, `src/report.rs` — notification-area icon and clean shutdown, native window placement and theme frame, and the privacy-filtered report form and preview. `src/mc_engine.rs`, `src/pack_updater.rs`, `src/mc_ping.rs` and `src/mc_auth.rs` cover launching, pack sync, server ping and Microsoft sign-in.
 - `src/community.rs`, `assets/community.json` — Community tab data (partner projects), OS detection, GitHub release lookup and per-platform install file picker with a releases-page fallback.
 - `src/i18n.rs`, `assets/i18n/*.json` — Language runtime (`t`, `tf`, `set_language`, `resolve`, `system_language`) and one JSON text file per language; `build.rs` lists them in `LANGUAGE_FILES`.
 - `src/news.rs`, `assets/news.json` — Library news strip: banners with a title and text per language, accent colour, icon and link; loads a file from disk when present.

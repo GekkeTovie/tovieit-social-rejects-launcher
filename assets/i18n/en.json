@@ -436,7 +436,7 @@
     "report_problem_label": "What went wrong?",
     "report_problem_ph": "Short: for example, HDR colours look washed out in fullscreen",
     "report_include_logs": "Include my logs (last 200 lines of the launcher log)",
-    "report_not_included": "Not included: your user name, paths that hold it, account tokens, chat and profile content.",
+    "report_not_included": "Not included: your user name, paths that contain it, account tokens, chat and profile content.",
     "report_sent_title": "What is sent",
     "report_link_size": "Link: {} of 8000 characters",
     "report_log_cut_hint": "The log is shortened to the last {} lines to fit the link.",

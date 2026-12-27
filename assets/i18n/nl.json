@@ -159,7 +159,7 @@
     "settings_prism_none": "Geen extra PrismLauncher-profielen gevonden.",
     "settings_prism_detected": "Gevonden PrismLauncher-profielen (met 1 klik importeren):",
     "settings_github_title": "GitHub-updater van de launcher",
-    "settings_github_repo": "GitHub-repository (eigenaar/repo) — controleert Releases bij het starten en vraagt eerst",
+    "settings_github_repo": "GitHub-repository (eigenaar/repo) — controleert Releases bij het starten en vraagt eerst om te downloaden",
     "settings_github_tip": "Tip: publiceer een GitHub Release met tag (bijv. v0.4.0) en hang de Windows .exe of .zip eraan.",
     "settings_language_title": "Taal",
     "settings_language_desc": "Kies de taal van de launcher. Systeem volgt je Windows-taal; als die niet te lezen is, gebruikt hij Engels.",
@@ -219,7 +219,7 @@
 
     "progress_migrating": "Migreren {}%",
     "progress_updating": "Bijwerken {}%",
-    "progress_copying": "Kopieren {}%",
+    "progress_copying": "Kopiëren {}%",
 
     "community_title": "Community",
     "community_intro": "Projecten van mensen met wie we samenwerken. Elk project blijft van de maker: de launcher linkt alleen naar de officiele GitHub-release.",
@@ -429,7 +429,7 @@
     "toast_theme_changed": "Thema staat op {}",
     "report_card_title": "Probleem melden",
     "report_card_desc": "Stuur een fout of beeldprobleem naar GitHub met de gegevens van de launcher. Je ziet alles voordat het verstuurd wordt.",
-    "report_open_btn": "Meldingsformulier openen",
+    "report_open_btn": "Probleemformulier openen",
     "report_footer_link": "Probleem melden",
     "report_title": "Probleem melden",
     "report_sub": "Kijk na wat er meegaat voordat je de melding maakt.",

@@ -4,6 +4,11 @@ All notable changes to TovieIT | Social Rejects Launcher.
 
 ## Unreleased
 
+### Text fixes
+- The Dutch Settings text for the GitHub repository field is complete again: "… en vraagt eerst om te downloaden".
+- The Dutch copy progress label reads "Kopiëren" instead of "Kopieren".
+- The report button reads "Probleemformulier openen" and the English report note matches the Dutch one ("paths that contain it").
+
 ### Light theme and appearance
 - The launcher has a **Light** theme next to the default **Dark** theme and a **Follow system** option in Settings → Appearance. The choice is saved in `library.json` as `"theme"` (`"dark"`, `"light"` or `"system"`) and survives a restart; configs without the field open dark. `--theme dark|light|system` forces a theme for previews and screenshots.
 - All colours are named role tokens (surfaces, borders, typography, accents, states, artwork) in `src/theme.rs`, with `DARK` and `LIGHT` values side by side. Every screen, modal, title bar, DWM frame and procedural artwork reads the active palette. The light palette starts from tovie.it.com day tokens, with accent and state tones darkened so body text reaches 4.5:1 and control borders 3:1 on every surface (WCAG 2.1 AA; tests print the measured table).

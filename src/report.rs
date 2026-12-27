@@ -32,7 +32,7 @@ const LOG_ROTATE_KEEP_LINES: usize = 150;
 
 /// The line that says what a report leaves out. It is in the form and in the issue.
 pub const NOT_INCLUDED_LINE: &str =
-    "Not included: your user name, paths that hold it, account tokens, chat and profile content.";
+    "Not included: your user name, paths that contain it, account tokens, chat and profile content.";
 
 /// Stable key for one prepared report. The form keeps the last key for a short
 /// while so the same report cannot open twice by accident.
