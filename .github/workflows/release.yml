@@ -1,23 +1,49 @@
 name: Release Windows Build
 
 on:
+  workflow_dispatch:
+  pull_request:
+    branches:
+      - main
   push:
     tags:
       - 'v*'
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
-  build-windows:
+  windows-compatibility:
     runs-on: windows-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Prepare pinned public fixture and dependencies
+        shell: pwsh
+        run: ./tools/Test-StillBellLauncherUpgrade.ps1 -Mode Prepare
+      - name: Verify StillBell migration with external networking blocked
+        shell: pwsh
+        run: ./tools/Invoke-StillBellOfflineGate.ps1
+
+  build-windows:
+    needs: windows-compatibility
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' && needs.windows-compatibility.result == 'success' }}
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - name: Run unit tests
-        run: cargo test
+        run: cargo test --locked
       - name: Build release binary
-        run: cargo build --release
+        run: cargo build --locked --release
       - name: Verify embedded custom Windows icon
         shell: pwsh
         run: |

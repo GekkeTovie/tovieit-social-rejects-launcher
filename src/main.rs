@@ -456,6 +456,12 @@ fn bring_window_to_front() {
 fn bring_window_to_front() {}
 
 fn window_conf() -> Conf {
+    #[cfg(all(windows, feature = "stillbell-upgrade-fixture"))]
+    if let Some(result) = std::env::var_os("TOVIEIT_STILLBELL_FIXTURE_RESULT") {
+        std::process::exit(crate::ui::stillbell_upgrade_fixture::run_restarted(
+            &PathBuf::from(result),
+        ));
+    }
     let cli = parse_cli();
     if let Some(id) = &cli.dry_run_launch {
         let code = run_dry_run_launch(id);
@@ -663,6 +669,12 @@ fn focus_existing_window() {
 fn focus_existing_window() {}
 
 fn runs_headless_cli() -> bool {
+    // The upgrade fixture runs beside any launcher that is already open and must
+    // not be stopped by its single-instance mutex.
+    #[cfg(all(windows, feature = "stillbell-upgrade-fixture"))]
+    if std::env::var_os("TOVIEIT_STILLBELL_FIXTURE_RESULT").is_some() {
+        return true;
+    }
     std::env::args().skip(1).any(|arg| {
         matches!(
             arg.as_str(),

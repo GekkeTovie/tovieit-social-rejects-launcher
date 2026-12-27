@@ -2218,6 +2218,18 @@ pub fn http_request_text(
     crate::http::request(method, url, extra_headers, json_body)
 }
 
+/// The upgrade fixture serves its manifest and blobs on a loopback HTTP server.
+/// Only builds with the test-only `stillbell-upgrade-fixture` feature accept that.
+#[cfg(all(windows, feature = "stillbell-upgrade-fixture"))]
+fn fixture_loopback(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.split(':').next().unwrap_or("");
+    host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost")
+}
+
 #[cfg(windows)]
 fn http_request_stillbell_text(
     method: &str,
@@ -2225,6 +2237,10 @@ fn http_request_stillbell_text(
     headers: &[(&str, &str)],
     json_body: Option<&str>,
 ) -> Result<(u16, String), String> {
+    #[cfg(feature = "stillbell-upgrade-fixture")]
+    if fixture_loopback(url) {
+        return crate::http::request(method, url, headers, json_body);
+    }
     let response = stillbell_http::send(stillbell_http::Scope::Control, method, url, headers, json_body)?;
     Ok((response.status, read_winhttp_text(response.request)))
 }
@@ -2314,6 +2330,14 @@ fn http_download_stillbell_file<F>(
 where
     F: FnMut(u64, u64),
 {
+    #[cfg(feature = "stillbell-upgrade-fixture")]
+    if fixture_loopback(url) {
+        let mut on_progress = on_progress;
+        return crate::http::download(url, dest_path, headers, |dl, tot| {
+            on_progress(dl, tot);
+            Ok(())
+        });
+    }
     let response = stillbell_http::send(stillbell_http::Scope::Blob, "GET", url, headers, None)?;
     if !(200..300).contains(&response.status) {
         return Err(format!("StillBell download returned HTTP {}.", response.status));
